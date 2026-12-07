@@ -22,6 +22,24 @@ const PAYMENT_METHODS = new Set(['cash', 'card', 'mobile', 'apple_pay']);
 const APPLE_PAY_ENABLED = process.env.ENABLE_APPLE_PAY !== 'false';
 const APPLE_PAY_DEMO = process.env.APPLE_PAY_DEMO !== 'false';
 
+const CRAFT_ADDONS_SQL = `
+  INSERT INTO menu_addons (name, price, calories, protein_g, fiber_g) VALUES
+    ('Extra Buffalo Mozzarella', 3500, 110, 7, 0),
+    ('Avocado & Chickpea Topping', 3000, 95, 3, 5),
+    ('Charred Herb Chicken Boost', 5500, 160, 24, 0),
+    ('Roasted Garlic Aioli', 1500, 90, 0, 0),
+    ('Grilled Chicken Breast', 4500, 165, 28, 0),
+    ('Beef Shawarma Strips', 5500, 210, 24, 0),
+    ('Crispy Chicken Tender', 5000, 195, 22, 1),
+    ('Smoked Beef Brisket', 6500, 230, 26, 0),
+    ('Aged Cheddar Slice', 2500, 95, 6, 0),
+    ('Caramelized Onions & Pickles', 1500, 40, 1, 2),
+    ('Fresh Arugula & Tomato', 1500, 25, 1, 2),
+    ('Truffle Mayo', 2000, 110, 0, 0),
+    ('Spicy Harissa Glaze', 1500, 35, 0, 1)
+  ON CONFLICT (name) DO NOTHING;
+`;
+
 function createDatabase(connectionString) {
   if (!connectionString.startsWith('pglite://')) {
     const pool = new pg.Pool({
@@ -38,6 +56,7 @@ function createDatabase(connectionString) {
           await pool.query(readFileSync(new URL('./kitchen.sql', import.meta.url), 'utf8'));
           console.log('Initialized PostgreSQL database from schema.sql and kitchen.sql');
         }
+        await pool.query(CRAFT_ADDONS_SQL);
       },
       query: (sql, params) => pool.query(sql, params),
       connect: () => pool.connect()
