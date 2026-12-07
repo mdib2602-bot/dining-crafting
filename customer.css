@@ -490,17 +490,64 @@ body:has(.cx) {
   scrollbar-width: none;
 }
 
-.cx-pop-grid {
-  display: grid;
-  grid-template-columns: repeat(3, minmax(0, 1fr));
-  gap: 16px;
+.cx-spinner {
+  position: relative;
+  height: 328px;
+  display: flex;
+  justify-content: center;
+  align-items: center;
+  perspective: 1100px;
   touch-action: pan-y;
   user-select: none;
+  overflow: hidden;
+}
+
+.cx .cx-spin-card {
+  position: absolute;
+  width: min(260px, 64vw);
+  transition: transform 0.42s cubic-bezier(0.22, 1, 0.36, 1), opacity 0.32s ease, box-shadow 0.32s ease;
+  will-change: transform, opacity;
+}
+
+.cx .cx-spin-card.is-center {
+  transform: translateX(0) scale(1) rotateY(0deg);
+  z-index: 4;
+  opacity: 1;
+  box-shadow: 0 22px 48px rgba(0, 0, 0, 0.45), 0 0 0 2px var(--cx-accent);
+}
+
+.cx .cx-spin-card.is-left {
+  transform: translateX(-86%) scale(0.84) rotateY(22deg);
+  z-index: 3;
+  opacity: 0.88;
+  filter: brightness(0.92);
+}
+
+.cx .cx-spin-card.is-right {
+  transform: translateX(86%) scale(0.84) rotateY(-22deg);
+  z-index: 3;
+  opacity: 0.88;
+  filter: brightness(0.92);
+}
+
+.cx .cx-spin-card.is-back {
+  transform: translateX(0) scale(0.66);
+  z-index: 1;
+  opacity: 0;
+  pointer-events: none;
 }
 
 @media (max-width: 640px) {
-  .cx-pop-grid {
-    grid-template-columns: repeat(auto-fit, minmax(150px, 1fr));
+  .cx-spinner {
+    height: 300px;
+  }
+
+  .cx .cx-spin-card.is-left {
+    transform: translateX(-54%) scale(0.82) rotateY(20deg);
+  }
+
+  .cx .cx-spin-card.is-right {
+    transform: translateX(54%) scale(0.82) rotateY(-20deg);
   }
 }
 

@@ -16,14 +16,13 @@ type Props = {
 export function HomeView({ tableLabel, images, dishes, hasSession, billTotalMinor, go }: Props) {
   const popular = dishes.filter(d => POPULAR_KEYS.has(d.itemKey)).slice(0, 6);
   const heroImage = images.hero ?? '/hero-craft.jpg';
-  const [popPage, setPopPage] = useState(0);
-  const pageSize = 3;
-  const totalPopPages = Math.max(1, Math.ceil(popular.length / pageSize));
-  const safePopPage = popPage % totalPopPages;
-  const visiblePopular = popular.slice(safePopPage * pageSize, safePopPage * pageSize + pageSize);
+  const [popIndex, setPopIndex] = useState(0);
+  const totalPop = popular.length;
+  const safePopIndex = totalPop > 0 ? ((popIndex % totalPop) + totalPop) % totalPop : 0;
 
-  const switchPopular = (dir: -1 | 1) => {
-    setPopPage(prev => (prev + dir + totalPopPages) % totalPopPages);
+  const spinPopular = (dir: -1 | 1) => {
+    if (totalPop <= 1) return;
+    setPopIndex(prev => (prev + dir + totalPop) % totalPop);
   };
 
   const dragStartRef = useRef<{ x: number; y: number } | null>(null);
@@ -37,12 +36,12 @@ export function HomeView({ tableLabel, images, dishes, hasSession, billTotalMino
   const onSwipeEnd = (x: number, y: number) => {
     const start = dragStartRef.current;
     dragStartRef.current = null;
-    if (!start || totalPopPages <= 1) return;
+    if (!start || totalPop <= 1) return;
     const dx = x - start.x;
     const dy = y - start.y;
-    if (Math.abs(dx) > 36 && Math.abs(dx) > Math.abs(dy)) {
+    if (Math.abs(dx) > 28 && Math.abs(dx) > Math.abs(dy)) {
       didSwipeRef.current = true;
-      switchPopular(dx < 0 ? 1 : -1);
+      spinPopular(dx < 0 ? 1 : -1);
     }
   };
 
@@ -108,24 +107,24 @@ export function HomeView({ tableLabel, images, dishes, hasSession, billTotalMino
         <div className="cx-section">
           <div className="cx-section-head">
             <h2>Popular right now</h2>
-            {totalPopPages > 1 && (
-              <div className="cx-pop-dots" role="tablist" aria-label="Popular dishes pages">
-                {Array.from({ length: totalPopPages }, (_, idx) => (
+            {totalPop > 1 && (
+              <div className="cx-pop-dots" role="tablist" aria-label="Spin popular dishes">
+                {popular.map((dish, idx) => (
                   <button
-                    key={idx}
+                    key={dish.itemKey}
                     type="button"
                     role="tab"
-                    aria-selected={safePopPage === idx}
-                    aria-label={`Show popular dishes page ${idx + 1}`}
-                    className={`cx-pop-dot${safePopPage === idx ? ' active' : ''}`}
-                    onClick={() => setPopPage(idx)}
+                    aria-selected={safePopIndex === idx}
+                    aria-label={`Spin to ${dish.name}`}
+                    className={`cx-pop-dot${safePopIndex === idx ? ' active' : ''}`}
+                    onClick={() => setPopIndex(idx)}
                   />
                 ))}
               </div>
             )}
           </div>
           <div
-            className="cx-pop-grid"
+            className="cx-spinner"
             onTouchStart={e => onSwipeStart(e.touches[0].clientX, e.touches[0].clientY)}
             onTouchEnd={e => onSwipeEnd(e.changedTouches[0].clientX, e.changedTouches[0].clientY)}
             onPointerDown={e => {
@@ -135,16 +134,32 @@ export function HomeView({ tableLabel, images, dishes, hasSession, billTotalMino
               if (e.pointerType === 'mouse') onSwipeEnd(e.clientX, e.clientY);
             }}
           >
-            {visiblePopular.map(dish => {
+            {popular.map((dish, idx) => {
               const first = dish.variants[0];
+              let diff = (idx - safePopIndex + totalPop) % totalPop;
+              if (diff > totalPop / 2) diff -= totalPop;
+              const posClass =
+                diff === 0
+                  ? 'is-center'
+                  : diff === -1
+                    ? 'is-left'
+                    : diff === 1
+                      ? 'is-right'
+                      : 'is-back';
               return (
                 <button
                   key={dish.itemKey}
                   type="button"
-                  className="cx-pop-card"
+                  className={`cx-pop-card cx-spin-card ${posClass}`}
+                  aria-hidden={posClass === 'is-back'}
+                  tabIndex={posClass === 'is-back' ? -1 : 0}
                   onClick={() => {
                     if (didSwipeRef.current) {
                       didSwipeRef.current = false;
+                      return;
+                    }
+                    if (diff !== 0) {
+                      setPopIndex(idx);
                       return;
                     }
                     go(`/dish/${dish.itemKey}`);
