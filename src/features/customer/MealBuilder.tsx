@@ -134,7 +134,8 @@ export function MealBuilder({ menu, addons, images, busy, onAddMeal }: Props) {
   const [sideId, setSideId] = useState<number | null>(null);
   const [drinkId, setDrinkId] = useState<number | null>(null);
   const [extraId, setExtraId] = useState<number | null>(null);
-  const [addonQtys, setAddonQtys] = useState<Record<number, number>>({});
+  const [addonMode, setAddonMode] = useState<'qty' | 'grams'>('qty');
+  const [addonGrams, setAddonGrams] = useState<Record<number, number>>({});
   const [flash, setFlash] = useState(false);
 
   const selected = useMemo(() => {
@@ -145,29 +146,34 @@ export function MealBuilder({ menu, addons, images, busy, onAddMeal }: Props) {
   const chosenAddons = useMemo(() => {
     const list: MenuAddon[] = [];
     for (const addon of addons) {
-      const qty = addonQtys[addon.id] ?? 0;
-      for (let i = 0; i < qty; i++) list.push(addon);
+      const g = addonGrams[addon.id] ?? 0;
+      if (g <= 0) continue;
+      const count = Math.max(1, Math.round(g / addonServingGrams(addon.name)));
+      for (let i = 0; i < count; i++) list.push(addon);
     }
     return list;
-  }, [addons, addonQtys]);
+  }, [addons, addonGrams]);
 
-  const totalAddonCount = chosenAddons.length;
+  const totalAddonCount = useMemo(
+    () => Object.values(addonGrams).filter(g => g > 0).length,
+    [addonGrams]
+  );
   const totalAddonGrams = useMemo(
-    () => chosenAddons.reduce((sum, a) => sum + addonServingGrams(a.name), 0),
-    [chosenAddons]
+    () => Object.values(addonGrams).reduce((sum, g) => sum + g, 0),
+    [addonGrams]
   );
 
   const chosenAddonSummary = useMemo(
     () =>
       addons
         .map(a => {
-          const q = addonQtys[a.id] ?? 0;
-          if (!q) return '';
-          return `${a.name} (${q * addonServingGrams(a.name)}g)`;
+          const g = addonGrams[a.id] ?? 0;
+          if (!g) return '';
+          return `${a.name} (${g}g)`;
         })
         .filter(Boolean)
         .join(', '),
-    [addons, addonQtys]
+    [addons, addonGrams]
   );
 
   const totals = useMemo(() => {
@@ -180,26 +186,31 @@ export function MealBuilder({ menu, addons, images, busy, onAddMeal }: Props) {
       }),
       { price: 0, calories: 0, protein: 0, fiber: 0 }
     );
-    return chosenAddons.reduce(
-      (acc, a) => ({
-        price: acc.price + a.price,
-        calories: acc.calories + a.calories,
-        protein: acc.protein + a.protein_g,
-        fiber: acc.fiber + a.fiber_g
-      }),
-      base
-    );
-  }, [selected, chosenAddons]);
+    return addons.reduce((acc, a) => {
+      const g = addonGrams[a.id] ?? 0;
+      if (g <= 0) return acc;
+      const ratio = g / addonServingGrams(a.name);
+      return {
+        price: acc.price + Math.round(a.price * ratio),
+        calories: acc.calories + Math.round(a.calories * ratio),
+        protein: acc.protein + Math.round(a.protein_g * ratio),
+        fiber: acc.fiber + Math.round(a.fiber_g * ratio)
+      };
+    }, base);
+  }, [selected, addons, addonGrams]);
 
-  function changeAddonQty(id: number, delta: number) {
-    setAddonQtys(prev => {
-      const next = Math.max(0, Math.min(10, (prev[id] ?? 0) + delta));
+  function changeAddonAmount(addon: MenuAddon, dir: -1 | 1) {
+    const unit = addonServingGrams(addon.name);
+    const step = addonMode === 'qty' ? unit : Math.max(15, Math.round(unit / 4));
+    const maxGrams = unit * 10;
+    setAddonGrams(prev => {
+      const next = Math.max(0, Math.min(maxGrams, (prev[addon.id] ?? 0) + dir * step));
       if (next === 0) {
         const copy = { ...prev };
-        delete copy[id];
+        delete copy[addon.id];
         return copy;
       }
-      return { ...prev, [id]: next };
+      return { ...prev, [addon.id]: next };
     });
   }
 
@@ -291,49 +302,73 @@ export function MealBuilder({ menu, addons, images, busy, onAddMeal }: Props) {
               <span className="cx-step-dot">2</span> Add proteins &amp; ingredients
             </h2>
             <span className="cx-optional">
-              {totalAddonCount ? `${totalAddonCount} · ${totalAddonGrams}g` : 'Set grams & qty'}
+              {totalAddonCount ? `${totalAddonCount} · ${totalAddonGrams}g` : 'Qty or Grams'}
             </span>
           </div>
-          <p className="cx-muted small cx-hint">
-            Adjust quantity and grams — protein, calories, fiber, and price update live.
-          </p>
+          <div className="cx-mode-row">
+            <p className="cx-muted small">
+              Switch between portions (Qty) or exact weight (Grams) — protein &amp; calories update live.
+            </p>
+            <div className="cx-mode-toggle" role="tablist" aria-label="Ingredient measurement mode">
+              <button
+                type="button"
+                role="tab"
+                aria-selected={addonMode === 'qty'}
+                className={addonMode === 'qty' ? 'active' : ''}
+                onClick={() => setAddonMode('qty')}
+              >
+                By Qty
+              </button>
+              <button
+                type="button"
+                role="tab"
+                aria-selected={addonMode === 'grams'}
+                className={addonMode === 'grams' ? 'active' : ''}
+                onClick={() => setAddonMode('grams')}
+              >
+                By Grams
+              </button>
+            </div>
+          </div>
           {addonGroups.map(group => (
             <div key={group.title} className="cx-addon-group">
               <div className="cx-addon-group-title">{group.title}</div>
               {group.items.map(addon => {
-                const qty = addonQtys[addon.id] ?? 0;
+                const grams = addonGrams[addon.id] ?? 0;
                 const unitGrams = addonServingGrams(addon.name);
-                const mult = qty > 0 ? qty : 1;
+                const ratio = grams > 0 ? grams / unitGrams : 1;
+                const displayQty = addonMode === 'qty' ? `${Math.round((grams / unitGrams) * 10) / 10}×` : `${grams}g`;
                 return (
-                  <div key={addon.id} className={`cx-opt cx-opt-qty${qty > 0 ? ' active' : ''}`}>
+                  <div key={addon.id} className={`cx-opt cx-opt-qty${grams > 0 ? ' active' : ''}`}>
                     <span className="cx-opt-label">
                       <span>
                         {addon.name}{' '}
                         <span className="cx-grams-badge">
-                          {qty > 0 ? `${qty * unitGrams}g` : `${unitGrams}g / serving`}
+                          {grams > 0 ? `${grams}g` : `${unitGrams}g / serving`}
                         </span>
                       </span>
                       <small>
-                        +{addon.calories * mult} kcal · +{addon.protein_g * mult}g protein · +{addon.fiber_g * mult}g fiber
+                        +{Math.round(addon.calories * ratio)} kcal · +{Math.round(addon.protein_g * ratio)}g protein · +
+                        {Math.round(addon.fiber_g * ratio)}g fiber
                       </small>
                     </span>
                     <span className="cx-opt-right">
-                      <span className="cx-opt-price">+{money(addon.price * mult)}</span>
+                      <span className="cx-opt-price">+{money(Math.round(addon.price * ratio))}</span>
                       <span className="cx-addon-stepper">
                         <button
                           type="button"
                           aria-label={`Remove ${addon.name}`}
-                          disabled={selected.length === 0 || qty === 0}
-                          onClick={() => changeAddonQty(addon.id, -1)}
+                          disabled={selected.length === 0 || grams === 0}
+                          onClick={() => changeAddonAmount(addon, -1)}
                         >
                           <Icon.Minus width={14} height={14} />
                         </button>
-                        <strong>{qty}</strong>
+                        <strong>{grams === 0 ? (addonMode === 'qty' ? '0' : '0g') : displayQty}</strong>
                         <button
                           type="button"
                           aria-label={`Add ${addon.name}`}
                           disabled={selected.length === 0}
-                          onClick={() => changeAddonQty(addon.id, 1)}
+                          onClick={() => changeAddonAmount(addon, 1)}
                         >
                           <Icon.Plus width={14} height={14} />
                         </button>
