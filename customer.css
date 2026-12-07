@@ -1846,3 +1846,65 @@ body:has(.cx) {
   color: var(--cx-accent-text);
   margin: 0 0 8px 2px;
 }
+
+.cx-opt-qty {
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.cx-opt-qty.active {
+  background: #fffbeb;
+  border-radius: 16px;
+  padding: 12px 10px;
+}
+
+.cx-grams-badge {
+  display: inline-block;
+  margin-left: 6px;
+  padding: 2px 8px;
+  border-radius: 99px;
+  background: var(--cx-accent-soft);
+  color: var(--cx-accent-text);
+  font-size: 11px;
+  font-weight: 800;
+}
+
+.cx-opt-right {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-shrink: 0;
+}
+
+.cx-addon-stepper {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  background: var(--cx-chip);
+  border: 1px solid var(--cx-line);
+  border-radius: 99px;
+  padding: 4px 8px;
+}
+
+.cx .cx-addon-stepper button {
+  width: 26px;
+  height: 26px;
+  border-radius: 50%;
+  background: #ffffff;
+  color: var(--cx-ink);
+  display: grid;
+  place-items: center;
+  box-shadow: 0 2px 6px rgba(0, 0, 0, 0.08);
+}
+
+.cx .cx-addon-stepper button:disabled {
+  opacity: 0.35;
+}
+
+.cx-addon-stepper strong {
+  min-width: 16px;
+  text-align: center;
+  font-size: 14px;
+  font-weight: 800;
+  color: var(--cx-ink);
+}

@@ -86,6 +86,12 @@ const ADDON_GROUPS: { title: string; match: (name: string) => boolean }[] = [
   { title: 'Sauces & Glazes', match: n => /aioli|mayo|sauce|glaze|harissa/i.test(n) }
 ];
 
+function addonServingGrams(name: string): number {
+  if (/chicken|shawarma|brisket|beef|tender/i.test(name)) return 100;
+  if (/aioli|mayo|sauce|glaze|harissa/i.test(name)) return 30;
+  return 50;
+}
+
 function groupAddons(addons: MenuAddon[]): { title: string; items: MenuAddon[] }[] {
   const used = new Set<number>();
   const groups = ADDON_GROUPS.map(g => {
@@ -128,7 +134,7 @@ export function MealBuilder({ menu, addons, images, busy, onAddMeal }: Props) {
   const [sideId, setSideId] = useState<number | null>(null);
   const [drinkId, setDrinkId] = useState<number | null>(null);
   const [extraId, setExtraId] = useState<number | null>(null);
-  const [addonIds, setAddonIds] = useState<number[]>([]);
+  const [addonQtys, setAddonQtys] = useState<Record<number, number>>({});
   const [flash, setFlash] = useState(false);
 
   const selected = useMemo(() => {
@@ -136,12 +142,36 @@ export function MealBuilder({ menu, addons, images, busy, onAddMeal }: Props) {
     return ids.map(id => menu.find(m => m.id === id)).filter((v): v is MenuVariant => Boolean(v));
   }, [menu, mainId, sideId, drinkId, extraId]);
 
-  const chosenAddons = useMemo(() => addons.filter(a => addonIds.includes(a.id)), [addons, addonIds]);
-  const addonGroups = useMemo(() => groupAddons(addons), [addons]);
+  const chosenAddons = useMemo(() => {
+    const list: MenuAddon[] = [];
+    for (const addon of addons) {
+      const qty = addonQtys[addon.id] ?? 0;
+      for (let i = 0; i < qty; i++) list.push(addon);
+    }
+    return list;
+  }, [addons, addonQtys]);
+
+  const totalAddonCount = chosenAddons.length;
+  const totalAddonGrams = useMemo(
+    () => chosenAddons.reduce((sum, a) => sum + addonServingGrams(a.name), 0),
+    [chosenAddons]
+  );
+
+  const chosenAddonSummary = useMemo(
+    () =>
+      addons
+        .map(a => {
+          const q = addonQtys[a.id] ?? 0;
+          if (!q) return '';
+          return `${a.name} (${q * addonServingGrams(a.name)}g)`;
+        })
+        .filter(Boolean)
+        .join(', '),
+    [addons, addonQtys]
+  );
 
   const totals = useMemo(() => {
-    const all = [...selected, ...[]];
-    const base = all.reduce(
+    const base = selected.reduce(
       (acc, v) => ({
         price: acc.price + v.price,
         calories: acc.calories + v.calories,
@@ -161,9 +191,19 @@ export function MealBuilder({ menu, addons, images, busy, onAddMeal }: Props) {
     );
   }, [selected, chosenAddons]);
 
-  function toggleAddon(id: number) {
-    setAddonIds(prev => (prev.includes(id) ? prev.filter(x => x !== id) : [...prev, id]));
+  function changeAddonQty(id: number, delta: number) {
+    setAddonQtys(prev => {
+      const next = Math.max(0, Math.min(10, (prev[id] ?? 0) + delta));
+      if (next === 0) {
+        const copy = { ...prev };
+        delete copy[id];
+        return copy;
+      }
+      return { ...prev, [id]: next };
+    });
   }
+
+  const addonGroups = useMemo(() => groupAddons(addons), [addons]);
 
   function handleAdd() {
     onAddMeal(selected, chosenAddons, 'Custom Meal');
@@ -192,7 +232,7 @@ export function MealBuilder({ menu, addons, images, busy, onAddMeal }: Props) {
         ) : (
           <p className="cx-muted small">
             {selected.map(v => `${v.name} (${v.size})`).join(' + ')}
-            {chosenAddons.length ? ` + ${chosenAddons.map(a => a.name).join(', ')}` : ''}
+            {chosenAddonSummary ? ` + ${chosenAddonSummary}` : ''}
           </p>
         )}
         <MacroBars calories={totals.calories} protein={totals.protein} fiber={totals.fiber} />
@@ -250,35 +290,56 @@ export function MealBuilder({ menu, addons, images, busy, onAddMeal }: Props) {
             <h2>
               <span className="cx-step-dot">2</span> Add proteins &amp; ingredients
             </h2>
-            <span className="cx-optional">{chosenAddons.length ? `${chosenAddons.length} added` : 'Freely add any'}</span>
+            <span className="cx-optional">
+              {totalAddonCount ? `${totalAddonCount} · ${totalAddonGrams}g` : 'Set grams & qty'}
+            </span>
           </div>
           <p className="cx-muted small cx-hint">
-            Mix and match proteins, cheeses, veggies, and sauces inside your plate.
+            Adjust quantity and grams — protein, calories, fiber, and price update live.
           </p>
           {addonGroups.map(group => (
             <div key={group.title} className="cx-addon-group">
               <div className="cx-addon-group-title">{group.title}</div>
               {group.items.map(addon => {
-                const on = addonIds.includes(addon.id);
+                const qty = addonQtys[addon.id] ?? 0;
+                const unitGrams = addonServingGrams(addon.name);
+                const mult = qty > 0 ? qty : 1;
                 return (
-                  <button
-                    key={addon.id}
-                    type="button"
-                    className="cx-opt"
-                    role="checkbox"
-                    aria-checked={on}
-                    disabled={selected.length === 0}
-                    onClick={() => toggleAddon(addon.id)}
-                  >
-                    <span className={`cx-check ${on ? 'on' : ''}`}>{on && <Icon.Check width={16} height={16} />}</span>
+                  <div key={addon.id} className={`cx-opt cx-opt-qty${qty > 0 ? ' active' : ''}`}>
                     <span className="cx-opt-label">
-                      {addon.name}
+                      <span>
+                        {addon.name}{' '}
+                        <span className="cx-grams-badge">
+                          {qty > 0 ? `${qty * unitGrams}g` : `${unitGrams}g / serving`}
+                        </span>
+                      </span>
                       <small>
-                        +{addon.calories} kcal · +{addon.protein_g}g protein · +{addon.fiber_g}g fiber
+                        +{addon.calories * mult} kcal · +{addon.protein_g * mult}g protein · +{addon.fiber_g * mult}g fiber
                       </small>
                     </span>
-                    <span className="cx-opt-price">+{money(addon.price)}</span>
-                  </button>
+                    <span className="cx-opt-right">
+                      <span className="cx-opt-price">+{money(addon.price * mult)}</span>
+                      <span className="cx-addon-stepper">
+                        <button
+                          type="button"
+                          aria-label={`Remove ${addon.name}`}
+                          disabled={selected.length === 0 || qty === 0}
+                          onClick={() => changeAddonQty(addon.id, -1)}
+                        >
+                          <Icon.Minus width={14} height={14} />
+                        </button>
+                        <strong>{qty}</strong>
+                        <button
+                          type="button"
+                          aria-label={`Add ${addon.name}`}
+                          disabled={selected.length === 0}
+                          onClick={() => changeAddonQty(addon.id, 1)}
+                        >
+                          <Icon.Plus width={14} height={14} />
+                        </button>
+                      </span>
+                    </span>
+                  </div>
                 );
               })}
             </div>

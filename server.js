@@ -656,9 +656,11 @@ app.post('/api/table/:tableCode/orders', async (req, res) => {
 
     for (const item of items) {
       const variant = byId.get(item.id);
-      const uniqueAddons = [...new Set(item.addonIds ?? [])].map(id => addonsById.get(id));
-      const addonExtra = uniqueAddons.reduce((sum, a) => sum + a.price, 0);
-      const addonsSummary = uniqueAddons.map(a => a.name).join(', ');
+      const chosenAddons = (item.addonIds ?? []).slice(0, 40).map(id => addonsById.get(id));
+      const addonExtra = chosenAddons.reduce((sum, a) => sum + a.price, 0);
+      const counts = new Map();
+      for (const a of chosenAddons) counts.set(a.name, (counts.get(a.name) ?? 0) + 1);
+      const addonsSummary = [...counts.entries()].map(([name, n]) => (n > 1 ? `${name} ×${n}` : name)).join(', ');
       await client.query(
         `INSERT INTO order_items(order_id, item_name, portion_size, quantity, unit_price_minor, variant_id, meal_group, addons_summary)
          VALUES ($1, $2, $3, $4, $5, $6, $7, $8)`,
