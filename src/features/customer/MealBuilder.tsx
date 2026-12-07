@@ -83,9 +83,15 @@ export function MealBuilder({ menu, addons, images, busy, onAddMeal }: Props) {
   const drinks = useMemo(() => menu.filter(m => m.meal_role === 'drink'), [menu]);
   const extras = useMemo(() => menu.filter(m => m.meal_role === 'extra'), [menu]);
 
+  const [baseFilter, setBaseFilter] = useState<'all' | 'Sandwiches' | 'Pizza'>('all');
+  const filteredMains = useMemo(
+    () => (baseFilter === 'all' ? mains : mains.filter(m => m.category === baseFilter)),
+    [mains, baseFilter]
+  );
+
   const [mainId, setMainId] = useState<number | null>(() => mains[0]?.id ?? null);
-  const [sideId, setSideId] = useState<number | null>(() => sides[0]?.id ?? null);
-  const [drinkId, setDrinkId] = useState<number | null>(() => drinks[0]?.id ?? null);
+  const [sideId, setSideId] = useState<number | null>(null);
+  const [drinkId, setDrinkId] = useState<number | null>(null);
   const [extraId, setExtraId] = useState<number | null>(null);
   const [addonIds, setAddonIds] = useState<number[]>([]);
   const [flash, setFlash] = useState(false);
@@ -134,19 +140,19 @@ export function MealBuilder({ menu, addons, images, busy, onAddMeal }: Props) {
   return (
     <>
       <div className="cx-page-title">
-        <h1>Craft a Meal</h1>
+        <h1>Craft Your Plate</h1>
       </div>
       <p className="cx-muted cx-lead">
-        Build your own combo. Every choice updates your price and nutrition instantly.
+        Pick a Sandwich or Pizza, then freely add proteins (chicken, shawarma, brisket), cheeses, veggies, and sauces.
       </p>
 
       <div className="cx-card cx-summary-top">
         <div className="cx-card-head">
-          <h2>Your plate</h2>
+          <h2>Your creation</h2>
           <strong className="cx-big-price sm">{money(totals.price)}</strong>
         </div>
         {selected.length === 0 ? (
-          <p className="cx-muted small">Choose a main, side or drink to start.</p>
+          <p className="cx-muted small">Choose a sandwich, pizza, side, or drink to start crafting.</p>
         ) : (
           <p className="cx-muted small">
             {selected.map(v => `${v.name} (${v.size})`).join(' + ')}
@@ -156,51 +162,63 @@ export function MealBuilder({ menu, addons, images, busy, onAddMeal }: Props) {
         <MacroBars calories={totals.calories} protein={totals.protein} fiber={totals.fiber} />
       </div>
 
-      <OptionStep
-        step={1}
-        title="Choose your main"
-        hint="A wood-fired pizza or a grilled sandwich."
-        items={mains}
-        selectedId={mainId}
-        images={images}
-        onSelect={setMainId}
-      />
-      <OptionStep
-        step={2}
-        title="Add a side"
-        hint="Crispy fries or a fresh charred herb salad."
-        items={sides}
-        selectedId={sideId}
-        images={images}
-        onSelect={setSideId}
-      />
-      <OptionStep
-        step={3}
-        title="Pick a drink"
-        hint="Fresh lemonade or sparkling iced tea."
-        items={drinks}
-        selectedId={drinkId}
-        images={images}
-        onSelect={setDrinkId}
-      />
-      <OptionStep
-        step={4}
-        title="Appetizer"
-        hint="A warm starter to share."
-        items={extras}
-        selectedId={extraId}
-        images={images}
-        onSelect={setExtraId}
-      />
+      <div className="cx-card">
+        <div className="cx-card-head">
+          <h2>
+            <span className="cx-step-dot">1</span> Choose your base
+          </h2>
+          <span className="cx-optional">Sandwich or Pizza</span>
+        </div>
+        <div className="cx-base-tabs" role="tablist" aria-label="Filter base dish">
+          {(['all', 'Sandwiches', 'Pizza'] as const).map(tab => (
+            <button
+              key={tab}
+              type="button"
+              role="tab"
+              aria-selected={baseFilter === tab}
+              className={`cx-base-tab${baseFilter === tab ? ' active' : ''}`}
+              onClick={() => setBaseFilter(tab)}
+            >
+              {tab === 'all' ? 'All Bases' : tab}
+            </button>
+          ))}
+        </div>
+        {filteredMains.map(item => {
+          const on = item.id === mainId;
+          return (
+            <button
+              key={item.id}
+              type="button"
+              className="cx-opt cx-opt-rich"
+              role="radio"
+              aria-checked={on}
+              onClick={() => setMainId(item.id)}
+            >
+              <span className={`cx-radio ${on ? 'on' : ''}`}>{on && <span />}</span>
+              <span className="cx-opt-thumb" style={backgroundStyle(resolveItemImage(images, item))} />
+              <span className="cx-opt-label">
+                {item.name}
+                <small>
+                  {item.size} · {item.calories} kcal · {item.protein_g}g protein
+                </small>
+              </span>
+              <span className="cx-opt-price">{money(item.price)}</span>
+            </button>
+          );
+        })}
+      </div>
 
       {addons.length > 0 && (
         <div className="cx-card">
           <div className="cx-card-head">
             <h2>
-              <span className="cx-step-dot">5</span> Craft ingredients
+              <span className="cx-step-dot">2</span> Add proteins &amp; ingredients
             </h2>
-            <span className="cx-optional">{chosenAddons.length ? `${chosenAddons.length} added` : 'Optional'}</span>
+            <span className="cx-optional">{chosenAddons.length ? `${chosenAddons.length} added` : 'Freely add any'}</span>
           </div>
+          <p className="cx-muted small cx-hint">
+            Mix and match chicken, shawarma, brisket, cheeses, fresh veggies, and sauces inside your plate.
+          </p>
           {addons.map(addon => {
             const on = addonIds.includes(addon.id);
             return (
@@ -226,6 +244,34 @@ export function MealBuilder({ menu, addons, images, busy, onAddMeal }: Props) {
           })}
         </div>
       )}
+
+      <OptionStep
+        step={3}
+        title="Add a side"
+        hint="Crispy fries or a fresh charred herb salad."
+        items={sides}
+        selectedId={sideId}
+        images={images}
+        onSelect={setSideId}
+      />
+      <OptionStep
+        step={4}
+        title="Pick a drink"
+        hint="Fresh lemonade or sparkling iced tea."
+        items={drinks}
+        selectedId={drinkId}
+        images={images}
+        onSelect={setDrinkId}
+      />
+      <OptionStep
+        step={5}
+        title="Appetizer"
+        hint="A warm starter to share."
+        items={extras}
+        selectedId={extraId}
+        images={images}
+        onSelect={setExtraId}
+      />
 
       <div className="cx-bar cx-bar-float">
         <div className="cx-bar-inner">

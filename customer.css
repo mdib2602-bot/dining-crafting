@@ -1808,3 +1808,28 @@ body:has(.cx) {
 .cx-qr-meta {
   margin-bottom: 6px;
 }
+
+/* ---------- Craft Base Filter Tabs ---------- */
+.cx-base-tabs {
+  display: flex;
+  gap: 8px;
+  flex-wrap: wrap;
+  margin: 6px 0 12px;
+}
+
+.cx .cx-base-tab {
+  padding: 8px 14px;
+  border-radius: 99px;
+  background: var(--cx-chip);
+  border: 1px solid var(--cx-line);
+  color: var(--cx-ink);
+  font-size: 13px;
+  font-weight: 700;
+  transition: background 0.15s ease, border-color 0.15s ease;
+}
+
+.cx .cx-base-tab.active {
+  background: var(--cx-accent);
+  border-color: var(--cx-accent);
+  color: var(--cx-accent-ink);
+}
