@@ -1833,3 +1833,16 @@ body:has(.cx) {
   border-color: var(--cx-accent);
   color: var(--cx-accent-ink);
 }
+
+.cx-addon-group {
+  margin-top: 14px;
+}
+
+.cx-addon-group-title {
+  font-size: 12px;
+  font-weight: 800;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  color: var(--cx-accent-text);
+  margin: 0 0 8px 2px;
+}

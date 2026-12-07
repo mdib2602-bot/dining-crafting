@@ -79,6 +79,25 @@ function OptionStep({
 
 type BaseFilter = 'all' | 'wrap-sandwich' | 'burger' | 'shawarma' | 'noodles-pasta' | 'pizza' | 'plate';
 
+const ADDON_GROUPS: { title: string; match: (name: string) => boolean }[] = [
+  { title: 'Proteins', match: n => /chicken|shawarma|brisket|beef|tender/i.test(n) },
+  { title: 'Cheeses', match: n => /mozzarella|cheddar|cheese/i.test(n) },
+  { title: 'Veggies & Toppings', match: n => /avocado|chickpea|onion|pickle|arugula|tomato/i.test(n) },
+  { title: 'Sauces & Glazes', match: n => /aioli|mayo|sauce|glaze|harissa/i.test(n) }
+];
+
+function groupAddons(addons: MenuAddon[]): { title: string; items: MenuAddon[] }[] {
+  const used = new Set<number>();
+  const groups = ADDON_GROUPS.map(g => {
+    const items = addons.filter(a => !used.has(a.id) && g.match(a.name));
+    items.forEach(a => used.add(a.id));
+    return { title: g.title, items };
+  }).filter(g => g.items.length > 0);
+  const rest = addons.filter(a => !used.has(a.id));
+  if (rest.length > 0) groups.push({ title: 'More Extras', items: rest });
+  return groups;
+}
+
 const BASE_TABS: { key: BaseFilter; label: string; match: (m: MenuVariant) => boolean }[] = [
   { key: 'all', label: 'All Bases', match: () => true },
   {
@@ -118,6 +137,7 @@ export function MealBuilder({ menu, addons, images, busy, onAddMeal }: Props) {
   }, [menu, mainId, sideId, drinkId, extraId]);
 
   const chosenAddons = useMemo(() => addons.filter(a => addonIds.includes(a.id)), [addons, addonIds]);
+  const addonGroups = useMemo(() => groupAddons(addons), [addons]);
 
   const totals = useMemo(() => {
     const all = [...selected, ...[]];
@@ -233,31 +253,36 @@ export function MealBuilder({ menu, addons, images, busy, onAddMeal }: Props) {
             <span className="cx-optional">{chosenAddons.length ? `${chosenAddons.length} added` : 'Freely add any'}</span>
           </div>
           <p className="cx-muted small cx-hint">
-            Mix and match chicken, shawarma, brisket, cheeses, fresh veggies, and sauces inside your plate.
+            Mix and match proteins, cheeses, veggies, and sauces inside your plate.
           </p>
-          {addons.map(addon => {
-            const on = addonIds.includes(addon.id);
-            return (
-              <button
-                key={addon.id}
-                type="button"
-                className="cx-opt"
-                role="checkbox"
-                aria-checked={on}
-                disabled={selected.length === 0}
-                onClick={() => toggleAddon(addon.id)}
-              >
-                <span className={`cx-check ${on ? 'on' : ''}`}>{on && <Icon.Check width={16} height={16} />}</span>
-                <span className="cx-opt-label">
-                  {addon.name}
-                  <small>
-                    +{addon.calories} kcal · +{addon.protein_g}g protein · +{addon.fiber_g}g fiber
-                  </small>
-                </span>
-                <span className="cx-opt-price">+{money(addon.price)}</span>
-              </button>
-            );
-          })}
+          {addonGroups.map(group => (
+            <div key={group.title} className="cx-addon-group">
+              <div className="cx-addon-group-title">{group.title}</div>
+              {group.items.map(addon => {
+                const on = addonIds.includes(addon.id);
+                return (
+                  <button
+                    key={addon.id}
+                    type="button"
+                    className="cx-opt"
+                    role="checkbox"
+                    aria-checked={on}
+                    disabled={selected.length === 0}
+                    onClick={() => toggleAddon(addon.id)}
+                  >
+                    <span className={`cx-check ${on ? 'on' : ''}`}>{on && <Icon.Check width={16} height={16} />}</span>
+                    <span className="cx-opt-label">
+                      {addon.name}
+                      <small>
+                        +{addon.calories} kcal · +{addon.protein_g}g protein · +{addon.fiber_g}g fiber
+                      </small>
+                    </span>
+                    <span className="cx-opt-price">+{money(addon.price)}</span>
+                  </button>
+                );
+              })}
+            </div>
+          ))}
         </div>
       )}
 
