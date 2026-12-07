@@ -77,17 +77,33 @@ function OptionStep({
   );
 }
 
+type BaseFilter = 'all' | 'wrap-sandwich' | 'burger' | 'shawarma' | 'noodles-pasta' | 'pizza' | 'plate';
+
+const BASE_TABS: { key: BaseFilter; label: string; match: (m: MenuVariant) => boolean }[] = [
+  { key: 'all', label: 'All Bases', match: () => true },
+  {
+    key: 'wrap-sandwich',
+    label: 'Wrap & Sandwich',
+    match: m => m.category === 'Sandwiches' && /wrap|sandwich|melt/i.test(m.name) && !/shawarma/i.test(m.name)
+  },
+  { key: 'burger', label: 'Burger', match: m => /burger/i.test(m.name) },
+  { key: 'shawarma', label: 'Shawarma', match: m => /shawarma/i.test(m.name) },
+  { key: 'noodles-pasta', label: 'Noodles & Pasta', match: m => /noodle|pasta|penne/i.test(m.name) },
+  { key: 'pizza', label: 'Pizza', match: m => m.category === 'Pizza' },
+  { key: 'plate', label: 'Plate', match: m => /plate/i.test(m.name) }
+];
+
 export function MealBuilder({ menu, addons, images, busy, onAddMeal }: Props) {
   const mains = useMemo(() => menu.filter(m => m.meal_role === 'main'), [menu]);
   const sides = useMemo(() => menu.filter(m => m.meal_role === 'side'), [menu]);
   const drinks = useMemo(() => menu.filter(m => m.meal_role === 'drink'), [menu]);
   const extras = useMemo(() => menu.filter(m => m.meal_role === 'extra'), [menu]);
 
-  const [baseFilter, setBaseFilter] = useState<'all' | 'Sandwiches' | 'Pizza'>('all');
-  const filteredMains = useMemo(
-    () => (baseFilter === 'all' ? mains : mains.filter(m => m.category === baseFilter)),
-    [mains, baseFilter]
-  );
+  const [baseFilter, setBaseFilter] = useState<BaseFilter>('all');
+  const filteredMains = useMemo(() => {
+    const tab = BASE_TABS.find(t => t.key === baseFilter) ?? BASE_TABS[0];
+    return mains.filter(tab.match);
+  }, [mains, baseFilter]);
 
   const [mainId, setMainId] = useState<number | null>(() => mains[0]?.id ?? null);
   const [sideId, setSideId] = useState<number | null>(null);
@@ -143,7 +159,7 @@ export function MealBuilder({ menu, addons, images, busy, onAddMeal }: Props) {
         <h1>Craft Your Plate</h1>
       </div>
       <p className="cx-muted cx-lead">
-        Pick a Sandwich or Pizza, then freely add proteins (chicken, shawarma, brisket), cheeses, veggies, and sauces.
+        Pick a Wrap, Sandwich, Burger, Shawarma, Noodles &amp; Pasta, Pizza, or Plate — then freely add proteins and ingredients.
       </p>
 
       <div className="cx-card cx-summary-top">
@@ -167,19 +183,19 @@ export function MealBuilder({ menu, addons, images, busy, onAddMeal }: Props) {
           <h2>
             <span className="cx-step-dot">1</span> Choose your base
           </h2>
-          <span className="cx-optional">Sandwich or Pizza</span>
+          <span className="cx-optional">6 styles</span>
         </div>
         <div className="cx-base-tabs" role="tablist" aria-label="Filter base dish">
-          {(['all', 'Sandwiches', 'Pizza'] as const).map(tab => (
+          {BASE_TABS.map(tab => (
             <button
-              key={tab}
+              key={tab.key}
               type="button"
               role="tab"
-              aria-selected={baseFilter === tab}
-              className={`cx-base-tab${baseFilter === tab ? ' active' : ''}`}
-              onClick={() => setBaseFilter(tab)}
+              aria-selected={baseFilter === tab.key}
+              className={`cx-base-tab${baseFilter === tab.key ? ' active' : ''}`}
+              onClick={() => setBaseFilter(tab.key)}
             >
-              {tab === 'all' ? 'All Bases' : tab}
+              {tab.label}
             </button>
           ))}
         </div>

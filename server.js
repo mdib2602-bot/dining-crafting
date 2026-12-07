@@ -40,6 +40,26 @@ const CRAFT_ADDONS_SQL = `
   ON CONFLICT (name) DO NOTHING;
 `;
 
+const CRAFT_BASES_SQL = `
+  INSERT INTO menu_variants (item_key, category, name, description, size, price, unit_cost_minor, calories, protein_g, fiber_g, minutes, capacity, stock, meal_role, active)
+  SELECT v.item_key, v.category, v.name, v.description, v.size, v.price, v.unit_cost_minor, v.calories, v.protein_g, v.fiber_g, v.minutes, v.capacity, v.stock, 'main', true
+  FROM (VALUES
+    ('artisan-wrap', 'Sandwiches', 'Artisan Tortilla Wrap', 'Warm toasted wrap base ready for your favorite proteins and sauces.', 'Regular', 15500, 5400, 440, 22, 4, 8, 6, 30),
+    ('artisan-wrap', 'Sandwiches', 'Artisan Tortilla Wrap', 'Warm toasted wrap base ready for your favorite proteins and sauces.', 'Large', 19500, 6800, 580, 30, 6, 8, 6, 30),
+    ('craft-burger', 'Sandwiches', 'Brioche Craft Burger', 'Toasted brioche bun with melted cheddar base ready to customize.', 'Regular', 19500, 6800, 610, 32, 3, 10, 5, 30),
+    ('craft-burger', 'Sandwiches', 'Brioche Craft Burger', 'Toasted brioche bun with melted cheddar base ready to customize.', 'Large', 24500, 8600, 820, 46, 4, 10, 5, 30),
+    ('craft-shawarma', 'Sandwiches', 'Levantine Shawarma Wrap', 'Spiced garlic flatbread wrap ready for shawarma, pickles, and sauces.', 'Regular', 17500, 6100, 520, 30, 3, 8, 6, 30),
+    ('craft-shawarma', 'Sandwiches', 'Levantine Shawarma Wrap', 'Spiced garlic flatbread wrap ready for shawarma, pickles, and sauces.', 'Large', 22500, 7900, 710, 42, 4, 8, 6, 30),
+    ('craft-pasta', 'Sandwiches', 'Noodles & Penne Bowl', 'Al dente pasta or wok noodles tossed in light herb butter.', 'Regular', 18500, 6500, 540, 18, 4, 9, 6, 30),
+    ('craft-pasta', 'Sandwiches', 'Noodles & Penne Bowl', 'Al dente pasta or wok noodles tossed in light herb butter.', 'Large', 23500, 8200, 720, 24, 6, 9, 6, 30),
+    ('craft-plate', 'Sandwiches', 'Custom Grill Plate', 'Open platter with herb rice, greens, and warm flatbread.', 'Regular', 21000, 7350, 590, 34, 5, 11, 5, 30),
+    ('craft-plate', 'Sandwiches', 'Custom Grill Plate', 'Open platter with herb rice, greens, and warm flatbread.', 'Large', 26500, 9275, 780, 48, 7, 11, 5, 30)
+  ) AS v(item_key, category, name, description, size, price, unit_cost_minor, calories, protein_g, fiber_g, minutes, capacity, stock)
+  WHERE NOT EXISTS (
+    SELECT 1 FROM menu_variants m WHERE m.item_key = v.item_key AND m.size = v.size
+  );
+`;
+
 function createDatabase(connectionString) {
   if (!connectionString.startsWith('pglite://')) {
     const pool = new pg.Pool({
@@ -57,6 +77,7 @@ function createDatabase(connectionString) {
           console.log('Initialized PostgreSQL database from schema.sql and kitchen.sql');
         }
         await pool.query(CRAFT_ADDONS_SQL);
+        await pool.query(CRAFT_BASES_SQL);
       },
       query: (sql, params) => pool.query(sql, params),
       connect: () => pool.connect()
