@@ -1,4 +1,4 @@
-import { useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { backgroundStyle, money, resolveItemImage } from '../../shared/format';
 import type { CartLine, MenuImages, MenuVariant } from '../../shared/types';
 import { Icon } from './CxIcons';
@@ -97,18 +97,62 @@ function DishRow({
 export function MenuView({ dishes, images, categorySlug, cart, locked, go, onQuickAdd, onChangeLine }: Props) {
   const [query, setQuery] = useState('');
   const [searchOpen, setSearchOpen] = useState(false);
-  const activeCat = categoryFromSlug(categorySlug);
+  const initialCat = categoryFromSlug(categorySlug);
+  const [activeSlug, setActiveSlug] = useState<string>(initialCat?.slug ?? CATEGORY_META[0].slug);
+  const sectionRefs = useRef<Record<string, HTMLDivElement | null>>({});
+  const tabRefs = useRef<Record<string, HTMLButtonElement | null>>({});
+  const manualScrollUntilRef = useRef(0);
 
   const filtered = useMemo(() => {
     const q = query.trim().toLowerCase();
     return dishes.filter(d => {
-      if (activeCat && d.category !== activeCat.category) return false;
       if (!q) return true;
       return d.name.toLowerCase().includes(q) || d.description.toLowerCase().includes(q);
     });
-  }, [dishes, activeCat, query]);
+  }, [dishes, query]);
 
-  const sections = activeCat ? [activeCat] : CATEGORY_META;
+  const jumpToCategory = (slug: string, behavior: ScrollBehavior = 'smooth') => {
+    setActiveSlug(slug);
+    manualScrollUntilRef.current = Date.now() + 700;
+    const el = sectionRefs.current[slug];
+    if (el) {
+      el.scrollIntoView({ behavior, block: 'start' });
+    }
+    tabRefs.current[slug]?.scrollIntoView({ behavior: 'smooth', inline: 'center', block: 'nearest' });
+  };
+
+  useEffect(() => {
+    const matched = categoryFromSlug(categorySlug);
+    if (matched) {
+      const timer = window.setTimeout(() => jumpToCategory(matched.slug, 'smooth'), 60);
+      return () => window.clearTimeout(timer);
+    }
+  }, [categorySlug]);
+
+  useEffect(() => {
+    const onScroll = () => {
+      if (Date.now() < manualScrollUntilRef.current) return;
+      const offset = 165;
+      let current = CATEGORY_META[0].slug;
+      for (const cat of CATEGORY_META) {
+        const el = sectionRefs.current[cat.slug];
+        if (!el) continue;
+        if (el.getBoundingClientRect().top <= offset) {
+          current = cat.slug;
+        }
+      }
+      setActiveSlug(prev => {
+        if (prev !== current) {
+          tabRefs.current[current]?.scrollIntoView({ behavior: 'smooth', inline: 'center', block: 'nearest' });
+        }
+        return current;
+      });
+    };
+    window.addEventListener('scroll', onScroll, { passive: true });
+    return () => window.removeEventListener('scroll', onScroll);
+  }, []);
+
+  const sections = CATEGORY_META;
 
   return (
     <>
@@ -135,17 +179,19 @@ export function MenuView({ dishes, images, categorySlug, cart, locked, go, onQui
       )}
 
       <div className="cx-tabs" role="tablist" aria-label="Menu sections">
-        <button type="button" className={`cx-tab ${!activeCat ? 'active' : ''}`} onClick={() => go('/menu')}>
-          All
-        </button>
         {CATEGORY_META.map(cat => (
           <button
             key={cat.slug}
+            ref={el => {
+              tabRefs.current[cat.slug] = el;
+            }}
             type="button"
-            className={`cx-tab ${activeCat?.slug === cat.slug ? 'active' : ''}`}
-            onClick={() => go(`/menu/${cat.slug}`)}
+            role="tab"
+            aria-selected={activeSlug === cat.slug}
+            className={`cx-tab ${activeSlug === cat.slug ? 'active' : ''}`}
+            onClick={() => jumpToCategory(cat.slug)}
           >
-            {cat.label}
+            {cat.label.toUpperCase()}
           </button>
         ))}
       </div>
@@ -156,7 +202,13 @@ export function MenuView({ dishes, images, categorySlug, cart, locked, go, onQui
         const list = filtered.filter(d => d.category === section.category);
         if (!list.length) return null;
         return (
-          <div className="cx-menu-section" key={section.slug}>
+          <div
+            className="cx-menu-section"
+            key={section.slug}
+            ref={el => {
+              sectionRefs.current[section.slug] = el;
+            }}
+          >
             <div className="cx-menu-section-head">
               <h2>{section.label}</h2>
               <span>{section.blurb}</span>
