@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { backgroundStyle, money, resolveItemImage } from '../../shared/format';
 import type { CartLine, MenuImages, MenuVariant } from '../../shared/types';
 import { Icon } from './CxIcons';
@@ -95,21 +95,13 @@ function DishRow({
 }
 
 export function MenuView({ dishes, images, categorySlug, cart, locked, go, onQuickAdd, onChangeLine }: Props) {
-  const [query, setQuery] = useState('');
-  const [searchOpen, setSearchOpen] = useState(false);
   const initialCat = categoryFromSlug(categorySlug);
   const [activeSlug, setActiveSlug] = useState<string>(initialCat?.slug ?? CATEGORY_META[0].slug);
   const sectionRefs = useRef<Record<string, HTMLDivElement | null>>({});
   const tabRefs = useRef<Record<string, HTMLButtonElement | null>>({});
   const manualScrollUntilRef = useRef(0);
 
-  const filtered = useMemo(() => {
-    const q = query.trim().toLowerCase();
-    return dishes.filter(d => {
-      if (!q) return true;
-      return d.name.toLowerCase().includes(q) || d.description.toLowerCase().includes(q);
-    });
-  }, [dishes, query]);
+  const filtered = dishes;
 
   const jumpToCategory = (slug: string, behavior: ScrollBehavior = 'smooth') => {
     setActiveSlug(slug);
@@ -158,25 +150,7 @@ export function MenuView({ dishes, images, categorySlug, cart, locked, go, onQui
     <>
       <div className="cx-page-title">
         <h1>Menu</h1>
-        <button
-          type="button"
-          className="cx-icon-btn"
-          aria-label="Search menu"
-          onClick={() => setSearchOpen(v => !v)}
-        >
-          <Icon.Search />
-        </button>
       </div>
-
-      {searchOpen && (
-        <input
-          className="cx-search"
-          autoFocus
-          placeholder="Search dishes, ingredients..."
-          value={query}
-          onChange={e => setQuery(e.target.value)}
-        />
-      )}
 
       <div className="cx-tabs" role="tablist" aria-label="Menu sections">
         {CATEGORY_META.map(cat => (
