@@ -1,0 +1,475 @@
+import assert from 'node:assert/strict';
+import { spawn } from 'node:child_process';
+import { randomUUID } from 'node:crypto';
+import { readFileSync } from 'node:fs';
+import { after, before, describe, test } from 'node:test';
+import { io } from 'socket.io-client';
+import { timing } from '../src/shared/format.ts';
+
+const TEST_PORT = 3111;
+const API_BASE = `http://127.0.0.1:${TEST_PORT}`;
+
+let serverProc;
+
+async function api(path, { method = 'GET', token, body } = {}) {
+  const headers = { 'Content-Type': 'application/json' };
+  if (token) headers.Authorization = `Bearer ${token}`;
+  const res = await fetch(`${API_BASE}${path}`, {
+    method,
+    headers,
+    body: body !== undefined ? JSON.stringify(body) : undefined
+  });
+  const text = await res.text();
+  let data = null;
+  try {
+    data = text ? JSON.parse(text) : null;
+  } catch {
+    data = text;
+  }
+  return { status: res.status, data };
+}
+
+async function login(username, passcode) {
+  const res = await api('/api/staff/login', { method: 'POST', body: { username, passcode } });
+  assert.equal(res.status, 200);
+  return res.data.token;
+}
+
+function connectSocket() {
+  return new Promise((resolve, reject) => {
+    const s = io(API_BASE, { transports: ['websocket'] });
+    s.on('connect', () => resolve(s));
+    s.on('connect_error', reject);
+  });
+}
+
+function emitAck(socket, event, payload) {
+  return new Promise(resolve => socket.emit(event, payload, resolve));
+}
+
+function waitForEvent(socket, event, timeoutMs = 4000) {
+  return new Promise((resolve, reject) => {
+    const timer = setTimeout(() => reject(new Error(`Timed out waiting for ${event}`)), timeoutMs);
+    socket.once(event, () => {
+      clearTimeout(timer);
+      resolve();
+    });
+  });
+}
+
+before(async () => {
+  serverProc = spawn(process.execPath, ['server.js'], {
+    env: {
+      ...process.env,
+      PORT: String(TEST_PORT),
+      DATABASE_URL: 'pglite://memory',
+      STAFF_KEY: 'acceptance-test-signing-key-12345',
+      ENABLE_APPLE_PAY: 'true',
+      APPLE_PAY_DEMO: 'true'
+    },
+    stdio: ['ignore', 'pipe', 'pipe']
+  });
+
+  await new Promise((resolve, reject) => {
+    const timeout = setTimeout(() => reject(new Error('API server failed to start in time')), 15000);
+    serverProc.stdout.on('data', chunk => {
+      if (chunk.toString().includes('listening')) {
+        clearTimeout(timeout);
+        resolve();
+      }
+    });
+    serverProc.stderr.on('data', chunk => {
+      const msg = chunk.toString();
+      if (msg.trim()) process.stderr.write(msg);
+    });
+    serverProc.on('exit', code => {
+      clearTimeout(timeout);
+      reject(new Error(`Server exited early with code ${code}`));
+    });
+  });
+});
+
+after(() => {
+  if (serverProc && !serverProc.killed) {
+    serverProc.kill();
+  }
+});
+
+describe('DineCraft Approved QR & Dining Session Acceptance Tests', () => {
+  test('AT-07: Role-restricted views, Socket.IO rooms, and customer view isolation', async () => {
+    assert.equal((await api('/api/kitchen/orders')).status, 401);
+    assert.equal((await api('/api/cashier/tables')).status, 401);
+    assert.equal((await api('/api/admin/overview')).status, 401);
+    assert.equal((await api('/api/administration/overview')).status, 401);
+
+    const kitchenToken = await login('kitchen', 'kitchen123');
+    const cashierToken = await login('cashier', 'cashier123');
+    const adminToken = await login('admin', 'admin123');
+    const dirToken = await login('director', 'director123');
+
+    assert.equal((await api('/api/kitchen/orders', { token: kitchenToken })).status, 200);
+    assert.equal((await api('/api/cashier/tables', { token: kitchenToken })).status, 403);
+    assert.equal((await api('/api/admin/overview', { token: kitchenToken })).status, 403);
+    assert.equal((await api('/api/administration/overview', { token: kitchenToken })).status, 403);
+
+    assert.equal((await api('/api/cashier/tables', { token: cashierToken })).status, 200);
+    assert.equal((await api('/api/kitchen/orders', { token: cashierToken })).status, 403);
+    assert.equal((await api('/api/admin/overview', { token: adminToken })).status, 200);
+    assert.equal((await api('/api/administration/overview', { token: adminToken })).status, 403);
+    assert.equal((await api('/api/administration/overview', { token: dirToken })).status, 200);
+    assert.equal((await api('/api/admin/overview', { token: dirToken })).status, 403);
+
+    const sock = await connectSocket();
+    assert.equal((await emitAck(sock, 'subscribe:staff', { token: kitchenToken, role: 'cashier' })).ok, false);
+    assert.equal((await emitAck(sock, 'subscribe:staff', { token: kitchenToken, role: 'kitchen' })).ok, true);
+    sock.disconnect();
+
+    const customerLayout = readFileSync('src/features/customer/CustomerLayout.tsx', 'utf8');
+    const customerPage = readFileSync('src/features/customer/CustomerPage.tsx', 'utf8');
+    assert.equal(/\/(kitchen|cashier|admin|administration)\b/.test(customerLayout + customerPage), false);
+  });
+
+  test('AT-04: Five menu categories, size-specific nutrition/prices, and Meal Builder ingredient add-ons', async () => {
+    const menuRes = await api('/api/menu');
+    assert.equal(menuRes.status, 200);
+    const categories = new Set(menuRes.data.map(m => m.category));
+    for (const c of ['Pizza', 'Sandwiches', 'Appetizers', 'Sides', 'Drinks']) {
+      assert.ok(categories.has(c), `Missing category ${c}`);
+    }
+
+    const regularSandwich = menuRes.data.find(m => m.item_key === 'chicken-sandwich' && m.size === 'Regular');
+    const largeSandwich = menuRes.data.find(m => m.item_key === 'chicken-sandwich' && m.size === 'Large');
+    assert.ok(regularSandwich && largeSandwich);
+    assert.notEqual(regularSandwich.price, largeSandwich.price);
+    assert.notEqual(regularSandwich.calories, largeSandwich.calories);
+    assert.notEqual(regularSandwich.protein_g, largeSandwich.protein_g);
+    assert.notEqual(regularSandwich.fiber_g, largeSandwich.fiber_g);
+
+    const addonsRes = await api('/api/addons');
+    assert.equal(addonsRes.status, 200);
+    assert.ok(addonsRes.data.length >= 2);
+  });
+
+  test('AT-01, AT-02 & AT-03: Immediate menu before session, waitlist seating without session, simultaneous first orders, retry idempotency, reconnect reload', async () => {
+    const cashierToken = await login('cashier', 'cashier123');
+    const kitchenToken = await login('kitchen', 'kitchen123');
+
+    // Immediate menu access with NO active session
+    const initial = await api('/api/table/table-02');
+    assert.equal(initial.status, 200);
+    assert.equal(initial.data.session, null);
+
+    // Waitlist seating assigns party WITHOUT opening a session
+    assert.equal((await api('/api/cashier/waitlist', { method: 'POST', token: cashierToken, body: { partyName: 'Nadia', partySize: 4 } })).status, 201);
+    const wl = (await api('/api/cashier/waitlist', { token: cashierToken })).data;
+    assert.equal((await api(`/api/cashier/waitlist/${wl[0].id}/seat`, { method: 'POST', token: cashierToken, body: { tableSlug: 'table-02' } })).status, 204);
+    assert.equal((await api('/api/table/table-02')).data.session, null);
+
+    // Rejected/invalid order leaves table without a session
+    const badOrder = await api('/api/table/table-02/orders', {
+      method: 'POST',
+      body: { sessionId: null, requestId: randomUUID(), items: [{ id: 999999, quantity: 1 }] }
+    });
+    assert.equal(badOrder.status, 400);
+    assert.equal((await api('/api/table/table-02')).data.session, null);
+
+    const phone1 = await connectSocket();
+    const phone2 = await connectSocket();
+    const cashierSock = await connectSocket();
+    const kitchenSock = await connectSocket();
+
+    assert.equal((await emitAck(phone1, 'subscribe:table', 'table-02')).ok, true);
+    assert.equal((await emitAck(phone2, 'subscribe:table', 'table-02')).ok, true);
+    assert.equal((await emitAck(cashierSock, 'subscribe:staff', { token: cashierToken, role: 'cashier' })).ok, true);
+    assert.equal((await emitAck(kitchenSock, 'subscribe:staff', { token: kitchenToken, role: 'kitchen' })).ok, true);
+
+    const wP1 = waitForEvent(phone1, 'table:changed');
+    const wP2 = waitForEvent(phone2, 'table:changed');
+    const wCash = waitForEvent(cashierSock, 'cashier:changed');
+    const wKit = waitForEvent(kitchenSock, 'kitchen:changed');
+
+    // Simultaneous first orders from two phones create ONE session and ONE shared bill with BOTH orders once
+    const req1 = randomUUID();
+    const req2 = randomUUID();
+    const addon = (await api('/api/addons')).data[0];
+
+    const [r1, r2] = await Promise.all([
+      api('/api/table/table-02/orders', {
+        method: 'POST',
+        body: { sessionId: null, requestId: req1, items: [{ id: 1, quantity: 1, addonIds: [addon.id] }] }
+      }),
+      api('/api/table/table-02/orders', {
+        method: 'POST',
+        body: { sessionId: null, requestId: req2, items: [{ id: 3, quantity: 2 }] }
+      })
+    ]);
+    assert.equal(r1.status, 204);
+    assert.equal(r2.status, 204);
+    await Promise.all([wP1, wP2, wCash, wKit]);
+
+    const afterConcurrent = (await api('/api/table/table-02')).data;
+    assert.ok(afterConcurrent.session);
+    assert.equal(afterConcurrent.orders.length, 2);
+    assert.equal(afterConcurrent.totalMinor, 18000 + addon.price + 14000);
+
+    // Retry of identical submission counts once
+    assert.equal((await api('/api/table/table-02/orders', {
+      method: 'POST',
+      body: { sessionId: afterConcurrent.session, requestId: req1, items: [{ id: 1, quantity: 1, addonIds: [addon.id] }] }
+    })).status, 204);
+    const afterRetry = (await api('/api/table/table-02')).data;
+    assert.equal(afterRetry.orders.length, 2);
+    assert.equal(afterRetry.totalMinor, 18000 + addon.price + 14000);
+
+    // Reconnecting phone reloads latest state
+    phone2.disconnect();
+    const phone2Reconnected = await connectSocket();
+    assert.equal((await emitAck(phone2Reconnected, 'subscribe:table', 'table-02')).ok, true);
+    const reloaded = (await api('/api/table/table-02')).data;
+    assert.equal(reloaded.orders.length, 2);
+
+    phone1.disconnect();
+    phone2Reconnected.disconnect();
+    cashierSock.disconnect();
+    kitchenSock.disconnect();
+  });
+
+  test('AT-05: Batch estimation, failed stock deduction keeps waiting, and idempotent start retry', async () => {
+    const kitchenToken = await login('kitchen', 'kitchen123');
+
+    // First accepted order opens table-03 session automatically
+    assert.equal((await api('/api/table/table-03/orders', {
+      method: 'POST',
+      body: { sessionId: null, requestId: randomUUID(), items: [{ id: 8, quantity: 21 }] }
+    })).status, 204);
+    const sessionId = (await api('/api/table/table-03')).data.session;
+
+    assert.equal((await api('/api/table/table-03/orders', {
+      method: 'POST',
+      body: { sessionId, requestId: randomUUID(), items: [{ id: 1, quantity: 5 }] }
+    })).status, 204);
+
+    const kOrders = (await api('/api/kitchen/orders', { token: kitchenToken })).data;
+    const hugeOrder = kOrders.find(o => o.qr_slug === 'table-03' && o.items[0].quantity === 21);
+    const batchOrder = kOrders.find(o => o.qr_slug === 'table-03' && o.items[0].quantity === 5);
+
+    assert.equal(hugeOrder.estimate_minutes, 132);
+    assert.equal(batchOrder.estimate_minutes, 18);
+
+    const failStart = await api(`/api/kitchen/orders/${hugeOrder.id}`, { method: 'POST', token: kitchenToken, body: { action: 'start' } });
+    assert.equal(failStart.status, 409);
+    assert.match(failStart.data.error, /Insufficient stock/i);
+    assert.equal((await api('/api/kitchen/orders', { token: kitchenToken })).data.find(o => o.id === hugeOrder.id).started_at, null);
+
+    const beforeStock = batchOrder.items[0].stock;
+    assert.equal((await api(`/api/kitchen/orders/${batchOrder.id}`, { method: 'POST', token: kitchenToken, body: { action: 'start' } })).status, 204);
+    const firstStart = (await api('/api/kitchen/orders', { token: kitchenToken })).data.find(o => o.id === batchOrder.id);
+    assert.ok(firstStart.started_at);
+    assert.equal(firstStart.items[0].stock, beforeStock - 5);
+
+    assert.equal((await api(`/api/kitchen/orders/${batchOrder.id}`, { method: 'POST', token: kitchenToken, body: { action: 'start' } })).status, 204);
+    const retryStart = (await api('/api/kitchen/orders', { token: kitchenToken })).data.find(o => o.id === batchOrder.id);
+    assert.equal(retryStart.started_at, firstStart.started_at);
+    assert.equal(retryStart.items[0].stock, beforeStock - 5);
+  });
+
+  test('AT-06: Exact two-minute kitchen timing boundaries for a 12:10:00 deadline', () => {
+    const startedAt = '2026-12-06T12:00:00.000Z';
+    const estimateMinutes = 10;
+
+    const tEarly = Date.parse('2026-12-06T12:07:59.000Z');
+    const tBoundaryStart = Date.parse('2026-12-06T12:08:00.000Z');
+    const tDeadline = Date.parse('2026-12-06T12:10:00.000Z');
+    const tLate = Date.parse('2026-12-06T12:10:01.000Z');
+
+    assert.equal(timing({ estimate_minutes: estimateMinutes, started_at: startedAt, ready_at: null }, tEarly).label, 'On track');
+    assert.equal(timing({ estimate_minutes: estimateMinutes, started_at: startedAt, ready_at: null }, tBoundaryStart).label, 'Due soon');
+    assert.equal(timing({ estimate_minutes: estimateMinutes, started_at: startedAt, ready_at: null }, tDeadline).label, 'Due soon');
+    assert.equal(timing({ estimate_minutes: estimateMinutes, started_at: startedAt, ready_at: null }, tLate).label, 'Overdue');
+
+    assert.equal(timing({ estimate_minutes: estimateMinutes, started_at: startedAt, ready_at: '2026-12-06T12:07:59.000Z' }, tEarly).label, 'Ready early');
+    assert.equal(timing({ estimate_minutes: estimateMinutes, started_at: startedAt, ready_at: '2026-12-06T12:08:00.000Z' }, tBoundaryStart).label, 'Ready on time');
+    assert.equal(timing({ estimate_minutes: estimateMinutes, started_at: startedAt, ready_at: '2026-12-06T12:10:00.000Z' }, tDeadline).label, 'Ready on time');
+    assert.equal(timing({ estimate_minutes: estimateMinutes, started_at: startedAt, ready_at: '2026-12-06T12:10:01.000Z' }, tLate).label, 'Ready late');
+  });
+
+  test('AT-08, AT-09, AT-10 & AT-11: Checkout, Close Session + automatic QR replacement, idempotent closure retry, expired QR rejection, Order History & automatic P&L', async () => {
+    const cashierToken = await login('cashier', 'cashier123');
+    const kitchenToken = await login('kitchen', 'kitchen123');
+    const dirToken = await login('director', 'director123');
+
+    const oldQr = 'table-01';
+    const ipadSock = await connectSocket();
+    const oldPartySock = await connectSocket();
+    assert.equal((await emitAck(ipadSock, 'subscribe:ipad', 'table-01')).ok, true);
+    assert.equal((await emitAck(oldPartySock, 'subscribe:table', oldQr)).ok, true);
+
+    // First order creates session
+    assert.equal((await api(`/api/table/${oldQr}/orders`, {
+      method: 'POST',
+      body: { sessionId: null, requestId: randomUUID(), items: [{ id: 1, quantity: 1 }] }
+    })).status, 204);
+    const oldSessionId = (await api(`/api/table/${oldQr}`)).data.session;
+    assert.ok(oldSessionId);
+
+    // Guest brings the bill
+    assert.equal((await api(`/api/table/${oldQr}/bill-request`, {
+      method: 'POST',
+      body: { sessionId: oldSessionId, note: 'Split payment' }
+    })).status, 204);
+
+    // Payment must be blocked while kitchen has NOT finished the meal yet
+    assert.equal((await api(`/api/table/${oldQr}/apple-pay-demo`, {
+      method: 'POST', body: { sessionId: oldSessionId }
+    })).status, 409);
+    assert.equal((await api('/api/cashier/tables/table-01/payments', {
+      method: 'POST', token: cashierToken, body: { sessionId: oldSessionId, amountMinor: 8000, method: 'cash' }
+    })).status, 409);
+
+    // Kitchen completes ticket
+    const t1Order = (await api('/api/kitchen/orders', { token: kitchenToken })).data.find(o => o.qr_slug === 'table-01');
+    assert.equal((await api(`/api/kitchen/orders/${t1Order.id}`, { method: 'POST', token: kitchenToken, body: { action: 'start' } })).status, 204);
+    assert.equal((await api(`/api/kitchen/orders/${t1Order.id}`, { method: 'POST', token: kitchenToken, body: { action: 'ready' } })).status, 204);
+
+    // Split payment (cash 80 TRY + card 100 TRY = 180 TRY) -> confirms payment & locks orders
+    assert.equal((await api('/api/cashier/tables/table-01/payments', {
+      method: 'POST', token: cashierToken, body: { sessionId: oldSessionId, amountMinor: 8000, method: 'cash' }
+    })).status, 204);
+    assert.equal((await api('/api/cashier/tables/table-01/payments', {
+      method: 'POST', token: cashierToken, body: { sessionId: oldSessionId, amountMinor: 10000, method: 'card' }
+    })).status, 204);
+
+    assert.equal((await api(`/api/table/${oldQr}/orders`, {
+      method: 'POST',
+      body: { sessionId: oldSessionId, requestId: randomUUID(), items: [{ id: 3, quantity: 1 }] }
+    })).status, 409);
+
+    // Cashier closes paid session -> expires old QR, pushes new QR to Table iPad
+    const waitIpad = waitForEvent(ipadSock, 'ipad:changed');
+    const waitOldExpired = waitForEvent(oldPartySock, 'qr:expired');
+    const closeRes1 = await api('/api/cashier/tables/table-01/session', {
+      method: 'POST', token: cashierToken, body: { action: 'close', sessionId: oldSessionId }
+    });
+    assert.equal(closeRes1.status, 200);
+    const newQr = closeRes1.data.replacementQrToken;
+    assert.ok(newQr && newQr !== oldQr);
+    await Promise.all([waitIpad, waitOldExpired]);
+
+    // Retrying Close Session keeps the exact same replacement QR
+    const closeRes2 = await api('/api/cashier/tables/table-01/session', {
+      method: 'POST', token: cashierToken, body: { action: 'close', sessionId: oldSessionId }
+    });
+    assert.equal(closeRes2.status, 200);
+    assert.equal(closeRes2.data.replacementQrToken, newQr);
+
+    // Table iPad displays new QR
+    const ipadState = (await api('/api/ipad/table-01')).data;
+    assert.equal(ipadState.currentQrToken, newQr);
+
+    // Old expired QR prompts guests (410 Gone) & rejects Socket.IO subscription
+    const expiredGet = await api(`/api/table/${oldQr}`);
+    assert.equal(expiredGet.status, 410);
+    assert.equal(expiredGet.data.expired, true);
+    assert.equal((await emitAck(oldPartySock, 'subscribe:table', oldQr)).ok, false);
+
+    // Next party scans new QR -> menu opens immediately with NO session yet, 1st order creates fresh session
+    const nextBrowse = await api(`/api/table/${newQr}`);
+    assert.equal(nextBrowse.status, 200);
+    assert.equal(nextBrowse.data.session, null);
+    assert.equal(nextBrowse.data.totalMinor, 0);
+
+    assert.equal((await api(`/api/table/${newQr}/orders`, {
+      method: 'POST',
+      body: { sessionId: null, requestId: randomUUID(), items: [{ id: 3, quantity: 1 }] }
+    })).status, 204);
+    const nextActive = (await api(`/api/table/${newQr}`)).data;
+    assert.ok(nextActive.session && nextActive.session !== oldSessionId);
+    assert.equal(nextActive.totalMinor, 7000);
+
+    // Delayed old-party order, bill-request, and payment cannot affect next party
+    assert.equal((await api(`/api/table/${oldQr}/orders`, {
+      method: 'POST', body: { sessionId: oldSessionId, requestId: randomUUID(), items: [{ id: 1, quantity: 1 }] }
+    })).status, 410);
+    assert.equal((await api(`/api/table/${newQr}/orders`, {
+      method: 'POST', body: { sessionId: oldSessionId, requestId: randomUUID(), items: [{ id: 1, quantity: 1 }] }
+    })).status, 409);
+    assert.equal((await api(`/api/table/${oldQr}/bill-request`, {
+      method: 'POST', body: { sessionId: oldSessionId }
+    })).status, 410);
+    assert.equal((await api('/api/cashier/tables/table-01/payments', {
+      method: 'POST', token: cashierToken, body: { sessionId: oldSessionId, amountMinor: 500, method: 'cash' }
+    })).status, 409);
+
+    assert.equal((await api(`/api/table/${newQr}`)).data.totalMinor, 7000);
+
+    // Order History in Cashier & Administration + Automatic Profit & Loss
+    const cashierHist = (await api('/api/cashier/history', { token: cashierToken })).data;
+    assert.ok(cashierHist.some(h => h.sessionId === oldSessionId && h.paidMinor === 18000));
+
+    const adminOps = (await api('/api/administration/overview', { token: dirToken })).data;
+    assert.ok(adminOps.orderHistory.some(h => h.sessionId === oldSessionId && h.paidMinor === 18000));
+    assert.equal(adminOps.profitAndLoss.revenueMinor, 18000);
+    assert.ok(adminOps.profitAndLoss.cogsMinor > 0);
+    assert.equal(
+      adminOps.profitAndLoss.grossProfitMinor,
+      adminOps.profitAndLoss.revenueMinor - adminOps.profitAndLoss.cogsMinor - adminOps.profitAndLoss.wasteCostMinor
+    );
+
+    ipadSock.disconnect();
+    oldPartySock.disconnect();
+  });
+
+  test('AT-12: Confirmation page delete permission — phone can delete only its own unstarted order, never another phone order', async () => {
+    const kitchenToken = await login('kitchen', 'kitchen123');
+    const phone1Id = 'device-phone-1';
+    const phone2Id = 'device-phone-2';
+
+    const t2 = (await api('/api/table/table-02')).data;
+    const sessionId = t2.session;
+    const beforeTotal = t2.totalMinor;
+
+    // Phone 1 places 1x Regular fries (7000), Phone 2 places 1x Regular Mint Lemonade (6500)
+    assert.equal((await api('/api/table/table-02/orders', {
+      method: 'POST',
+      body: { sessionId, deviceId: phone1Id, requestId: randomUUID(), items: [{ id: 3, quantity: 1 }] }
+    })).status, 204);
+    assert.equal((await api('/api/table/table-02/orders', {
+      method: 'POST',
+      body: { sessionId, deviceId: phone2Id, requestId: randomUUID(), items: [{ id: 15, quantity: 1 }] }
+    })).status, 204);
+
+    const afterOrders = (await api('/api/table/table-02')).data;
+    const p1Order = afterOrders.orders.find(o => o.device_id === phone1Id);
+    const p2Order = afterOrders.orders.find(o => o.device_id === phone2Id);
+    assert.ok(p1Order && p2Order);
+
+    // Phone 2 cannot delete Phone 1's order -> 403 Forbidden
+    const crossDelete = await api(`/api/table/table-02/orders/${p1Order.id}`, {
+      method: 'DELETE',
+      body: { sessionId, deviceId: phone2Id }
+    });
+    assert.equal(crossDelete.status, 403);
+
+    // Phone 1 CAN delete its own unstarted order -> 204 No Content
+    const ownDelete = await api(`/api/table/table-02/orders/${p1Order.id}`, {
+      method: 'DELETE',
+      body: { sessionId, deviceId: phone1Id }
+    });
+    assert.equal(ownDelete.status, 204);
+
+    const afterDelete = (await api('/api/table/table-02')).data;
+    assert.equal(afterDelete.orders.some(o => o.id === p1Order.id), false);
+    assert.equal(afterDelete.orders.some(o => o.id === p2Order.id), true);
+    assert.equal(afterDelete.totalMinor, beforeTotal + 6500);
+
+    // Once kitchen starts Phone 2's order, Phone 2 can no longer delete it -> 409
+    assert.equal((await api(`/api/kitchen/orders/${p2Order.id}`, {
+      method: 'POST', token: kitchenToken, body: { action: 'start' }
+    })).status, 204);
+    const startedDelete = await api(`/api/table/table-02/orders/${p2Order.id}`, {
+      method: 'DELETE',
+      body: { sessionId, deviceId: phone2Id }
+    });
+    assert.equal(startedDelete.status, 409);
+  });
+});

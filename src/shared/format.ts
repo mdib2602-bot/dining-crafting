@@ -1,0 +1,68 @@
+import type { CompletionStatus, MenuImages, MenuVariant } from './types';
+
+export function money(minor: number): string {
+  return new Intl.NumberFormat('en-TR', {
+    style: 'currency',
+    currency: 'TRY'
+  }).format((Number.isFinite(minor) ? minor : 0) / 100);
+}
+
+export function backgroundStyle(url?: string) {
+  return url ? { backgroundImage: `url(${JSON.stringify(url)})` } : undefined;
+}
+
+export function resolveItemImage(images: MenuImages, variant: Pick<MenuVariant, 'id' | 'category'>): string | undefined {
+  return images.items?.[String(variant.id)] ?? images.categories?.[variant.category] ?? images.defaultItem;
+}
+
+export function generateRequestId(): string {
+  if (globalThis.crypto?.randomUUID) {
+    return globalThis.crypto.randomUUID();
+  }
+  return 'xxxxxxxx-xxxx-4xxx-yxxx-xxxxxxxxxxxx'.replace(/[xy]/g, c => {
+    const random = crypto.getRandomValues(new Uint8Array(1))[0] & 15;
+    return (c === 'x' ? random : (random & 3) | 8).toString(16);
+  });
+}
+
+export type TimingState = {
+  tone: 'gray' | 'green' | 'yellow' | 'red';
+  label: string;
+  clock: string;
+};
+
+export function timing(
+  ticket: { estimate_minutes: number; started_at: string | null; ready_at: string | null; completion_status?: CompletionStatus | null },
+  now: number
+): TimingState {
+  if (!ticket.started_at) {
+    return { tone: 'gray', label: 'Waiting to start', clock: `${ticket.estimate_minutes} min` };
+  }
+  const deadline = Date.parse(ticket.started_at) + ticket.estimate_minutes * 60_000;
+  const remaining = deadline - (ticket.ready_at ? Date.parse(ticket.ready_at) : now);
+  const tone = remaining < 0 ? 'red' : remaining <= 120_000 ? 'yellow' : 'green';
+  const seconds = Math.ceil(Math.abs(remaining) / 1000);
+  const duration = `${Math.floor(seconds / 60)}:${String(seconds % 60).padStart(2, '0')}`;
+
+  if (ticket.ready_at) {
+    const status = ticket.completion_status ?? (tone === 'red' ? 'late' : tone === 'yellow' ? 'on_time' : 'early');
+    const label = status === 'late' ? 'Ready late' : status === 'on_time' ? 'Ready on time' : 'Ready early';
+    return {
+      tone: status === 'late' ? 'red' : status === 'on_time' ? 'yellow' : 'green',
+      label,
+      clock: remaining === 0 ? '0:00' : `${duration}${remaining < 0 ? ' late' : ' early'}`
+    };
+  }
+
+  return {
+    tone,
+    label: tone === 'red' ? 'Overdue' : tone === 'yellow' ? 'Due soon' : 'On track',
+    clock: `${remaining < 0 ? '+' : ''}${duration}`
+  };
+}
+
+export function formatTime(iso: string | null): string {
+  if (!iso) return '—';
+  const date = new Date(iso);
+  return Number.isNaN(date.getTime()) ? '—' : date.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+}

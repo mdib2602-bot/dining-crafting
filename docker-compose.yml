@@ -1,0 +1,44 @@
+services:
+  db:
+    image: postgres:16-alpine
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: dinecraft
+      POSTGRES_USER: dinecraft
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-dinecraft_prod_change_me}
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U dinecraft -d dinecraft"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+
+  app:
+    build: .
+    restart: unless-stopped
+    depends_on:
+      db:
+        condition: service_healthy
+    ports:
+      - "${APP_PORT:-3001}:3001"
+    environment:
+      NODE_ENV: production
+      HOST: 0.0.0.0
+      PORT: 3001
+      DATABASE_URL: postgresql://dinecraft:${POSTGRES_PASSWORD:-dinecraft_prod_change_me}@db:5432/dinecraft
+      STAFF_KEY: ${STAFF_KEY:-change-this-to-a-long-random-secret-key}
+      ENABLE_APPLE_PAY: ${ENABLE_APPLE_PAY:-true}
+      APPLE_PAY_DEMO: ${APPLE_PAY_DEMO:-true}
+      LAN_HOST: ${LAN_HOST:-}
+
+  tunnel:
+    image: cloudflare/cloudflared:latest
+    profiles: ["tunnel"]
+    restart: unless-stopped
+    depends_on:
+      - app
+    command: tunnel --no-autoupdate run --token ${CLOUDFLARE_TUNNEL_TOKEN}
+
+volumes:
+  pgdata:

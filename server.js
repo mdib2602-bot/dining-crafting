@@ -1,0 +1,1658 @@
+import express from 'express';
+import { createServer } from 'node:http';
+import { createHmac, randomBytes, scryptSync, timingSafeEqual } from 'node:crypto';
+import { existsSync, readFileSync } from 'node:fs';
+import { networkInterfaces } from 'node:os';
+import { join } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { PGlite } from '@electric-sql/pglite';
+import pg from 'pg';
+import { Server } from 'socket.io';
+
+const { DATABASE_URL, STAFF_KEY } = process.env;
+if (!DATABASE_URL || !STAFF_KEY) {
+  throw new Error('Set DATABASE_URL and STAFF_KEY in .env');
+}
+
+const TOKEN_TTL_MS = 12 * 60 * 60 * 1000;
+const STAFF_ROLES = new Set(['kitchen', 'cashier', 'admin', 'administration']);
+const CATEGORIES = new Set(['Pizza', 'Sandwiches', 'Appetizers', 'Sides', 'Drinks']);
+const MEAL_ROLES = new Set(['main', 'side', 'drink', 'extra']);
+const PAYMENT_METHODS = new Set(['cash', 'card', 'mobile', 'apple_pay']);
+const APPLE_PAY_ENABLED = process.env.ENABLE_APPLE_PAY !== 'false';
+const APPLE_PAY_DEMO = process.env.APPLE_PAY_DEMO !== 'false';
+
+function createDatabase(connectionString) {
+  if (!connectionString.startsWith('pglite://')) {
+    const pool = new pg.Pool({
+      connectionString,
+      ssl: process.env.PGSSLMODE === 'require' || /render\.com|neon\.tech|supabase\.co|railway\.app/i.test(connectionString)
+        ? { rejectUnauthorized: false }
+        : undefined
+    });
+    return {
+      async init() {
+        const { rows: [existing] } = await pool.query("SELECT to_regclass('public.dining_tables') AS tbl");
+        if (!existing?.tbl) {
+          await pool.query(readFileSync(new URL('./schema.sql', import.meta.url), 'utf8'));
+          await pool.query(readFileSync(new URL('./kitchen.sql', import.meta.url), 'utf8'));
+          console.log('Initialized PostgreSQL database from schema.sql and kitchen.sql');
+        }
+      },
+      query: (sql, params) => pool.query(sql, params),
+      connect: () => pool.connect()
+    };
+  }
+
+  const rawDir = connectionString.slice('pglite://'.length);
+  const dataDir = rawDir === 'memory' ? undefined : (rawDir || './.pgdata');
+  const pglite = new PGlite(dataDir);
+  let lockChain = Promise.resolve();
+
+  async function connect() {
+    let releaseFn;
+    const held = new Promise(resolve => { releaseFn = resolve; });
+    const prev = lockChain;
+    lockChain = prev.then(() => held, () => held);
+    await prev;
+    return {
+      query: (sql, params) => pglite.query(sql, params),
+      release: () => releaseFn()
+    };
+  }
+
+  async function query(sql, params) {
+    const client = await connect();
+    try {
+      return await client.query(sql, params);
+    } finally {
+      client.release();
+    }
+  }
+
+  async function init() {
+    await pglite.waitReady;
+    const { rows: [existing] } = await query("SELECT to_regclass('public.dining_tables') AS tbl");
+    if (!existing?.tbl) {
+      await pglite.exec(readFileSync(new URL('./schema.sql', import.meta.url), 'utf8'));
+      await pglite.exec(readFileSync(new URL('./kitchen.sql', import.meta.url), 'utf8'));
+      console.log(`Initialized embedded PostgreSQL database at ${dataDir}`);
+    } else {
+      await pglite.exec(`
+        ALTER TABLE dining_tables ADD COLUMN IF NOT EXISTS current_qr_token text;
+        UPDATE dining_tables SET current_qr_token = qr_slug WHERE current_qr_token IS NULL;
+        ALTER TABLE dining_tables ALTER COLUMN current_qr_token SET NOT NULL;
+        CREATE UNIQUE INDEX IF NOT EXISTS dining_tables_current_qr_token_idx ON dining_tables (current_qr_token);
+        ALTER TABLE dining_tables ADD COLUMN IF NOT EXISTS assigned_party text NOT NULL DEFAULT '';
+        ALTER TABLE dining_tables ADD COLUMN IF NOT EXISTS qr_rotated_at timestamptz NOT NULL DEFAULT now();
+        CREATE TABLE IF NOT EXISTS table_qr_tokens (
+          token text PRIMARY KEY,
+          table_id bigint NOT NULL REFERENCES dining_tables(id),
+          issued_at timestamptz NOT NULL DEFAULT now(),
+          expired_at timestamptz
+        );
+        INSERT INTO table_qr_tokens(token, table_id)
+        SELECT current_qr_token, id FROM dining_tables
+        ON CONFLICT (token) DO NOTHING;
+        CREATE TABLE IF NOT EXISTS waitlist_entries (
+          id bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+          party_name text NOT NULL,
+          party_size integer NOT NULL CHECK (party_size > 0),
+          status text NOT NULL DEFAULT 'waiting' CHECK (status IN ('waiting', 'seated', 'cancelled')),
+          assigned_table_id bigint REFERENCES dining_tables(id),
+          created_at timestamptz NOT NULL DEFAULT now()
+        );
+        ALTER TABLE dining_sessions ADD COLUMN IF NOT EXISTS qr_token text;
+        ALTER TABLE dining_sessions ADD COLUMN IF NOT EXISTS replacement_qr_token text;
+        ALTER TABLE dining_sessions ADD COLUMN IF NOT EXISTS payment_confirmed_at timestamptz;
+        ALTER TABLE orders ADD COLUMN IF NOT EXISTS qr_token text;
+        ALTER TABLE orders ADD COLUMN IF NOT EXISTS device_id text NOT NULL DEFAULT '';
+        ALTER TABLE order_items ADD COLUMN IF NOT EXISTS addons_summary text NOT NULL DEFAULT '';
+        ALTER TABLE menu_variants ADD COLUMN IF NOT EXISTS unit_cost_minor integer NOT NULL DEFAULT 0;
+        UPDATE menu_variants SET unit_cost_minor = ROUND(price * 0.35) WHERE unit_cost_minor = 0;
+        ALTER TABLE payments DROP CONSTRAINT IF EXISTS payments_method_check;
+        ALTER TABLE payments ADD CONSTRAINT payments_method_check CHECK (method IN ('cash', 'card', 'mobile', 'apple_pay'));
+        CREATE TABLE IF NOT EXISTS menu_addons (
+          id integer GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+          name text NOT NULL UNIQUE,
+          price integer NOT NULL CHECK (price >= 0),
+          calories integer NOT NULL DEFAULT 0 CHECK (calories >= 0),
+          protein_g integer NOT NULL DEFAULT 0 CHECK (protein_g >= 0),
+          fiber_g integer NOT NULL DEFAULT 0 CHECK (fiber_g >= 0),
+          active boolean NOT NULL DEFAULT true
+        );
+        INSERT INTO menu_addons (name, price, calories, protein_g, fiber_g) VALUES
+          ('Extra Buffalo Mozzarella', 3500, 110, 7, 0),
+          ('Avocado & Chickpea Topping', 3000, 95, 3, 5),
+          ('Charred Herb Chicken Boost', 5500, 160, 24, 0),
+          ('Roasted Garlic Aioli', 1500, 90, 0, 0)
+        ON CONFLICT (name) DO NOTHING;
+      `);
+    }
+  }
+
+  return { init, query, connect };
+}
+
+const db = createDatabase(DATABASE_URL);
+const app = express();
+const server = createServer(app);
+const io = new Server(server);
+
+app.use(express.json({ limit: '32kb' }));
+
+function fail(status, message) {
+  throw Object.assign(new Error(message), { status });
+}
+
+function hashPasscode(passcode) {
+  const salt = randomBytes(16).toString('hex');
+  const hash = scryptSync(passcode, salt, 64).toString('hex');
+  return `${salt}:${hash}`;
+}
+
+function verifyPasscode(passcode, storedHash) {
+  const parts = String(storedHash).split(':');
+  if (parts.length !== 2) return false;
+  const [salt, expectedHex] = parts;
+  const actual = scryptSync(passcode, salt, 64);
+  const expected = Buffer.from(expectedHex, 'hex');
+  return actual.length === expected.length && timingSafeEqual(actual, expected);
+}
+
+function signToken(user) {
+  const payload = Buffer.from(JSON.stringify({
+    id: user.id,
+    username: user.username,
+    name: user.name,
+    role: user.role,
+    exp: Date.now() + TOKEN_TTL_MS
+  })).toString('base64url');
+  const sig = createHmac('sha256', STAFF_KEY).update(payload).digest('base64url');
+  return `${payload}.${sig}`;
+}
+
+function verifyToken(token) {
+  if (typeof token !== 'string') return null;
+  const dot = token.indexOf('.');
+  if (dot <= 0) return null;
+  const payload = token.slice(0, dot);
+  const sig = token.slice(dot + 1);
+  const expected = createHmac('sha256', STAFF_KEY).update(payload).digest('base64url');
+  const a = Buffer.from(sig);
+  const b = Buffer.from(expected);
+  if (a.length !== b.length || !timingSafeEqual(a, b)) return null;
+  try {
+    const data = JSON.parse(Buffer.from(payload, 'base64url').toString('utf8'));
+    if (!data || !data.exp || data.exp < Date.now() || !STAFF_ROLES.has(data.role)) {
+      return null;
+    }
+    return data;
+  } catch {
+    return null;
+  }
+}
+
+async function authenticateToken(token) {
+  const claims = verifyToken(token);
+  if (!claims) return null;
+  const { rows: [account] } = await db.query(
+    'SELECT id, name, username, role, active FROM staff_accounts WHERE id = $1',
+    [claims.id]
+  );
+  if (!account || !account.active || account.role !== claims.role) return null;
+  return account;
+}
+
+function requireRole(...allowedRoles) {
+  return async (req, res, next) => {
+    const authHeader = req.get('Authorization') ?? '';
+    const token = authHeader.startsWith('Bearer ') ? authHeader.slice(7).trim() : req.get('X-Staff-Token');
+    if (!token) return next(Object.assign(new Error('Sign in required.'), { status: 401 }));
+    const account = await authenticateToken(token);
+    if (!account) return next(Object.assign(new Error('Session expired or invalid.'), { status: 401 }));
+    if (!allowedRoles.includes(account.role)) {
+      return next(Object.assign(new Error(`Role "${account.role}" cannot access this area.`), { status: 403 }));
+    }
+    req.staff = account;
+    next();
+  };
+}
+
+function emitTable(qrToken) {
+  if (qrToken) io.to(`qr:${qrToken}`).emit('table:changed');
+}
+
+function emitQrExpired(qrToken) {
+  if (!qrToken) return;
+  io.to(`qr:${qrToken}`).emit('qr:expired');
+  io.in(`qr:${qrToken}`).socketsLeave(`qr:${qrToken}`);
+}
+
+function emitIpad(tableSlug) {
+  if (tableSlug) io.to(`ipad:${tableSlug}`).emit('ipad:changed');
+}
+
+function emitStaff(role) {
+  if (role) io.to(`staff:${role}`).emit(`${role}:changed`);
+}
+
+function generateQrToken(slug) {
+  return `${slug}-${randomBytes(4).toString('hex')}`;
+}
+
+function getLanIp() {
+  if (process.env.LAN_HOST?.trim()) return process.env.LAN_HOST.trim();
+  for (const entries of Object.values(networkInterfaces())) {
+    for (const entry of entries ?? []) {
+      if (entry.family === 'IPv4' && !entry.internal) return entry.address;
+    }
+  }
+  return null;
+}
+
+async function transaction(work) {
+  const client = await db.connect();
+  try {
+    await client.query('BEGIN');
+    const result = await work(client);
+    await client.query('COMMIT');
+    return result;
+  } catch (error) {
+    await client.query('ROLLBACK');
+    throw error;
+  } finally {
+    client.release();
+  }
+}
+
+async function lockTable(client, slug) {
+  const { rows: [table] } = await client.query(
+    'SELECT id, label, qr_slug, current_qr_token, assigned_party, active FROM dining_tables WHERE qr_slug = $1 FOR UPDATE',
+    [slug]
+  );
+  if (!table || !table.active) fail(404, 'Table not found.');
+  const { rows: [session] } = await client.query(
+    'SELECT id, qr_token, opened_at, bill_requested_at, payment_confirmed_at, closed_at, replacement_qr_token FROM dining_sessions WHERE table_id = $1 AND closed_at IS NULL',
+    [table.id]
+  );
+  return { table, session };
+}
+
+async function lockTableByQr(client, qrToken) {
+  const { rows: [table] } = await client.query(
+    'SELECT id, label, qr_slug, current_qr_token, assigned_party, active FROM dining_tables WHERE current_qr_token = $1 FOR UPDATE',
+    [qrToken]
+  );
+  if (!table) {
+    const { rows: [expired] } = await client.query(
+      `SELECT q.token, t.label FROM table_qr_tokens q
+       JOIN dining_tables t ON t.id = q.table_id
+       WHERE q.token = $1`,
+      [qrToken]
+    );
+    if (expired) {
+      throw Object.assign(
+        new Error('This QR code has expired. Please scan the current QR code on the table iPad.'),
+        { status: 410, expired: true, tableLabel: expired.label }
+      );
+    }
+    fail(404, 'Table not found.');
+  }
+  if (!table.active) fail(404, 'Table not found.');
+  const { rows: [session] } = await client.query(
+    'SELECT id, qr_token, opened_at, bill_requested_at, payment_confirmed_at FROM dining_sessions WHERE table_id = $1 AND closed_at IS NULL',
+    [table.id]
+  );
+  return { table, session };
+}
+
+io.on('connection', socket => {
+  socket.on('subscribe:table', async (qrToken, ack) => {
+    try {
+      if (typeof qrToken !== 'string' || !qrToken.trim()) {
+        return ack?.({ ok: false, error: 'Invalid table QR.' });
+      }
+      const token = qrToken.trim();
+      const { rows: [table] } = await db.query(
+        'SELECT current_qr_token FROM dining_tables WHERE current_qr_token = $1 AND active = true',
+        [token]
+      );
+      if (!table) {
+        const { rows: [expired] } = await db.query('SELECT token FROM table_qr_tokens WHERE token = $1', [token]);
+        if (expired) {
+          return ack?.({ ok: false, expired: true, error: 'This QR code has expired. Scan the current code on the table iPad.' });
+        }
+        return ack?.({ ok: false, error: 'Table not found.' });
+      }
+      for (const room of socket.rooms) {
+        if (room.startsWith('qr:')) socket.leave(room);
+      }
+      socket.join(`qr:${table.current_qr_token}`);
+      ack?.({ ok: true });
+    } catch {
+      ack?.({ ok: false, error: 'Subscription failed.' });
+    }
+  });
+
+  socket.on('subscribe:ipad', async (tableSlug, ack) => {
+    try {
+      if (typeof tableSlug !== 'string' || !tableSlug.trim()) {
+        return ack?.({ ok: false, error: 'Invalid table.' });
+      }
+      const { rows: [table] } = await db.query(
+        'SELECT qr_slug FROM dining_tables WHERE qr_slug = $1 AND active = true',
+        [tableSlug.trim()]
+      );
+      if (!table) return ack?.({ ok: false, error: 'Table not found.' });
+      for (const room of socket.rooms) {
+        if (room.startsWith('ipad:')) socket.leave(room);
+      }
+      socket.join(`ipad:${table.qr_slug}`);
+      ack?.({ ok: true });
+    } catch {
+      ack?.({ ok: false, error: 'Subscription failed.' });
+    }
+  });
+
+  socket.on('subscribe:staff', async (payload, ack) => {
+    try {
+      const { token, role } = payload ?? {};
+      const account = await authenticateToken(token);
+      if (!account) return ack?.({ ok: false, error: 'Unauthorized.' });
+      if (account.role !== role) return ack?.({ ok: false, error: 'Forbidden for your role.' });
+      for (const room of socket.rooms) {
+        if (room.startsWith('staff:')) socket.leave(room);
+      }
+      socket.join(`staff:${account.role}`);
+      ack?.({ ok: true });
+    } catch {
+      ack?.({ ok: false, error: 'Subscription failed.' });
+    }
+  });
+});
+
+/* ---------------- Staff Auth ---------------- */
+
+app.post('/api/staff/login', async (req, res) => {
+  const { username, passcode } = req.body ?? {};
+  if (typeof username !== 'string' || typeof passcode !== 'string' || !username.trim() || !passcode) {
+    fail(400, 'Enter your username and passcode.');
+  }
+  const { rows: [account] } = await db.query(
+    'SELECT id, name, username, role, passcode_hash, active FROM staff_accounts WHERE LOWER(username) = LOWER($1)',
+    [username.trim()]
+  );
+  if (!account || !account.active || !verifyPasscode(passcode, account.passcode_hash)) {
+    fail(401, 'Invalid username or passcode.');
+  }
+  const user = { id: Number(account.id), name: account.name, username: account.username, role: account.role };
+  res.json({ token: signToken(user), user });
+});
+
+app.get('/api/staff/me', async (req, res) => {
+  const authHeader = req.get('Authorization') ?? '';
+  const token = authHeader.startsWith('Bearer ') ? authHeader.slice(7).trim() : req.get('X-Staff-Token');
+  const account = await authenticateToken(token);
+  if (!account) fail(401, 'Not signed in.');
+  res.json({ user: { id: Number(account.id), name: account.name, username: account.username, role: account.role } });
+});
+
+/* ---------------- Customer Endpoints ---------------- */
+
+app.get('/api/menu', async (_, res) => {
+  const { rows } = await db.query(
+    `SELECT id, item_key, category, name, description, size, price, calories, protein_g, fiber_g,
+            minutes, capacity, stock, meal_role
+     FROM menu_variants
+     WHERE active = true
+     ORDER BY CASE category
+       WHEN 'Pizza' THEN 1
+       WHEN 'Sandwiches' THEN 2
+       WHEN 'Appetizers' THEN 3
+       WHEN 'Sides' THEN 4
+       WHEN 'Drinks' THEN 5
+       ELSE 6 END, id`
+  );
+  res.json(rows);
+});
+
+app.get('/api/addons', async (_, res) => {
+  const { rows } = await db.query(
+    'SELECT id, name, price, calories, protein_g, fiber_g FROM menu_addons WHERE active = true ORDER BY id'
+  );
+  res.json(rows);
+});
+
+app.get('/api/ipad/:tableSlug', async (req, res) => {
+  const { rows: [table] } = await db.query(
+    'SELECT label, qr_slug, current_qr_token, qr_rotated_at, active FROM dining_tables WHERE qr_slug = $1',
+    [req.params.tableSlug]
+  );
+  if (!table || !table.active) fail(404, 'Table not found.');
+  res.json({
+    label: table.label,
+    qrSlug: table.qr_slug,
+    currentQrToken: table.current_qr_token,
+    qrRotatedAt: table.qr_rotated_at,
+    lanHost: getLanIp()
+  });
+});
+
+app.get('/api/table/:tableCode', async (req, res) => {
+  const token = req.params.tableCode;
+  const { rows: [table] } = await db.query(
+    `SELECT t.id, t.label, t.qr_slug, t.current_qr_token, t.active,
+            s.id AS session, s.opened_at, s.bill_requested_at, s.bill_request_note, s.payment_confirmed_at,
+            COALESCE(b.total_minor, 0)::bigint AS total_minor,
+            COALESCE(b.paid_minor, 0)::bigint AS paid_minor
+     FROM dining_tables t
+     LEFT JOIN dining_sessions s ON s.table_id = t.id AND s.closed_at IS NULL
+     LEFT JOIN session_bill_totals b ON b.session_id = s.id
+     WHERE t.current_qr_token = $1`,
+    [token]
+  );
+
+  if (!table) {
+    const { rows: [expired] } = await db.query(
+      `SELECT q.token, t.label FROM table_qr_tokens q
+       JOIN dining_tables t ON t.id = q.table_id
+       WHERE q.token = $1`,
+      [token]
+    );
+    if (expired) {
+      return res.status(410).json({
+        error: 'This QR code has expired. Please scan the current QR code on the table iPad.',
+        expired: true,
+        tableLabel: expired.label
+      });
+    }
+    fail(404, 'Table not found.');
+  }
+  if (!table.active) fail(404, 'Table not found.');
+
+  let orders = [];
+  let payments = [];
+  if (table.session) {
+    const orderRows = await db.query(
+      `SELECT o.id, o.placed_at, o.estimate_minutes, o.started_at, o.ready_at, o.completion_status, o.device_id,
+              COALESCE(json_agg(json_build_object(
+                'id', i.id,
+                'name', i.item_name,
+                'size', i.portion_size,
+                'quantity', i.quantity,
+                'unitPrice', i.unit_price_minor,
+                'mealGroup', i.meal_group,
+                'addonsSummary', i.addons_summary
+              ) ORDER BY i.id), '[]'::json) AS items
+       FROM orders o
+       LEFT JOIN order_items i ON i.order_id = o.id
+       WHERE o.session_id = $1
+       GROUP BY o.id
+       ORDER BY o.id DESC`,
+      [table.session]
+    );
+    orders = orderRows.rows;
+
+    const paymentRows = await db.query(
+      `SELECT id, amount_minor, method, created_at
+       FROM payments WHERE session_id = $1 ORDER BY id DESC`,
+      [table.session]
+    );
+    payments = paymentRows.rows;
+  }
+
+  const totalMinor = Number(table.total_minor ?? 0);
+  const paidMinor = Number(table.paid_minor ?? 0);
+
+  res.json({
+    label: table.label,
+    qrSlug: table.qr_slug,
+    qrToken: table.current_qr_token,
+    session: table.session ? String(table.session) : null,
+    openedAt: table.opened_at,
+    billRequestedAt: table.bill_requested_at,
+    billRequestNote: table.bill_request_note ?? '',
+    paymentConfirmedAt: table.payment_confirmed_at,
+    applePay: { enabled: APPLE_PAY_ENABLED, demoSimulation: APPLE_PAY_DEMO },
+    totalMinor,
+    paidMinor,
+    balanceMinor: Math.max(0, totalMinor - paidMinor),
+    orders,
+    payments
+  });
+});
+
+app.post('/api/table/:tableCode/orders', async (req, res) => {
+  const { sessionId, requestId, deviceId, items } = req.body ?? {};
+  const cleanDeviceId = typeof deviceId === 'string' ? deviceId.trim().slice(0, 80) : '';
+  if (
+    (sessionId != null && (typeof sessionId !== 'string' || !/^\d+$/.test(sessionId)))
+    || typeof requestId !== 'string' || !/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i.test(requestId)
+    || !Array.isArray(items) || !items.length || items.length > 40
+    || items.some(item =>
+      !item
+      || !Number.isInteger(item.id) || item.id < 1 || item.id > 2147483647
+      || !Number.isInteger(item.quantity) || item.quantity < 1 || item.quantity > 30
+      || (item.mealGroup != null && (typeof item.mealGroup !== 'string' || item.mealGroup.length > 60))
+      || (item.addonIds != null && (!Array.isArray(item.addonIds) || item.addonIds.some(a => !Number.isInteger(a) || a < 1)))
+    )
+  ) {
+    fail(400, 'Invalid order.');
+  }
+
+  const createdToken = await transaction(async client => {
+    const { table, session: existingSession } = await lockTableByQr(client, req.params.tableCode);
+
+    // Validate items & add-ons BEFORE creating any session so rejected orders leave the table idle.
+    const variantIds = [...new Set(items.map(item => item.id))];
+    const { rows } = await client.query(
+      'SELECT * FROM menu_variants WHERE id = ANY($1::int[]) AND active = true',
+      [variantIds]
+    );
+    if (rows.length !== variantIds.length) fail(400, 'An item is currently unavailable.');
+
+    const requestedAddonIds = [...new Set(items.flatMap(i => i.addonIds ?? []))];
+    const addonsById = new Map();
+    if (requestedAddonIds.length) {
+      const { rows: addonRows } = await client.query(
+        'SELECT * FROM menu_addons WHERE id = ANY($1::int[]) AND active = true',
+        [requestedAddonIds]
+      );
+      if (addonRows.length !== requestedAddonIds.length) fail(400, 'A selected ingredient add-on is unavailable.');
+      for (const a of addonRows) addonsById.set(a.id, a);
+    }
+
+    let session = existingSession;
+    if (session) {
+      if (sessionId != null && String(session.id) !== sessionId) {
+        fail(409, 'This dining session has ended.');
+      }
+      if (session.payment_confirmed_at) {
+        fail(409, 'Payment has been confirmed for this session. New orders are closed.');
+      }
+    } else {
+      if (sessionId != null) {
+        fail(409, 'This dining session has ended.');
+      }
+      const { rows: [newSession] } = await client.query(
+        'INSERT INTO dining_sessions(table_id, qr_token) VALUES ($1, $2) RETURNING id, payment_confirmed_at',
+        [table.id, table.current_qr_token]
+      );
+      session = newSession;
+    }
+
+    const prior = await client.query(
+      'SELECT id FROM orders WHERE session_id = $1 AND request_id = $2',
+      [session.id, requestId]
+    );
+    if (prior.rowCount) return null;
+
+    const byId = new Map(rows.map(r => [r.id, r]));
+    const totalsByVariant = new Map();
+    for (const item of items) {
+      totalsByVariant.set(item.id, (totalsByVariant.get(item.id) ?? 0) + item.quantity);
+    }
+
+    let estimate = 0;
+    for (const [variantId, qty] of totalsByVariant.entries()) {
+      const variant = byId.get(variantId);
+      estimate += Math.ceil(qty / variant.capacity) * variant.minutes;
+    }
+
+    const { rows: [order] } = await client.query(
+      'INSERT INTO orders(session_id, qr_token, device_id, request_id, estimate_minutes) VALUES ($1, $2, $3, $4, $5) RETURNING id',
+      [session.id, table.current_qr_token, cleanDeviceId, requestId, Math.max(1, estimate)]
+    );
+
+    for (const item of items) {
+      const variant = byId.get(item.id);
+      const uniqueAddons = [...new Set(item.addonIds ?? [])].map(id => addonsById.get(id));
+      const addonExtra = uniqueAddons.reduce((sum, a) => sum + a.price, 0);
+      const addonsSummary = uniqueAddons.map(a => a.name).join(', ');
+      await client.query(
+        `INSERT INTO order_items(order_id, item_name, portion_size, quantity, unit_price_minor, variant_id, meal_group, addons_summary)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8)`,
+        [order.id, variant.name, variant.size, item.quantity, variant.price + addonExtra, variant.id, item.mealGroup ?? null, addonsSummary]
+      );
+    }
+    return table.current_qr_token;
+  });
+
+  if (createdToken) {
+    emitTable(createdToken);
+    emitStaff('kitchen');
+    emitStaff('cashier');
+  }
+  res.sendStatus(204);
+});
+
+app.delete('/api/table/:tableCode/orders/:orderId', async (req, res) => {
+  const { sessionId, deviceId } = req.body ?? {};
+  const resolvedDeviceId = (typeof deviceId === 'string' && deviceId.trim())
+    ? deviceId.trim()
+    : (req.get('X-Device-Id') ?? '').trim();
+
+  if (!/^\d{1,18}$/.test(req.params.orderId) || !resolvedDeviceId) {
+    fail(400, 'Provide a valid order and device identity.');
+  }
+
+  const qrToken = await transaction(async client => {
+    const { table, session } = await lockTableByQr(client, req.params.tableCode);
+    if (!session || (sessionId != null && String(session.id) !== sessionId)) {
+      fail(409, 'This dining session has ended.');
+    }
+    if (session.payment_confirmed_at) {
+      fail(409, 'Payment has been confirmed for this session. Orders can no longer be deleted.');
+    }
+
+    const { rows: [order] } = await client.query(
+      'SELECT id, session_id, device_id, started_at FROM orders WHERE id = $1 AND session_id = $2 FOR UPDATE',
+      [req.params.orderId, session.id]
+    );
+    if (!order) fail(404, 'Order not found.');
+    if (!order.device_id || order.device_id !== resolvedDeviceId) {
+      fail(403, 'You can only delete orders placed from your own phone.');
+    }
+    if (order.started_at) {
+      fail(409, 'Cannot delete this order because the kitchen has already started preparing it.');
+    }
+
+    await client.query('DELETE FROM order_items WHERE order_id = $1', [order.id]);
+    await client.query('DELETE FROM orders WHERE id = $1', [order.id]);
+    return table.current_qr_token;
+  });
+
+  emitTable(qrToken);
+  emitStaff('kitchen');
+  emitStaff('cashier');
+  res.sendStatus(204);
+});
+
+app.post('/api/table/:tableCode/apple-pay-demo', async (req, res) => {
+  if (!APPLE_PAY_ENABLED) fail(404, 'Apple Pay is not configured.');
+  const { sessionId } = req.body ?? {};
+  if (typeof sessionId !== 'string' || !/^\d+$/.test(sessionId)) {
+    fail(400, 'Invalid session.');
+  }
+
+  const qrToken = await transaction(async client => {
+    const { table, session } = await lockTableByQr(client, req.params.tableCode);
+    if (!session || String(session.id) !== sessionId) {
+      fail(409, 'This dining session has ended.');
+    }
+    const { rowCount: unready } = await client.query(
+      'SELECT 1 FROM orders WHERE session_id = $1 AND ready_at IS NULL LIMIT 1',
+      [session.id]
+    );
+    if (unready) {
+      fail(409, 'Payment is available once the kitchen finishes all your orders.');
+    }
+    const { rows: [totals] } = await client.query(
+      'SELECT total_minor, paid_minor FROM session_bill_totals WHERE session_id = $1',
+      [session.id]
+    );
+    const balance = Number(totals?.total_minor ?? 0) - Number(totals?.paid_minor ?? 0);
+    if (balance <= 0) fail(409, 'No remaining balance to pay.');
+
+    await client.query(
+      `INSERT INTO payments(session_id, amount_minor, method, note, recorded_by)
+       VALUES ($1, $2, 'apple_pay', $3, 'guest-apple-pay-demo')`,
+      [session.id, balance, APPLE_PAY_DEMO ? 'Demo simulation' : 'Apple Pay']
+    );
+    await client.query(
+      'UPDATE dining_sessions SET payment_confirmed_at = COALESCE(payment_confirmed_at, now()) WHERE id = $1',
+      [session.id]
+    );
+    return table.current_qr_token;
+  });
+
+  emitTable(qrToken);
+  emitStaff('cashier');
+  emitStaff('administration');
+  res.sendStatus(204);
+});
+
+app.post('/api/table/:tableCode/bill-request', async (req, res) => {
+  const { sessionId, note } = req.body ?? {};
+  if (typeof sessionId !== 'string' || !/^\d+$/.test(sessionId)) {
+    fail(400, 'Invalid session.');
+  }
+  const cleanNote = typeof note === 'string' ? note.trim().slice(0, 140) : '';
+  const qrToken = await transaction(async client => {
+    const { table, session } = await lockTableByQr(client, req.params.tableCode);
+    if (!session || String(session.id) !== sessionId) {
+      fail(409, 'This dining session has ended.');
+    }
+    await client.query(
+      `UPDATE dining_sessions
+       SET bill_requested_at = COALESCE(bill_requested_at, now()),
+           bill_request_note = CASE WHEN $2 <> '' THEN $2 ELSE bill_request_note END
+       WHERE id = $1`,
+      [session.id, cleanNote]
+    );
+    return table.current_qr_token;
+  });
+  emitTable(qrToken);
+  emitStaff('cashier');
+  res.sendStatus(204);
+});
+
+app.post('/api/table/:tableCode/review', async (req, res) => {
+  const { sessionId, rating, foodRating, serviceRating, comment } = req.body ?? {};
+  if (![rating, foodRating, serviceRating].every(n => Number.isInteger(n) && n >= 1 && n <= 5)) {
+    fail(400, 'Ratings must be between 1 and 5.');
+  }
+  const cleanComment = typeof comment === 'string' ? comment.trim().slice(0, 500) : '';
+  await transaction(async client => {
+    const { table, session } = await lockTableByQr(client, req.params.tableCode);
+    const validSessionId = session && String(session.id) === sessionId ? session.id : null;
+    await client.query(
+      `INSERT INTO customer_reviews(table_id, session_id, rating, food_rating, service_rating, comment)
+       VALUES ($1, $2, $3, $4, $5, $6)`,
+      [table.id, validSessionId, rating, foodRating, serviceRating, cleanComment]
+    );
+  });
+  emitStaff('administration');
+  res.sendStatus(204);
+});
+
+/* ---------------- Kitchen Endpoints ---------------- */
+
+app.get('/api/kitchen/orders', requireRole('kitchen'), async (_, res) => {
+  const { rows } = await db.query(
+    `SELECT o.id, t.label, t.qr_slug, o.placed_at, o.estimate_minutes, o.started_at, o.ready_at, o.completion_status,
+            json_agg(json_build_object(
+              'name', i.item_name,
+              'size', i.portion_size,
+              'quantity', i.quantity,
+              'mealGroup', i.meal_group,
+              'stock', mv.stock
+            ) ORDER BY i.id) AS items
+     FROM orders o
+     JOIN dining_sessions s ON s.id = o.session_id
+     JOIN dining_tables t ON t.id = s.table_id
+     JOIN order_items i ON i.order_id = o.id
+     LEFT JOIN menu_variants mv ON mv.id = i.variant_id
+     WHERE s.closed_at IS NULL
+     GROUP BY o.id, t.label, t.qr_slug
+     ORDER BY (o.ready_at IS NOT NULL), o.id`
+  );
+  res.json(rows);
+});
+
+app.post('/api/kitchen/orders/:id', requireRole('kitchen'), async (req, res) => {
+  const action = req.body?.action;
+  if (!['start', 'ready'].includes(action) || !/^\d{1,18}$/.test(req.params.id)) {
+    fail(400, 'Invalid kitchen action.');
+  }
+
+  const qrToken = await transaction(async client => {
+    const { rows: [order] } = await client.query(
+      `SELECT o.*, t.current_qr_token
+       FROM orders o
+       JOIN dining_sessions s ON s.id = o.session_id
+       JOIN dining_tables t ON t.id = s.table_id
+       WHERE o.id = $1 FOR UPDATE OF o`,
+      [req.params.id]
+    );
+    if (!order) fail(404, 'Order not found.');
+
+    if (action === 'start' && !order.started_at) {
+      const { rows } = await client.query(
+        `SELECT variant_id, SUM(quantity)::int AS quantity
+         FROM order_items
+         WHERE order_id = $1 AND variant_id IS NOT NULL
+         GROUP BY variant_id
+         ORDER BY variant_id`,
+        [order.id]
+      );
+      for (const line of rows) {
+        const result = await client.query(
+          'UPDATE menu_variants SET stock = stock - $2 WHERE id = $1 AND stock >= $2 RETURNING stock',
+          [line.variant_id, line.quantity]
+        );
+        if (!result.rowCount) {
+          fail(409, 'Insufficient stock. Order is still waiting.');
+        }
+        const { rows: [inv] } = await client.query(
+          'SELECT id FROM inventory_items WHERE variant_id = $1',
+          [line.variant_id]
+        );
+        await client.query(
+          `INSERT INTO stock_movements(inventory_item_id, variant_id, movement_type, storage_delta, kitchen_delta, reason, performed_by)
+           VALUES ($1, $2, 'order_deduction', 0, $3, $4, $5)`,
+          [inv?.id ?? null, line.variant_id, -line.quantity, `Kitchen order #${order.id}`, req.staff.username]
+        );
+      }
+      await client.query('UPDATE orders SET started_at = clock_timestamp() WHERE id = $1', [order.id]);
+    }
+
+    if (action === 'ready') {
+      if (!order.started_at) fail(409, 'Start preparation first.');
+      if (!order.ready_at) {
+        await client.query(
+          `UPDATE orders
+           SET ready_at = clock_timestamp(),
+               completion_status = CASE
+                 WHEN (started_at + make_interval(mins => estimate_minutes)) - clock_timestamp() < interval '0 seconds' THEN 'late'
+                 WHEN (started_at + make_interval(mins => estimate_minutes)) - clock_timestamp() <= interval '120 seconds' THEN 'on_time'
+                 ELSE 'early'
+               END
+           WHERE id = $1 AND ready_at IS NULL`,
+          [order.id]
+        );
+      }
+    }
+    return order.current_qr_token;
+  });
+
+  emitTable(qrToken);
+  emitStaff('kitchen');
+  emitStaff('cashier');
+  emitStaff('administration');
+  res.sendStatus(204);
+});
+
+/* ---------------- Cashier Endpoints ---------------- */
+
+app.get('/api/cashier/tables', requireRole('cashier'), async (_, res) => {
+  const { rows: tables } = await db.query(
+    `SELECT t.id, t.label, t.qr_slug, t.current_qr_token, t.assigned_party, t.qr_rotated_at,
+            s.id AS session, s.opened_at, s.bill_requested_at, s.bill_request_note, s.payment_confirmed_at,
+            COALESCE(b.total_minor, 0)::bigint AS total_minor,
+            COALESCE(b.paid_minor, 0)::bigint AS paid_minor
+     FROM dining_tables t
+     LEFT JOIN dining_sessions s ON s.table_id = t.id AND s.closed_at IS NULL
+     LEFT JOIN session_bill_totals b ON b.session_id = s.id
+     WHERE t.active = true
+     ORDER BY t.id`
+  );
+
+  const openSessionIds = tables.map(t => t.session).filter(Boolean);
+  let itemsBySession = new Map();
+  let paymentsBySession = new Map();
+  let orderStatsBySession = new Map();
+
+  if (openSessionIds.length) {
+    const { rows: itemRows } = await db.query(
+      `SELECT o.session_id, o.id AS order_id, o.started_at, o.ready_at,
+              i.item_name, i.portion_size, i.quantity, i.unit_price_minor, i.meal_group
+       FROM orders o
+       JOIN order_items i ON i.order_id = o.id
+       WHERE o.session_id = ANY($1::bigint[])
+       ORDER BY o.id, i.id`,
+      [openSessionIds]
+    );
+    for (const r of itemRows) {
+      const sid = String(r.session_id);
+      if (!itemsBySession.has(sid)) itemsBySession.set(sid, []);
+      itemsBySession.get(sid).push({
+        orderId: String(r.order_id),
+        name: r.item_name,
+        size: r.portion_size,
+        quantity: r.quantity,
+        unitPriceMinor: r.unit_price_minor,
+        mealGroup: r.meal_group,
+        ready: Boolean(r.ready_at)
+      });
+    }
+
+    const { rows: orderStats } = await db.query(
+      `SELECT session_id,
+              COUNT(*)::int AS total_orders,
+              COUNT(*) FILTER (WHERE ready_at IS NULL)::int AS open_orders
+       FROM orders
+       WHERE session_id = ANY($1::bigint[])
+       GROUP BY session_id`,
+      [openSessionIds]
+    );
+    for (const r of orderStats) {
+      orderStatsBySession.set(String(r.session_id), {
+        totalOrders: r.total_orders,
+        openOrders: r.open_orders
+      });
+    }
+
+    const { rows: paymentRows } = await db.query(
+      `SELECT id, session_id, amount_minor, method, note, recorded_by, created_at
+       FROM payments
+       WHERE session_id = ANY($1::bigint[])
+       ORDER BY id DESC`,
+      [openSessionIds]
+    );
+    for (const p of paymentRows) {
+      const sid = String(p.session_id);
+      if (!paymentsBySession.has(sid)) paymentsBySession.set(sid, []);
+      paymentsBySession.get(sid).push({
+        id: String(p.id),
+        amountMinor: Number(p.amount_minor),
+        method: p.method,
+        note: p.note,
+        recordedBy: p.recorded_by,
+        createdAt: p.created_at
+      });
+    }
+  }
+
+  res.json(tables.map(t => {
+    const sid = t.session ? String(t.session) : null;
+    const totalMinor = Number(t.total_minor ?? 0);
+    const paidMinor = Number(t.paid_minor ?? 0);
+    const stats = sid ? (orderStatsBySession.get(sid) ?? { totalOrders: 0, openOrders: 0 }) : { totalOrders: 0, openOrders: 0 };
+    return {
+      id: String(t.id),
+      label: t.label,
+      qrSlug: t.qr_slug,
+      currentQrToken: t.current_qr_token,
+      assignedParty: t.assigned_party ?? '',
+      qrRotatedAt: t.qr_rotated_at,
+      session: sid,
+      openedAt: t.opened_at,
+      billRequestedAt: t.bill_requested_at,
+      billRequestNote: t.bill_request_note ?? '',
+      paymentConfirmedAt: t.payment_confirmed_at,
+      totalMinor,
+      paidMinor,
+      balanceMinor: Math.max(0, totalMinor - paidMinor),
+      totalOrders: stats.totalOrders,
+      openOrders: stats.openOrders,
+      items: sid ? (itemsBySession.get(sid) ?? []) : [],
+      payments: sid ? (paymentsBySession.get(sid) ?? []) : []
+    };
+  }));
+});
+
+app.post('/api/cashier/tables/:slug/session', requireRole('cashier'), async (req, res) => {
+  const { action, sessionId } = req.body ?? {};
+  if (action !== 'close' || typeof sessionId !== 'string' || !/^\d+$/.test(sessionId)) {
+    fail(400, 'Provide action "close" and a valid sessionId.');
+  }
+
+  const outcome = await transaction(async client => {
+    const { rows: [table] } = await client.query(
+      'SELECT id, label, qr_slug, current_qr_token, active FROM dining_tables WHERE qr_slug = $1 FOR UPDATE',
+      [req.params.slug]
+    );
+    if (!table || !table.active) fail(404, 'Table not found.');
+
+    const { rows: [session] } = await client.query(
+      'SELECT id, closed_at, replacement_qr_token FROM dining_sessions WHERE id = $1 AND table_id = $2 FOR UPDATE',
+      [sessionId, table.id]
+    );
+    if (!session) fail(404, 'Dining session not found for this table.');
+
+    // Idempotent retry: already closed -> preserve the exact same replacement QR token.
+    if (session.closed_at) {
+      return {
+        alreadyClosed: true,
+        replacementQrToken: session.replacement_qr_token ?? table.current_qr_token,
+        oldQrToken: null,
+        tableSlug: table.qr_slug
+      };
+    }
+
+    const { rowCount: unready } = await client.query(
+      'SELECT 1 FROM orders WHERE session_id = $1 AND ready_at IS NULL LIMIT 1',
+      [session.id]
+    );
+    if (unready) fail(409, 'Finish all kitchen orders before closing the table.');
+
+    const { rows: [totals] } = await client.query(
+      'SELECT total_minor, paid_minor FROM session_bill_totals WHERE session_id = $1',
+      [session.id]
+    );
+    const balance = Number(totals?.total_minor ?? 0) - Number(totals?.paid_minor ?? 0);
+    if (balance > 0) {
+      fail(409, 'Collect the remaining bill balance before closing the table.');
+    }
+
+    const oldQrToken = table.current_qr_token;
+    const replacementQrToken = generateQrToken(table.qr_slug);
+
+    await client.query('UPDATE table_qr_tokens SET expired_at = now() WHERE token = $1 AND expired_at IS NULL', [oldQrToken]);
+    await client.query('INSERT INTO table_qr_tokens(token, table_id) VALUES ($1, $2)', [replacementQrToken, table.id]);
+    await client.query(
+      "UPDATE dining_tables SET current_qr_token = $2, qr_rotated_at = now(), assigned_party = '' WHERE id = $1",
+      [table.id, replacementQrToken]
+    );
+    await client.query(
+      'UPDATE dining_sessions SET closed_at = now(), replacement_qr_token = $2 WHERE id = $1',
+      [session.id, replacementQrToken]
+    );
+
+    return { alreadyClosed: false, replacementQrToken, oldQrToken, tableSlug: table.qr_slug };
+  });
+
+  if (!outcome.alreadyClosed) {
+    emitQrExpired(outcome.oldQrToken);
+    emitIpad(outcome.tableSlug);
+    emitStaff('cashier');
+    emitStaff('kitchen');
+    emitStaff('admin');
+    emitStaff('administration');
+  }
+  res.json({ replacementQrToken: outcome.replacementQrToken });
+});
+
+app.get('/api/cashier/waitlist', requireRole('cashier'), async (_, res) => {
+  const { rows } = await db.query(
+    `SELECT w.id, w.party_name, w.party_size, w.status, w.created_at, t.label AS table_label
+     FROM waitlist_entries w
+     LEFT JOIN dining_tables t ON t.id = w.assigned_table_id
+     WHERE w.status = 'waiting'
+     ORDER BY w.id`
+  );
+  res.json(rows.map(r => ({
+    id: String(r.id),
+    partyName: r.party_name,
+    partySize: r.party_size,
+    status: r.status,
+    tableLabel: r.table_label,
+    createdAt: r.created_at
+  })));
+});
+
+app.post('/api/cashier/waitlist', requireRole('cashier'), async (req, res) => {
+  const { partyName, partySize } = req.body ?? {};
+  if (typeof partyName !== 'string' || !partyName.trim() || !Number.isInteger(partySize) || partySize < 1 || partySize > 30) {
+    fail(400, 'Enter a party name and size (1-30).');
+  }
+  await db.query('INSERT INTO waitlist_entries(party_name, party_size) VALUES ($1, $2)', [partyName.trim().slice(0, 60), partySize]);
+  emitStaff('cashier');
+  res.sendStatus(201);
+});
+
+app.post('/api/cashier/waitlist/:id/seat', requireRole('cashier'), async (req, res) => {
+  const { tableSlug } = req.body ?? {};
+  if (!/^\d+$/.test(req.params.id) || typeof tableSlug !== 'string' || !tableSlug.trim()) {
+    fail(400, 'Provide a valid waitlist entry and table.');
+  }
+  await transaction(async client => {
+    const { table } = await lockTable(client, tableSlug.trim());
+    const { rows: [entry] } = await client.query(
+      "SELECT id, party_name, party_size FROM waitlist_entries WHERE id = $1 AND status = 'waiting' FOR UPDATE",
+      [req.params.id]
+    );
+    if (!entry) fail(404, 'Waitlist entry not found.');
+    await client.query(
+      "UPDATE waitlist_entries SET status = 'seated', assigned_table_id = $2 WHERE id = $1",
+      [entry.id, table.id]
+    );
+    // Assign party to table WITHOUT creating a dining session (session starts on 1st accepted order).
+    await client.query(
+      'UPDATE dining_tables SET assigned_party = $2 WHERE id = $1',
+      [table.id, `${entry.party_name} (${entry.party_size})`]
+    );
+  });
+  emitStaff('cashier');
+  res.sendStatus(204);
+});
+
+app.post('/api/cashier/tables/:slug/payments', requireRole('cashier'), async (req, res) => {
+  const { sessionId, amountMinor, method, note } = req.body ?? {};
+  if (
+    typeof sessionId !== 'string' || !/^\d+$/.test(sessionId)
+    || !Number.isInteger(amountMinor) || amountMinor <= 0 || amountMinor > 100_000_000
+    || !PAYMENT_METHODS.has(method)
+  ) {
+    fail(400, 'Enter a valid payment amount and method.');
+  }
+  const cleanNote = typeof note === 'string' ? note.trim().slice(0, 120) : '';
+
+  const qrToken = await transaction(async client => {
+    const { table, session } = await lockTable(client, req.params.slug);
+    if (!session || String(session.id) !== sessionId) {
+      fail(409, 'The table session has changed.');
+    }
+    const { rowCount: unready } = await client.query(
+      'SELECT 1 FROM orders WHERE session_id = $1 AND ready_at IS NULL LIMIT 1',
+      [session.id]
+    );
+    if (unready) {
+      fail(409, 'Payment can only be recorded after the kitchen finishes all orders for this table.');
+    }
+    await client.query(
+      `INSERT INTO payments(session_id, amount_minor, method, note, recorded_by)
+       VALUES ($1, $2, $3, $4, $5)`,
+      [session.id, amountMinor, method, cleanNote, req.staff.username]
+    );
+    const { rows: [totals] } = await client.query(
+      'SELECT total_minor, paid_minor FROM session_bill_totals WHERE session_id = $1',
+      [session.id]
+    );
+    if (Number(totals?.total_minor ?? 0) > 0 && Number(totals?.paid_minor ?? 0) >= Number(totals?.total_minor ?? 0)) {
+      await client.query(
+        'UPDATE dining_sessions SET payment_confirmed_at = COALESCE(payment_confirmed_at, now()) WHERE id = $1',
+        [session.id]
+      );
+    }
+    return table.current_qr_token;
+  });
+
+  emitTable(qrToken);
+  emitStaff('cashier');
+  emitStaff('administration');
+  res.sendStatus(204);
+});
+
+app.get('/api/cashier/history', requireRole('cashier'), async (_, res) => {
+  const { rows } = await db.query(
+    `SELECT s.id AS session_id, t.label AS table_label, s.opened_at, s.closed_at,
+            COALESCE(b.total_minor, 0)::bigint AS total_minor,
+            COALESCE(b.paid_minor, 0)::bigint AS paid_minor
+     FROM dining_sessions s
+     JOIN dining_tables t ON t.id = s.table_id
+     LEFT JOIN session_bill_totals b ON b.session_id = s.id
+     WHERE s.closed_at IS NOT NULL
+     ORDER BY s.closed_at DESC
+     LIMIT 30`
+  );
+  res.json(rows.map(r => ({
+    sessionId: String(r.session_id),
+    tableLabel: r.table_label,
+    openedAt: r.opened_at,
+    closedAt: r.closed_at,
+    totalMinor: Number(r.total_minor),
+    paidMinor: Number(r.paid_minor)
+  })));
+});
+
+/* ---------------- Admin Endpoints ---------------- */
+
+app.get('/api/admin/overview', requireRole('admin'), async (_, res) => {
+  const [menuRes, tablesRes, staffRes] = await Promise.all([
+    db.query('SELECT * FROM menu_variants ORDER BY id'),
+    db.query('SELECT id, label, qr_slug, current_qr_token, qr_rotated_at, active FROM dining_tables ORDER BY id'),
+    db.query('SELECT id, name, username, role, active, created_at FROM staff_accounts ORDER BY id')
+  ]);
+  res.json({
+    menu: menuRes.rows,
+    tables: tablesRes.rows.map(t => ({ ...t, id: String(t.id) })),
+    staff: staffRes.rows.map(s => ({ ...s, id: String(s.id) }))
+  });
+});
+
+app.post('/api/admin/menu', requireRole('admin'), async (req, res) => {
+  const {
+    itemKey, category, name, description, size, price,
+    calories, proteinG, fiberG, minutes, capacity, stock, mealRole
+  } = req.body ?? {};
+  if (
+    !CATEGORIES.has(category) || !MEAL_ROLES.has(mealRole)
+    || typeof name !== 'string' || !name.trim()
+    || typeof size !== 'string' || !size.trim()
+    || !Number.isInteger(price) || price < 0
+    || !Number.isInteger(calories) || calories < 0
+    || !Number.isInteger(proteinG) || proteinG < 0
+    || !Number.isInteger(fiberG) || fiberG < 0
+    || !Number.isInteger(minutes) || minutes < 1
+    || !Number.isInteger(capacity) || capacity < 1
+    || !Number.isInteger(stock) || stock < 0
+  ) {
+    fail(400, 'Enter valid menu item, nutrition, and preparation settings.');
+  }
+  const slugKey = (typeof itemKey === 'string' && itemKey.trim())
+    ? itemKey.trim().toLowerCase().replace(/[^a-z0-9-]+/g, '-')
+    : name.trim().toLowerCase().replace(/[^a-z0-9]+/g, '-');
+
+  await transaction(async client => {
+    const { rows: [variant] } = await client.query(
+      `INSERT INTO menu_variants(item_key, category, name, description, size, price, calories, protein_g, fiber_g, minutes, capacity, stock, meal_role)
+       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13)
+       RETURNING *`,
+      [slugKey, category, name.trim(), String(description ?? '').trim(), size.trim(), price, calories, proteinG, fiberG, minutes, capacity, stock, mealRole]
+    );
+    const { rows: [inv] } = await client.query(
+      `INSERT INTO inventory_items(name, sku, unit, storage_quantity, reorder_level, variant_id)
+       VALUES ($1, $2, 'portions', 40, 10, $3)
+       RETURNING id`,
+      [`${variant.name} (${variant.size})`, `SKU-${String(variant.id).padStart(3, '0')}`, variant.id]
+    );
+    await client.query(
+      `INSERT INTO stock_movements(inventory_item_id, variant_id, movement_type, storage_delta, kitchen_delta, reason, performed_by)
+       VALUES ($1, $2, 'restock', 40, $3, 'New menu variant added', $4)`,
+      [inv.id, variant.id, stock, req.staff.username]
+    );
+  });
+
+  io.emit('menu:changed');
+  emitStaff('admin');
+  emitStaff('administration');
+  res.sendStatus(201);
+});
+
+app.patch('/api/admin/menu/:id', requireRole('admin'), async (req, res) => {
+  if (!/^\d+$/.test(req.params.id)) fail(400, 'Invalid menu item id.');
+  const {
+    category, name, description, size, price,
+    calories, proteinG, fiberG, minutes, capacity, active, mealRole
+  } = req.body ?? {};
+  if (
+    !CATEGORIES.has(category) || !MEAL_ROLES.has(mealRole)
+    || typeof name !== 'string' || !name.trim()
+    || typeof size !== 'string' || !size.trim()
+    || !Number.isInteger(price) || price < 0
+    || !Number.isInteger(calories) || calories < 0
+    || !Number.isInteger(proteinG) || proteinG < 0
+    || !Number.isInteger(fiberG) || fiberG < 0
+    || !Number.isInteger(minutes) || minutes < 1
+    || !Number.isInteger(capacity) || capacity < 1
+    || typeof active !== 'boolean'
+  ) {
+    fail(400, 'Invalid menu update values.');
+  }
+
+  const { rowCount } = await db.query(
+    `UPDATE menu_variants
+     SET category = $2, name = $3, description = $4, size = $5, price = $6,
+         calories = $7, protein_g = $8, fiber_g = $9, minutes = $10, capacity = $11,
+         active = $12, meal_role = $13
+     WHERE id = $1`,
+    [Number(req.params.id), category, name.trim(), String(description ?? '').trim(), size.trim(), price, calories, proteinG, fiberG, minutes, capacity, active, mealRole]
+  );
+  if (!rowCount) fail(404, 'Menu item not found.');
+
+  io.emit('menu:changed');
+  emitStaff('admin');
+  res.sendStatus(204);
+});
+
+app.post('/api/admin/tables', requireRole('admin'), async (req, res) => {
+  const { label, qrSlug } = req.body ?? {};
+  if (typeof label !== 'string' || !label.trim() || typeof qrSlug !== 'string' || !/^[a-z0-9-]+$/.test(qrSlug.trim())) {
+    fail(400, 'Provide a table label and lowercase slug (e.g. table-04).');
+  }
+  const slug = qrSlug.trim();
+  try {
+    await transaction(async client => {
+      const { rows: [t] } = await client.query(
+        'INSERT INTO dining_tables(label, qr_slug, current_qr_token) VALUES ($1, $2, $2) RETURNING id',
+        [label.trim(), slug]
+      );
+      await client.query('INSERT INTO table_qr_tokens(token, table_id) VALUES ($1, $2)', [slug, t.id]);
+    });
+  } catch (err) {
+    if (err.code === '23505') fail(409, 'Table label or QR slug already exists.');
+    throw err;
+  }
+  emitStaff('admin');
+  emitStaff('cashier');
+  res.sendStatus(201);
+});
+
+app.post('/api/admin/tables/:id/rotate-qr', requireRole('admin'), async (req, res) => {
+  if (!/^\d+$/.test(req.params.id)) fail(400, 'Invalid table id.');
+  const rotated = await transaction(async client => {
+    const { rows: [table] } = await client.query(
+      'SELECT id, qr_slug, current_qr_token FROM dining_tables WHERE id = $1 FOR UPDATE',
+      [req.params.id]
+    );
+    if (!table) fail(404, 'Table not found.');
+    const { rowCount: openSession } = await client.query(
+      'SELECT 1 FROM dining_sessions WHERE table_id = $1 AND closed_at IS NULL LIMIT 1',
+      [table.id]
+    );
+    if (openSession) fail(409, 'Close the active dining session before rotating this table QR.');
+    const nextToken = generateQrToken(table.qr_slug);
+    await client.query('UPDATE table_qr_tokens SET expired_at = now() WHERE token = $1 AND expired_at IS NULL', [table.current_qr_token]);
+    await client.query('INSERT INTO table_qr_tokens(token, table_id) VALUES ($1, $2)', [nextToken, table.id]);
+    await client.query(
+      'UPDATE dining_tables SET current_qr_token = $2, qr_rotated_at = now() WHERE id = $1',
+      [table.id, nextToken]
+    );
+    return { oldToken: table.current_qr_token, nextToken, slug: table.qr_slug };
+  });
+  emitQrExpired(rotated.oldToken);
+  emitIpad(rotated.slug);
+  emitStaff('admin');
+  emitStaff('cashier');
+  res.json({ currentQrToken: rotated.nextToken });
+});
+
+app.patch('/api/admin/tables/:id', requireRole('admin'), async (req, res) => {
+  if (!/^\d+$/.test(req.params.id)) fail(400, 'Invalid table id.');
+  const { active, label } = req.body ?? {};
+  if (typeof active !== 'boolean' || typeof label !== 'string' || !label.trim()) {
+    fail(400, 'Invalid table update.');
+  }
+  const { rowCount } = await db.query(
+    'UPDATE dining_tables SET label = $2, active = $3 WHERE id = $1',
+    [req.params.id, label.trim(), active]
+  );
+  if (!rowCount) fail(404, 'Table not found.');
+  emitStaff('admin');
+  emitStaff('cashier');
+  res.sendStatus(204);
+});
+
+app.post('/api/admin/staff', requireRole('admin'), async (req, res) => {
+  const { name, username, role, passcode } = req.body ?? {};
+  if (
+    typeof name !== 'string' || !name.trim()
+    || typeof username !== 'string' || !/^[a-zA-Z0-9._-]{3,30}$/.test(username.trim())
+    || !STAFF_ROLES.has(role)
+    || typeof passcode !== 'string' || passcode.length < 4
+  ) {
+    fail(400, 'Provide name, username (3-30 chars), valid role, and passcode (min 4 chars).');
+  }
+  try {
+    await db.query(
+      'INSERT INTO staff_accounts(name, username, role, passcode_hash) VALUES ($1, $2, $3, $4)',
+      [name.trim(), username.trim().toLowerCase(), role, hashPasscode(passcode)]
+    );
+  } catch (err) {
+    if (err.code === '23505') fail(409, 'Username already exists.');
+    throw err;
+  }
+  emitStaff('admin');
+  emitStaff('administration');
+  res.sendStatus(201);
+});
+
+app.patch('/api/admin/staff/:id', requireRole('admin'), async (req, res) => {
+  if (!/^\d+$/.test(req.params.id)) fail(400, 'Invalid staff id.');
+  const { role, active, passcode } = req.body ?? {};
+  if (!STAFF_ROLES.has(role) || typeof active !== 'boolean') {
+    fail(400, 'Invalid role or active state.');
+  }
+  await transaction(async client => {
+    const { rows: [target] } = await client.query('SELECT id, role, active FROM staff_accounts WHERE id = $1 FOR UPDATE', [req.params.id]);
+    if (!target) fail(404, 'Staff account not found.');
+    if (target.role === 'admin' && target.active && (!active || role !== 'admin')) {
+      const { rows: [countRow] } = await client.query(
+        "SELECT COUNT(*)::int AS cnt FROM staff_accounts WHERE role = 'admin' AND active = true"
+      );
+      if (countRow.cnt <= 1) fail(409, 'Keep at least one active admin account.');
+    }
+    if (typeof passcode === 'string' && passcode.length > 0) {
+      if (passcode.length < 4) fail(400, 'Passcode must be at least 4 characters.');
+      await client.query(
+        'UPDATE staff_accounts SET role = $2, active = $3, passcode_hash = $4 WHERE id = $1',
+        [req.params.id, role, active, hashPasscode(passcode)]
+      );
+    } else {
+      await client.query(
+        'UPDATE staff_accounts SET role = $2, active = $3 WHERE id = $1',
+        [req.params.id, role, active]
+      );
+    }
+  });
+  emitStaff('admin');
+  res.sendStatus(204);
+});
+
+/* ---------------- Administration Endpoints ---------------- */
+
+app.get('/api/administration/overview', requireRole('administration'), async (_, res) => {
+  const [invRes, movRes, consRes, revSummaryRes, attRes, staffRes, revRes, histRes, pnlRes] = await Promise.all([
+    db.query(
+      `SELECT i.id, i.name, i.sku, i.unit, i.storage_quantity, i.reorder_level, i.variant_id, i.updated_at,
+              mv.stock AS kitchen_stock, mv.category, mv.size
+       FROM inventory_items i
+       LEFT JOIN menu_variants mv ON mv.id = i.variant_id
+       ORDER BY i.id`
+    ),
+    db.query(
+      `SELECT m.id, m.movement_type, m.storage_delta, m.kitchen_delta, m.reason, m.performed_by, m.created_at,
+              COALESCE(i.name, mv.name || ' (' || mv.size || ')') AS item_name
+       FROM stock_movements m
+       LEFT JOIN inventory_items i ON i.id = m.inventory_item_id
+       LEFT JOIN menu_variants mv ON mv.id = m.variant_id
+       ORDER BY m.id DESC
+       LIMIT 100`
+    ),
+    db.query(
+      `SELECT mv.id, mv.name, mv.size, mv.category, mv.stock AS kitchen_stock,
+              COALESCE(SUM(oi.quantity), 0)::int AS portions_ordered,
+              COALESCE(SUM(oi.quantity::bigint * oi.unit_price_minor), 0)::bigint AS revenue_minor,
+              COUNT(DISTINCT o.id) FILTER (WHERE o.completion_status = 'early')::int AS early_count,
+              COUNT(DISTINCT o.id) FILTER (WHERE o.completion_status = 'on_time')::int AS on_time_count,
+              COUNT(DISTINCT o.id) FILTER (WHERE o.completion_status = 'late')::int AS late_count
+       FROM menu_variants mv
+       LEFT JOIN order_items oi ON oi.variant_id = mv.id
+       LEFT JOIN orders o ON o.id = oi.order_id
+       GROUP BY mv.id
+       ORDER BY portions_ordered DESC, mv.id`
+    ),
+    db.query(
+      `SELECT COUNT(DISTINCT o.id)::int AS total_orders,
+              COALESCE((SELECT SUM(amount_minor) FROM payments), 0)::bigint AS collected_minor,
+              COALESCE((SELECT SUM(quantity::bigint * unit_price_minor) FROM order_items), 0)::bigint AS billed_minor
+       FROM orders o`
+    ),
+    db.query(
+      `SELECT a.id, a.staff_id, s.name AS staff_name, s.username, s.role,
+              a.shift_date, a.clock_in, a.clock_out, a.status, a.notes
+       FROM staff_attendance a
+       JOIN staff_accounts s ON s.id = a.staff_id
+       ORDER BY a.id DESC
+       LIMIT 60`
+    ),
+    db.query('SELECT id, name, username, role, active FROM staff_accounts WHERE active = true ORDER BY id'),
+    db.query(
+      `SELECT r.id, r.rating, r.food_rating, r.service_rating, r.comment, r.status, r.created_at,
+              t.label AS table_label
+       FROM customer_reviews r
+       LEFT JOIN dining_tables t ON t.id = r.table_id
+       ORDER BY r.id DESC
+       LIMIT 60`
+    ),
+    db.query(
+      `SELECT s.id AS session_id, t.label AS table_label, s.opened_at, s.closed_at,
+              COUNT(DISTINCT o.id)::int AS order_count,
+              COALESCE(b.total_minor, 0)::bigint AS total_minor,
+              COALESCE(b.paid_minor, 0)::bigint AS paid_minor
+       FROM dining_sessions s
+       JOIN dining_tables t ON t.id = s.table_id
+       LEFT JOIN orders o ON o.session_id = s.id
+       LEFT JOIN session_bill_totals b ON b.session_id = s.id
+       WHERE s.closed_at IS NOT NULL
+       GROUP BY s.id, t.label, b.total_minor, b.paid_minor
+       ORDER BY s.closed_at DESC
+       LIMIT 50`
+    ),
+    db.query(
+      `SELECT
+         COALESCE((SELECT SUM(amount_minor) FROM payments), 0)::bigint AS revenue_minor,
+         COALESCE((SELECT SUM(oi.quantity::bigint * COALESCE(mv.unit_cost_minor, 0))
+                   FROM order_items oi LEFT JOIN menu_variants mv ON mv.id = oi.variant_id), 0)::bigint AS cogs_minor,
+         COALESCE((SELECT SUM(ABS(m.storage_delta + m.kitchen_delta)::bigint * COALESCE(mv.unit_cost_minor, 0))
+                   FROM stock_movements m LEFT JOIN menu_variants mv ON mv.id = m.variant_id
+                   WHERE m.movement_type = 'waste'), 0)::bigint AS waste_cost_minor`
+    )
+  ]);
+
+  const pnlRow = pnlRes.rows[0] ?? {};
+  const revenueMinor = Number(pnlRow.revenue_minor ?? 0);
+  const cogsMinor = Number(pnlRow.cogs_minor ?? 0);
+  const wasteCostMinor = Number(pnlRow.waste_cost_minor ?? 0);
+  const grossProfitMinor = revenueMinor - cogsMinor - wasteCostMinor;
+  const grossMarginPct = revenueMinor > 0 ? Math.round((grossProfitMinor / revenueMinor) * 1000) / 10 : 0;
+
+  res.json({
+    inventory: invRes.rows.map(r => ({ ...r, id: String(r.id) })),
+    movements: movRes.rows.map(r => ({ ...r, id: String(r.id) })),
+    consumption: consRes.rows.map(r => ({ ...r, revenue_minor: Number(r.revenue_minor) })),
+    summary: {
+      totalOrders: revSummaryRes.rows[0]?.total_orders ?? 0,
+      collectedMinor: Number(revSummaryRes.rows[0]?.collected_minor ?? 0),
+      billedMinor: Number(revSummaryRes.rows[0]?.billed_minor ?? 0)
+    },
+    orderHistory: histRes.rows.map(r => ({
+      sessionId: String(r.session_id),
+      tableLabel: r.table_label,
+      openedAt: r.opened_at,
+      closedAt: r.closed_at,
+      orderCount: r.order_count,
+      totalMinor: Number(r.total_minor),
+      paidMinor: Number(r.paid_minor)
+    })),
+    profitAndLoss: {
+      revenueMinor,
+      cogsMinor,
+      wasteCostMinor,
+      grossProfitMinor,
+      grossMarginPct
+    },
+    attendance: attRes.rows.map(r => ({ ...r, id: String(r.id), staff_id: String(r.staff_id) })),
+    staff: staffRes.rows.map(r => ({ ...r, id: String(r.id) })),
+    reviews: revRes.rows.map(r => ({ ...r, id: String(r.id) }))
+  });
+});
+
+app.post('/api/administration/inventory', requireRole('administration'), async (req, res) => {
+  const { name, sku, unit, storageQuantity, reorderLevel } = req.body ?? {};
+  if (
+    typeof name !== 'string' || !name.trim()
+    || typeof sku !== 'string' || !sku.trim()
+    || typeof unit !== 'string' || !unit.trim()
+    || !Number.isInteger(storageQuantity) || storageQuantity < 0
+    || !Number.isInteger(reorderLevel) || reorderLevel < 0
+  ) {
+    fail(400, 'Provide valid inventory item details.');
+  }
+  await transaction(async client => {
+    const { rows: [item] } = await client.query(
+      `INSERT INTO inventory_items(name, sku, unit, storage_quantity, reorder_level)
+       VALUES ($1, $2, $3, $4, $5) RETURNING id`,
+      [name.trim(), sku.trim().toUpperCase(), unit.trim(), storageQuantity, reorderLevel]
+    );
+    if (storageQuantity > 0) {
+      await client.query(
+        `INSERT INTO stock_movements(inventory_item_id, movement_type, storage_delta, kitchen_delta, reason, performed_by)
+         VALUES ($1, 'restock', $2, 0, 'Initial storage entry', $3)`,
+        [item.id, storageQuantity, req.staff.username]
+      );
+    }
+  });
+  emitStaff('administration');
+  res.sendStatus(201);
+});
+
+app.post('/api/administration/inventory/:id/movement', requireRole('administration'), async (req, res) => {
+  if (!/^\d+$/.test(req.params.id)) fail(400, 'Invalid inventory item id.');
+  const { type, quantity, reason } = req.body ?? {};
+  if (
+    !['restock', 'transfer_to_kitchen', 'adjustment', 'waste'].includes(type)
+    || !Number.isInteger(quantity) || quantity <= 0 || quantity > 10000
+  ) {
+    fail(400, 'Choose a valid movement type and positive quantity.');
+  }
+  const cleanReason = typeof reason === 'string' && reason.trim() ? reason.trim().slice(0, 140) : type.replace(/_/g, ' ');
+
+  await transaction(async client => {
+    const { rows: [item] } = await client.query(
+      'SELECT * FROM inventory_items WHERE id = $1 FOR UPDATE',
+      [req.params.id]
+    );
+    if (!item) fail(404, 'Inventory item not found.');
+
+    let storageDelta = 0;
+    let kitchenDelta = 0;
+
+    if (type === 'restock') {
+      storageDelta = quantity;
+      await client.query(
+        'UPDATE inventory_items SET storage_quantity = storage_quantity + $2, updated_at = now() WHERE id = $1',
+        [item.id, quantity]
+      );
+    } else if (type === 'transfer_to_kitchen') {
+      if (!item.variant_id) fail(409, 'Raw ingredient is not linked to a kitchen menu variant.');
+      if (item.storage_quantity < quantity) fail(409, 'Not enough storage stock for this transfer.');
+      storageDelta = -quantity;
+      kitchenDelta = quantity;
+      await client.query(
+        'UPDATE inventory_items SET storage_quantity = storage_quantity - $2, updated_at = now() WHERE id = $1',
+        [item.id, quantity]
+      );
+      await client.query(
+        'UPDATE menu_variants SET stock = stock + $2 WHERE id = $1',
+        [item.variant_id, quantity]
+      );
+    } else if (type === 'waste') {
+      if (item.storage_quantity < quantity) fail(409, 'Waste quantity exceeds available storage stock.');
+      storageDelta = -quantity;
+      await client.query(
+        'UPDATE inventory_items SET storage_quantity = storage_quantity - $2, updated_at = now() WHERE id = $1',
+        [item.id, quantity]
+      );
+    } else if (type === 'adjustment') {
+      storageDelta = quantity - item.storage_quantity;
+      await client.query(
+        'UPDATE inventory_items SET storage_quantity = $2, updated_at = now() WHERE id = $1',
+        [item.id, quantity]
+      );
+    }
+
+    await client.query(
+      `INSERT INTO stock_movements(inventory_item_id, variant_id, movement_type, storage_delta, kitchen_delta, reason, performed_by)
+       VALUES ($1, $2, $3, $4, $5, $6, $7)`,
+      [item.id, item.variant_id, type, storageDelta, kitchenDelta, cleanReason, req.staff.username]
+    );
+  });
+
+  emitStaff('administration');
+  emitStaff('kitchen');
+  res.sendStatus(204);
+});
+
+app.post('/api/administration/attendance', requireRole('administration'), async (req, res) => {
+  const { action, staffId, attendanceId, status, notes } = req.body ?? {};
+  if (action === 'clock_out') {
+    if (!/^\d+$/.test(String(attendanceId ?? ''))) fail(400, 'Invalid attendance record.');
+    await db.query(
+      "UPDATE staff_attendance SET clock_out = now(), status = 'off_duty' WHERE id = $1 AND clock_out IS NULL",
+      [attendanceId]
+    );
+    emitStaff('administration');
+    return res.sendStatus(204);
+  }
+
+  if (!/^\d+$/.test(String(staffId ?? '')) || !['present', 'late'].includes(status ?? 'present')) {
+    fail(400, 'Select a valid staff member and shift status.');
+  }
+  await db.query(
+    'INSERT INTO staff_attendance(staff_id, status, notes) VALUES ($1, $2, $3)',
+    [staffId, status ?? 'present', typeof notes === 'string' ? notes.trim().slice(0, 140) : '']
+  );
+  emitStaff('administration');
+  res.sendStatus(201);
+});
+
+app.patch('/api/administration/reviews/:id', requireRole('administration'), async (req, res) => {
+  if (!/^\d+$/.test(req.params.id)) fail(400, 'Invalid review id.');
+  const { status } = req.body ?? {};
+  if (!['new', 'reviewed', 'archived'].includes(status)) fail(400, 'Invalid review status.');
+  const { rowCount } = await db.query('UPDATE customer_reviews SET status = $2 WHERE id = $1', [req.params.id, status]);
+  if (!rowCount) fail(404, 'Review not found.');
+  emitStaff('administration');
+  res.sendStatus(204);
+});
+
+app.get('/api/health', (_, res) => {
+  res.json({ ok: true });
+});
+
+const distDir = fileURLToPath(new URL('./dist', import.meta.url));
+if (existsSync(distDir)) {
+  app.use(express.static(distDir));
+  app.get(/^(?!\/api(?:\/|$)|\/socket\.io(?:\/|$)).*/, (_, res) => {
+    res.sendFile(join(distDir, 'index.html'));
+  });
+}
+
+app.use((error, req, res, next) => {
+  if (!error.status) console.error(error);
+  res.status(error.status ?? 500).json({
+    error: error.status ? error.message : 'Server error.',
+    ...(error.expired ? { expired: true, tableLabel: error.tableLabel } : {})
+  });
+});
+
+const PORT = Number(process.env.PORT ?? 3001);
+const HOST = process.env.HOST ?? (process.env.NODE_ENV === 'production' ? '0.0.0.0' : '127.0.0.1');
+await db.init();
+server.listen(PORT, HOST, () => {
+  console.log(`DineCraft API listening on http://${HOST}:${PORT}`);
+});

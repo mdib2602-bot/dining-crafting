@@ -1,0 +1,294 @@
+export type Category = 'Pizza' | 'Sandwiches' | 'Appetizers' | 'Sides' | 'Drinks';
+export type MealRole = 'main' | 'side' | 'drink' | 'extra';
+export type StaffRole = 'kitchen' | 'cashier' | 'admin' | 'administration';
+export type PaymentMethod = 'cash' | 'card' | 'mobile' | 'apple_pay';
+
+export type MenuAddon = {
+  id: number;
+  name: string;
+  price: number;
+  calories: number;
+  protein_g: number;
+  fiber_g: number;
+};
+export type CompletionStatus = 'early' | 'on_time' | 'late';
+
+export type MenuImages = {
+  hero?: string;
+  defaultItem?: string;
+  categories?: Partial<Record<Category, string>>;
+  items?: Record<string, string>;
+};
+
+export type MenuVariant = {
+  id: number;
+  item_key: string;
+  category: Category;
+  name: string;
+  description: string;
+  size: string;
+  price: number;
+  calories: number;
+  protein_g: number;
+  fiber_g: number;
+  minutes: number;
+  capacity: number;
+  stock: number;
+  meal_role: MealRole;
+  active?: boolean;
+};
+
+export type TableOrderItem = {
+  id: number;
+  name: string;
+  size: string;
+  quantity: number;
+  unitPrice: number;
+  mealGroup: string | null;
+  addonsSummary?: string;
+};
+
+export type TableOrder = {
+  id: string;
+  placed_at: string;
+  estimate_minutes: number;
+  started_at: string | null;
+  ready_at: string | null;
+  completion_status: CompletionStatus | null;
+  device_id?: string;
+  items: TableOrderItem[];
+};
+
+export type TablePayment = {
+  id: string;
+  amount_minor: number;
+  method: PaymentMethod;
+  created_at: string;
+};
+
+export type TableState = {
+  label: string;
+  qrSlug: string;
+  qrToken: string;
+  session: string | null;
+  openedAt: string | null;
+  billRequestedAt: string | null;
+  billRequestNote: string;
+  paymentConfirmedAt: string | null;
+  applePay?: { enabled: boolean; demoSimulation: boolean };
+  totalMinor: number;
+  paidMinor: number;
+  balanceMinor: number;
+  orders: TableOrder[];
+  payments: TablePayment[];
+};
+
+export type CartLine = {
+  key: string;
+  variantId: number;
+  name: string;
+  size: string;
+  unitPrice: number;
+  calories: number;
+  proteinG: number;
+  fiberG: number;
+  quantity: number;
+  mealGroup?: string;
+  addonIds?: number[];
+  addonsLabel?: string;
+};
+
+export type CashierHistoryRow = {
+  sessionId: string;
+  tableLabel: string;
+  openedAt: string;
+  closedAt: string;
+  totalMinor: number;
+  paidMinor: number;
+};
+
+export type StaffUser = {
+  id: number;
+  name: string;
+  username: string;
+  role: StaffRole;
+};
+
+export type KitchenOrder = {
+  id: string;
+  label: string;
+  qr_slug: string;
+  placed_at: string;
+  estimate_minutes: number;
+  started_at: string | null;
+  ready_at: string | null;
+  completion_status: CompletionStatus | null;
+  items: {
+    name: string;
+    size: string;
+    quantity: number;
+    mealGroup: string | null;
+    stock: number | null;
+  }[];
+};
+
+export type CashierTable = {
+  id: string;
+  label: string;
+  qrSlug: string;
+  currentQrToken: string;
+  assignedParty: string;
+  qrRotatedAt: string;
+  session: string | null;
+  openedAt: string | null;
+  billRequestedAt: string | null;
+  billRequestNote: string;
+  paymentConfirmedAt: string | null;
+  totalMinor: number;
+  paidMinor: number;
+  balanceMinor: number;
+  totalOrders: number;
+  openOrders: number;
+  items: {
+    orderId: string;
+    name: string;
+    size: string;
+    quantity: number;
+    unitPriceMinor: number;
+    mealGroup: string | null;
+    ready: boolean;
+  }[];
+  payments: {
+    id: string;
+    amountMinor: number;
+    method: PaymentMethod;
+    note: string;
+    recordedBy: string;
+    createdAt: string;
+  }[];
+};
+
+export type WaitlistEntry = {
+  id: string;
+  partyName: string;
+  partySize: number;
+  status: string;
+  tableLabel: string | null;
+  createdAt: string;
+};
+
+export type AdminTable = {
+  id: string;
+  label: string;
+  qr_slug: string;
+  current_qr_token: string;
+  qr_rotated_at: string;
+  active: boolean;
+};
+
+export type AdminStaffAccount = {
+  id: string;
+  name: string;
+  username: string;
+  role: StaffRole;
+  active: boolean;
+  created_at: string;
+};
+
+export type AdminOverview = {
+  menu: MenuVariant[];
+  tables: AdminTable[];
+  staff: AdminStaffAccount[];
+};
+
+export type InventoryItem = {
+  id: string;
+  name: string;
+  sku: string;
+  unit: string;
+  storage_quantity: number;
+  reorder_level: number;
+  variant_id: number | null;
+  kitchen_stock: number | null;
+  category: Category | null;
+  size: string | null;
+  updated_at: string;
+};
+
+export type StockMovement = {
+  id: string;
+  movement_type: 'restock' | 'transfer_to_kitchen' | 'order_deduction' | 'adjustment' | 'waste';
+  storage_delta: number;
+  kitchen_delta: number;
+  reason: string;
+  performed_by: string;
+  created_at: string;
+  item_name: string;
+};
+
+export type ConsumptionRow = {
+  id: number;
+  name: string;
+  size: string;
+  category: Category;
+  kitchen_stock: number;
+  portions_ordered: number;
+  revenue_minor: number;
+  early_count: number;
+  on_time_count: number;
+  late_count: number;
+};
+
+export type AttendanceRow = {
+  id: string;
+  staff_id: string;
+  staff_name: string;
+  username: string;
+  role: StaffRole;
+  shift_date: string;
+  clock_in: string;
+  clock_out: string | null;
+  status: 'present' | 'late' | 'off_duty';
+  notes: string;
+};
+
+export type ReviewRow = {
+  id: string;
+  rating: number;
+  food_rating: number;
+  service_rating: number;
+  comment: string;
+  status: 'new' | 'reviewed' | 'archived';
+  created_at: string;
+  table_label: string | null;
+};
+
+export type AdministrationOverview = {
+  inventory: InventoryItem[];
+  movements: StockMovement[];
+  consumption: ConsumptionRow[];
+  summary: {
+    totalOrders: number;
+    collectedMinor: number;
+    billedMinor: number;
+  };
+  orderHistory: {
+    sessionId: string;
+    tableLabel: string;
+    openedAt: string;
+    closedAt: string;
+    orderCount: number;
+    totalMinor: number;
+    paidMinor: number;
+  }[];
+  profitAndLoss: {
+    revenueMinor: number;
+    cogsMinor: number;
+    wasteCostMinor: number;
+    grossProfitMinor: number;
+    grossMarginPct: number;
+  };
+  attendance: AttendanceRow[];
+  staff: { id: string; name: string; username: string; role: StaffRole; active: boolean }[];
+  reviews: ReviewRow[];
+};

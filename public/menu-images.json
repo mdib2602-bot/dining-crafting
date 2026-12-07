@@ -1,0 +1,31 @@
+{
+  "hero": "/hero-craft.jpg",
+  "defaultItem": "/hero-craft.jpg",
+  "categories": {
+    "Pizza": "/section-pizza.jpg",
+    "Sandwiches": "/section-sandwiches.jpg",
+    "Appetizers": "/section-appetizers.jpg",
+    "Sides": "/section-sides.jpg",
+    "Drinks": "/section-drinks.jpg"
+  },
+  "items": {
+    "1": "/section-sandwiches.jpg",
+    "2": "/section-sandwiches.jpg",
+    "3": "/section-sides.jpg",
+    "4": "/section-sides.jpg",
+    "5": "/section-pizza.jpg",
+    "6": "/section-pizza.jpg",
+    "7": "/dish-pepperoni.jpg",
+    "8": "/dish-pepperoni.jpg",
+    "9": "/dish-brisket.jpg",
+    "10": "/dish-brisket.jpg",
+    "11": "/section-appetizers.jpg",
+    "12": "/section-appetizers.jpg",
+    "13": "/dish-focaccia.jpg",
+    "14": "/dish-salad.jpg",
+    "15": "/section-drinks.jpg",
+    "16": "/section-drinks.jpg",
+    "17": "/dish-peachtea.jpg",
+    "18": "/dish-peachtea.jpg"
+  }
+}
