@@ -522,22 +522,22 @@ body:has(.cx) {
 @keyframes cxCylRollNext {
   0% {
     opacity: 0.25;
-    transform: rotateX(-55deg) translateY(14px) scale(0.94);
+    transform: translateX(48px) rotateY(-24deg) scale(0.95);
   }
   100% {
     opacity: 1;
-    transform: rotateX(0deg) translateY(0) scale(1);
+    transform: translateX(0) rotateY(0deg) scale(1);
   }
 }
 
 @keyframes cxCylRollPrev {
   0% {
     opacity: 0.25;
-    transform: rotateX(55deg) translateY(-14px) scale(0.94);
+    transform: translateX(-48px) rotateY(24deg) scale(0.95);
   }
   100% {
     opacity: 1;
-    transform: rotateX(0deg) translateY(0) scale(1);
+    transform: translateX(0) rotateY(0deg) scale(1);
   }
 }
 
