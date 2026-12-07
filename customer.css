@@ -751,9 +751,7 @@ body:has(.cx) {
   overflow-x: auto;
   padding: 10px 0 12px;
   margin-bottom: 8px;
-  background: rgba(10, 9, 7, 0.78);
-  backdrop-filter: blur(12px);
-  -webkit-backdrop-filter: blur(12px);
+  background: transparent;
   scrollbar-width: none;
 }
 
