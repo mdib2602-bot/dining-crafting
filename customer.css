@@ -863,6 +863,7 @@ body:has(.cx) {
   font-weight: 800;
   letter-spacing: -0.025em;
   line-height: 1.1;
+  color: var(--cx-ink);
 }
 
 .cx-kcal {
@@ -873,13 +874,14 @@ body:has(.cx) {
 .cx-price {
   font-weight: 800;
   font-size: 17px;
+  color: var(--cx-ink);
 }
 
 .cx-craft-hint {
   margin-top: 6px;
   font-size: 12.5px;
   font-weight: 700;
-  color: var(--cx-green);
+  color: var(--cx-accent-text);
 }
 
 .cx-dish-thumb {
@@ -993,6 +995,13 @@ body:has(.cx) {
   border-radius: 28px;
   padding: 22px;
   margin-bottom: 14px;
+}
+
+.cx-card h2,
+.cx-card h3,
+.cx-line-info h3,
+.cx-empty-state h2 {
+  color: var(--cx-ink);
 }
 
 .cx-card-head {
