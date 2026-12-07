@@ -858,12 +858,12 @@ body:has(.cx) {
   color: var(--cx-accent-dark);
 }
 
-.cx-dish-info h3 {
+.cx .cx-dish-info h3 {
   font-size: 21px;
   font-weight: 800;
   letter-spacing: -0.025em;
   line-height: 1.1;
-  color: var(--cx-ink);
+  color: #111111;
 }
 
 .cx-kcal {
@@ -871,10 +871,10 @@ body:has(.cx) {
   font-size: 13.5px;
 }
 
-.cx-price {
+.cx .cx-price {
   font-weight: 800;
   font-size: 17px;
-  color: var(--cx-ink);
+  color: #111111;
 }
 
 .cx-craft-hint {
@@ -997,11 +997,14 @@ body:has(.cx) {
   margin-bottom: 14px;
 }
 
-.cx-card h2,
-.cx-card h3,
-.cx-line-info h3,
-.cx-empty-state h2 {
-  color: var(--cx-ink);
+.cx .cx-card h2,
+.cx .cx-card h3,
+.cx .cx-line-info h3,
+.cx .cx-empty-state h2,
+.cx .cx-pop-card strong,
+.cx .cx-step-card strong,
+.cx .cx-action-card strong {
+  color: #111111;
 }
 
 .cx-card-head {
