@@ -16,17 +16,17 @@ type Props = {
 export function HomeView({ tableLabel, images, dishes, hasSession, billTotalMinor, go }: Props) {
   const popular = dishes.filter(d => POPULAR_KEYS.has(d.itemKey)).slice(0, 6);
   const heroImage = images.hero ?? '/hero-craft.jpg';
-  const [popPage, setPopPage] = useState(0);
+  const [popIndex, setPopIndex] = useState(0);
   const [turnDir, setTurnDir] = useState<'next' | 'prev'>('next');
-  const pageSize = 3;
-  const totalPopPages = Math.max(1, Math.ceil(popular.length / pageSize));
-  const safePopPage = popPage % totalPopPages;
-  const visiblePopular = popular.slice(safePopPage * pageSize, safePopPage * pageSize + pageSize);
+  const totalPop = popular.length;
+  const safePopIndex = totalPop > 0 ? ((popIndex % totalPop) + totalPop) % totalPop : 0;
+  const sliceAngle = totalPop > 0 ? 360 / totalPop : 360;
+  const selectedPopular = popular[safePopIndex];
 
-  const turnPopularPage = (targetPage: number, dir: 'next' | 'prev') => {
-    if (totalPopPages <= 1) return;
+  const selectDial = (targetIdx: number, dir: 'next' | 'prev') => {
+    if (totalPop <= 0) return;
     setTurnDir(dir);
-    setPopPage(((targetPage % totalPopPages) + totalPopPages) % totalPopPages);
+    setPopIndex(((targetIdx % totalPop) + totalPop) % totalPop);
   };
 
   const dragStartRef = useRef<{ x: number; y: number } | null>(null);
@@ -40,16 +40,12 @@ export function HomeView({ tableLabel, images, dishes, hasSession, billTotalMino
   const onSwipeEnd = (x: number, y: number) => {
     const start = dragStartRef.current;
     dragStartRef.current = null;
-    if (!start || totalPopPages <= 1) return;
+    if (!start || totalPop <= 1) return;
     const dx = x - start.x;
     const dy = y - start.y;
-    if (Math.abs(dx) > 30 && Math.abs(dx) > Math.abs(dy)) {
+    if (Math.abs(dx) > 26 && Math.abs(dx) > Math.abs(dy)) {
       didSwipeRef.current = true;
-      if (dx < 0) {
-        turnPopularPage(safePopPage + 1, 'next');
-      } else {
-        turnPopularPage(safePopPage - 1, 'prev');
-      }
+      selectDial(dx < 0 ? safePopIndex + 1 : safePopIndex - 1, dx < 0 ? 'next' : 'prev');
     }
   };
 
@@ -111,28 +107,16 @@ export function HomeView({ tableLabel, images, dishes, hasSession, billTotalMino
         </div>
       </div>
 
-      {popular.length > 0 && (
+      {popular.length > 0 && selectedPopular && (
         <div className="cx-section">
           <div className="cx-section-head">
             <h2>Popular right now</h2>
-            {totalPopPages > 1 && (
-              <div className="cx-pop-dots" role="tablist" aria-label="Popular dishes pages">
-                {Array.from({ length: totalPopPages }, (_, idx) => (
-                  <button
-                    key={idx}
-                    type="button"
-                    role="tab"
-                    aria-selected={safePopPage === idx}
-                    aria-label={`Turn to popular dishes page ${idx + 1}`}
-                    className={`cx-pop-dot${safePopPage === idx ? ' active' : ''}`}
-                    onClick={() => turnPopularPage(idx, idx >= safePopPage ? 'next' : 'prev')}
-                  />
-                ))}
-              </div>
-            )}
+            <span className="cx-dial-counter">
+              {safePopIndex + 1} / {totalPop}
+            </span>
           </div>
           <div
-            className="cx-book-stage"
+            className="cx-dial-stage"
             onTouchStart={e => onSwipeStart(e.touches[0].clientX, e.touches[0].clientY)}
             onTouchEnd={e => onSwipeEnd(e.changedTouches[0].clientX, e.changedTouches[0].clientY)}
             onPointerDown={e => {
@@ -142,34 +126,85 @@ export function HomeView({ tableLabel, images, dishes, hasSession, billTotalMino
               if (e.pointerType === 'mouse') onSwipeEnd(e.clientX, e.clientY);
             }}
           >
-            <div key={safePopPage} className={`cx-book-page turn-${turnDir}`}>
-              {visiblePopular.map(dish => {
-                const first = dish.variants[0];
+            <svg className="cx-dial-svg" viewBox="0 0 360 360" aria-label="Popular dishes ring selector">
+              {popular.map((dish, idx) => {
+                const startDeg = -90 + idx * sliceAngle;
+                const endDeg = startDeg + sliceAngle;
+                const startRad = (startDeg * Math.PI) / 180;
+                const endRad = (endDeg * Math.PI) / 180;
+                const midRad = (((startDeg + endDeg) / 2) * Math.PI) / 180;
+                const rOuter = 174;
+                const rInner = 114;
+                const rLabel = (rOuter + rInner) / 2;
+                const cx = 180;
+                const cy = 180;
+                const x1 = cx + rOuter * Math.cos(startRad);
+                const y1 = cy + rOuter * Math.sin(startRad);
+                const x2 = cx + rOuter * Math.cos(endRad);
+                const y2 = cy + rOuter * Math.sin(endRad);
+                const x3 = cx + rInner * Math.cos(endRad);
+                const y3 = cy + rInner * Math.sin(endRad);
+                const x4 = cx + rInner * Math.cos(startRad);
+                const y4 = cy + rInner * Math.sin(startRad);
+                const lx = cx + rLabel * Math.cos(midRad);
+                const ly = cy + rLabel * Math.sin(midRad);
+                const largeArc = sliceAngle > 180 ? 1 : 0;
+                const d = [
+                  `M ${x1} ${y1}`,
+                  `A ${rOuter} ${rOuter} 0 ${largeArc} 1 ${x2} ${y2}`,
+                  `L ${x3} ${y3}`,
+                  `A ${rInner} ${rInner} 0 ${largeArc} 0 ${x4} ${y4}`,
+                  'Z'
+                ].join(' ');
+                const isActive = idx === safePopIndex;
+
                 return (
-                  <button
+                  <g
                     key={dish.itemKey}
-                    type="button"
-                    className="cx-pop-card"
-                    onClick={() => {
-                      if (didSwipeRef.current) {
-                        didSwipeRef.current = false;
-                        return;
-                      }
-                      go(`/dish/${dish.itemKey}`);
-                    }}
+                    className={`cx-dial-seg${isActive ? ' active' : ''}`}
+                    onClick={() => selectDial(idx, idx >= safePopIndex ? 'next' : 'prev')}
                   >
-                    <span className="cx-pop-img" style={backgroundStyle(resolveItemImage(images, first))} />
-                    <strong>{dish.name}</strong>
-                    <span className="cx-pop-meta">
-                      <span>{money(first.price)}</span>
-                      <span className="cx-mini-plus">
-                        <Icon.Plus width={18} height={18} />
-                      </span>
-                    </span>
-                  </button>
+                    <path
+                      d={d}
+                      fill={isActive ? '#f59e0b' : idx % 2 === 0 ? '#181512' : '#24201a'}
+                      stroke="#0a0907"
+                      strokeWidth="3"
+                    />
+                    <text
+                      x={lx}
+                      y={ly}
+                      textAnchor="middle"
+                      dominantBaseline="central"
+                      fill={isActive ? '#1e1608' : '#ffffff'}
+                      fontSize="18"
+                      fontWeight="800"
+                    >
+                      {idx + 1}
+                    </text>
+                  </g>
                 );
               })}
-            </div>
+            </svg>
+
+            <button
+              key={safePopIndex}
+              type="button"
+              className={`cx-dial-center turn-${turnDir}`}
+              style={backgroundStyle(resolveItemImage(images, selectedPopular.variants[0]))}
+              onClick={() => {
+                if (didSwipeRef.current) {
+                  didSwipeRef.current = false;
+                  return;
+                }
+                go(`/dish/${selectedPopular.itemKey}`);
+              }}
+            >
+              <span className="cx-dial-center-scrim" aria-hidden="true" />
+              <span className="cx-dial-center-info">
+                <strong>{selectedPopular.name}</strong>
+                <span>{money(selectedPopular.variants[0].price)}</span>
+              </span>
+            </button>
           </div>
         </div>
       )}
