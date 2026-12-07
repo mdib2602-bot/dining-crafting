@@ -16,21 +16,22 @@ type Props = {
 export function HomeView({ tableLabel, images, dishes, hasSession, billTotalMinor, go }: Props) {
   const popular = dishes.filter(d => POPULAR_KEYS.has(d.itemKey)).slice(0, 6);
   const heroImage = images.hero ?? '/hero-craft.jpg';
-  const [cylStep, setCylStep] = useState(0);
+  const [popIndex, setPopIndex] = useState(0);
+  const [turnDir, setTurnDir] = useState<'next' | 'prev'>('next');
   const totalPop = popular.length;
-  const safePopIndex = totalPop > 0 ? ((cylStep % totalPop) + totalPop) % totalPop : 0;
-  const sliceAngle = totalPop > 0 ? 360 / totalPop : 360;
+  const safePopIndex = totalPop > 0 ? ((popIndex % totalPop) + totalPop) % totalPop : 0;
+  const activeDish = popular[safePopIndex];
 
-  const rotateCylinder = (delta: number) => {
+  const stepPopular = (dir: -1 | 1) => {
     if (totalPop <= 1) return;
-    setCylStep(prev => prev + delta);
+    setTurnDir(dir > 0 ? 'next' : 'prev');
+    setPopIndex(prev => (prev + dir + totalPop) % totalPop);
   };
 
-  const goToCylinderIndex = (targetIdx: number) => {
+  const goToPopular = (idx: number) => {
     if (totalPop <= 1) return;
-    let diff = ((targetIdx - safePopIndex + totalPop) % totalPop);
-    if (diff > totalPop / 2) diff -= totalPop;
-    setCylStep(prev => prev + diff);
+    setTurnDir(idx >= safePopIndex ? 'next' : 'prev');
+    setPopIndex(((idx % totalPop) + totalPop) % totalPop);
   };
 
   const dragStartRef = useRef<{ x: number; y: number } | null>(null);
@@ -49,7 +50,7 @@ export function HomeView({ tableLabel, images, dishes, hasSession, billTotalMino
     const dy = y - start.y;
     if (Math.abs(dx) > 24 && Math.abs(dx) > Math.abs(dy)) {
       didSwipeRef.current = true;
-      rotateCylinder(dx < 0 ? 1 : -1);
+      stepPopular(dx < 0 ? 1 : -1);
     }
   };
 
@@ -111,7 +112,7 @@ export function HomeView({ tableLabel, images, dishes, hasSession, billTotalMino
         </div>
       </div>
 
-      {popular.length > 0 && (
+      {popular.length > 0 && activeDish && (
         <div className="cx-section">
           <div className="cx-section-head">
             <h2>Popular right now</h2>
@@ -120,7 +121,7 @@ export function HomeView({ tableLabel, images, dishes, hasSession, billTotalMino
             </span>
           </div>
           <div
-            className="cx-cyl-scene"
+            className="cx-single-stage"
             onTouchStart={e => onSwipeStart(e.touches[0].clientX, e.touches[0].clientY)}
             onTouchEnd={e => onSwipeEnd(e.changedTouches[0].clientX, e.changedTouches[0].clientY)}
             onPointerDown={e => {
@@ -131,45 +132,45 @@ export function HomeView({ tableLabel, images, dishes, hasSession, billTotalMino
             }}
           >
             <div
-              className="cx-cyl-drum"
-              style={{
-                transform: `translateZ(calc(var(--cx-cyl-r) * -1)) rotateY(${-cylStep * sliceAngle}deg)`
+              key={safePopIndex}
+              role="button"
+              tabIndex={0}
+              className={`cx-pop-card cx-single-card turn-${turnDir}`}
+              onClick={() => {
+                if (didSwipeRef.current) {
+                  didSwipeRef.current = false;
+                  return;
+                }
+                stepPopular(1);
+              }}
+              onKeyDown={e => {
+                if (e.key === 'Enter' || e.key === ' ') {
+                  e.preventDefault();
+                  stepPopular(1);
+                }
               }}
             >
-              {popular.map((dish, idx) => {
-                const first = dish.variants[0];
-                const isActive = idx === safePopIndex;
-                return (
-                  <button
-                    key={dish.itemKey}
-                    type="button"
-                    className={`cx-pop-card cx-cyl-face${isActive ? ' active' : ''}`}
-                    style={{
-                      transform: `rotateY(${idx * sliceAngle}deg) translateZ(var(--cx-cyl-r))`
-                    }}
-                    onClick={() => {
-                      if (didSwipeRef.current) {
-                        didSwipeRef.current = false;
-                        return;
-                      }
-                      if (!isActive) {
-                        goToCylinderIndex(idx);
-                        return;
-                      }
-                      go(`/dish/${dish.itemKey}`);
-                    }}
-                  >
-                    <span className="cx-pop-img" style={backgroundStyle(resolveItemImage(images, first))} />
-                    <strong>{dish.name}</strong>
-                    <span className="cx-pop-meta">
-                      <span>{money(first.price)}</span>
-                      <span className="cx-mini-plus">
-                        <Icon.Plus width={18} height={18} />
-                      </span>
-                    </span>
-                  </button>
-                );
-              })}
+              <span
+                className="cx-pop-img"
+                style={backgroundStyle(resolveItemImage(images, activeDish.variants[0]))}
+              />
+              <span className="cx-single-hint">Tap or swipe card to switch</span>
+              <strong>{activeDish.name}</strong>
+              <span className="cx-muted small">{activeDish.description}</span>
+              <span className="cx-pop-meta">
+                <span>{money(activeDish.variants[0].price)}</span>
+                <button
+                  type="button"
+                  className="cx-single-order-btn"
+                  onClick={e => {
+                    e.stopPropagation();
+                    go(`/dish/${activeDish.itemKey}`);
+                  }}
+                >
+                  Order
+                  <Icon.Plus width={16} height={16} />
+                </button>
+              </span>
             </div>
           </div>
           {totalPop > 1 && (
@@ -181,7 +182,7 @@ export function HomeView({ tableLabel, images, dishes, hasSession, billTotalMino
                   role="tab"
                   aria-selected={safePopIndex === idx}
                   className={`cx-cyl-num${safePopIndex === idx ? ' active' : ''}`}
-                  onClick={() => goToCylinderIndex(idx)}
+                  onClick={() => goToPopular(idx)}
                 >
                   {idx + 1}
                 </button>
