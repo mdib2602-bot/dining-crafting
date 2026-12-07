@@ -997,14 +997,22 @@ body:has(.cx) {
   margin-bottom: 14px;
 }
 
+.cx .cx-card h1,
 .cx .cx-card h2,
 .cx .cx-card h3,
+.cx .cx-card h4,
+.cx .cx-dish-title,
 .cx .cx-line-info h3,
 .cx .cx-empty-state h2,
 .cx .cx-pop-card strong,
 .cx .cx-step-card strong,
 .cx .cx-action-card strong {
   color: #111111;
+}
+
+.cx .cx-card .cx-eyebrow,
+.cx .cx-empty-state .cx-eyebrow {
+  color: var(--cx-accent-text);
 }
 
 .cx-card-head {
