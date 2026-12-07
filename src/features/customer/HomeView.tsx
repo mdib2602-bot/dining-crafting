@@ -16,17 +16,21 @@ type Props = {
 export function HomeView({ tableLabel, images, dishes, hasSession, billTotalMinor, go }: Props) {
   const popular = dishes.filter(d => POPULAR_KEYS.has(d.itemKey)).slice(0, 6);
   const heroImage = images.hero ?? '/hero-craft.jpg';
-  const [popIndex, setPopIndex] = useState(0);
-  const [turnDir, setTurnDir] = useState<'next' | 'prev'>('next');
+  const [cylStep, setCylStep] = useState(0);
   const totalPop = popular.length;
-  const safePopIndex = totalPop > 0 ? ((popIndex % totalPop) + totalPop) % totalPop : 0;
+  const safePopIndex = totalPop > 0 ? ((cylStep % totalPop) + totalPop) % totalPop : 0;
   const sliceAngle = totalPop > 0 ? 360 / totalPop : 360;
-  const selectedPopular = popular[safePopIndex];
 
-  const selectDial = (targetIdx: number, dir: 'next' | 'prev') => {
-    if (totalPop <= 0) return;
-    setTurnDir(dir);
-    setPopIndex(((targetIdx % totalPop) + totalPop) % totalPop);
+  const rotateCylinder = (delta: number) => {
+    if (totalPop <= 1) return;
+    setCylStep(prev => prev + delta);
+  };
+
+  const goToCylinderIndex = (targetIdx: number) => {
+    if (totalPop <= 1) return;
+    let diff = ((targetIdx - safePopIndex + totalPop) % totalPop);
+    if (diff > totalPop / 2) diff -= totalPop;
+    setCylStep(prev => prev + diff);
   };
 
   const dragStartRef = useRef<{ x: number; y: number } | null>(null);
@@ -43,9 +47,9 @@ export function HomeView({ tableLabel, images, dishes, hasSession, billTotalMino
     if (!start || totalPop <= 1) return;
     const dx = x - start.x;
     const dy = y - start.y;
-    if (Math.abs(dx) > 26 && Math.abs(dx) > Math.abs(dy)) {
+    if (Math.abs(dx) > 24 && Math.abs(dx) > Math.abs(dy)) {
       didSwipeRef.current = true;
-      selectDial(dx < 0 ? safePopIndex + 1 : safePopIndex - 1, dx < 0 ? 'next' : 'prev');
+      rotateCylinder(dx < 0 ? 1 : -1);
     }
   };
 
@@ -107,7 +111,7 @@ export function HomeView({ tableLabel, images, dishes, hasSession, billTotalMino
         </div>
       </div>
 
-      {popular.length > 0 && selectedPopular && (
+      {popular.length > 0 && (
         <div className="cx-section">
           <div className="cx-section-head">
             <h2>Popular right now</h2>
@@ -116,7 +120,7 @@ export function HomeView({ tableLabel, images, dishes, hasSession, billTotalMino
             </span>
           </div>
           <div
-            className="cx-dial-stage"
+            className="cx-cyl-scene"
             onTouchStart={e => onSwipeStart(e.touches[0].clientX, e.touches[0].clientY)}
             onTouchEnd={e => onSwipeEnd(e.changedTouches[0].clientX, e.changedTouches[0].clientY)}
             onPointerDown={e => {
@@ -126,86 +130,64 @@ export function HomeView({ tableLabel, images, dishes, hasSession, billTotalMino
               if (e.pointerType === 'mouse') onSwipeEnd(e.clientX, e.clientY);
             }}
           >
-            <svg className="cx-dial-svg" viewBox="0 0 360 360" aria-label="Popular dishes ring selector">
-              {popular.map((dish, idx) => {
-                const startDeg = -90 + idx * sliceAngle;
-                const endDeg = startDeg + sliceAngle;
-                const startRad = (startDeg * Math.PI) / 180;
-                const endRad = (endDeg * Math.PI) / 180;
-                const midRad = (((startDeg + endDeg) / 2) * Math.PI) / 180;
-                const rOuter = 174;
-                const rInner = 114;
-                const rLabel = (rOuter + rInner) / 2;
-                const cx = 180;
-                const cy = 180;
-                const x1 = cx + rOuter * Math.cos(startRad);
-                const y1 = cy + rOuter * Math.sin(startRad);
-                const x2 = cx + rOuter * Math.cos(endRad);
-                const y2 = cy + rOuter * Math.sin(endRad);
-                const x3 = cx + rInner * Math.cos(endRad);
-                const y3 = cy + rInner * Math.sin(endRad);
-                const x4 = cx + rInner * Math.cos(startRad);
-                const y4 = cy + rInner * Math.sin(startRad);
-                const lx = cx + rLabel * Math.cos(midRad);
-                const ly = cy + rLabel * Math.sin(midRad);
-                const largeArc = sliceAngle > 180 ? 1 : 0;
-                const d = [
-                  `M ${x1} ${y1}`,
-                  `A ${rOuter} ${rOuter} 0 ${largeArc} 1 ${x2} ${y2}`,
-                  `L ${x3} ${y3}`,
-                  `A ${rInner} ${rInner} 0 ${largeArc} 0 ${x4} ${y4}`,
-                  'Z'
-                ].join(' ');
-                const isActive = idx === safePopIndex;
-
-                return (
-                  <g
-                    key={dish.itemKey}
-                    className={`cx-dial-seg${isActive ? ' active' : ''}`}
-                    onClick={() => selectDial(idx, idx >= safePopIndex ? 'next' : 'prev')}
-                  >
-                    <path
-                      d={d}
-                      fill={isActive ? '#f59e0b' : idx % 2 === 0 ? '#181512' : '#24201a'}
-                      stroke="#0a0907"
-                      strokeWidth="3"
-                    />
-                    <text
-                      x={lx}
-                      y={ly}
-                      textAnchor="middle"
-                      dominantBaseline="central"
-                      fill={isActive ? '#1e1608' : '#ffffff'}
-                      fontSize="18"
-                      fontWeight="800"
-                    >
-                      {idx + 1}
-                    </text>
-                  </g>
-                );
-              })}
-            </svg>
-
-            <button
-              key={safePopIndex}
-              type="button"
-              className={`cx-dial-center turn-${turnDir}`}
-              style={backgroundStyle(resolveItemImage(images, selectedPopular.variants[0]))}
-              onClick={() => {
-                if (didSwipeRef.current) {
-                  didSwipeRef.current = false;
-                  return;
-                }
-                go(`/dish/${selectedPopular.itemKey}`);
+            <div
+              className="cx-cyl-drum"
+              style={{
+                transform: `translateZ(calc(var(--cx-cyl-r) * -1)) rotateY(${-cylStep * sliceAngle}deg)`
               }}
             >
-              <span className="cx-dial-center-scrim" aria-hidden="true" />
-              <span className="cx-dial-center-info">
-                <strong>{selectedPopular.name}</strong>
-                <span>{money(selectedPopular.variants[0].price)}</span>
-              </span>
-            </button>
+              {popular.map((dish, idx) => {
+                const first = dish.variants[0];
+                const isActive = idx === safePopIndex;
+                return (
+                  <button
+                    key={dish.itemKey}
+                    type="button"
+                    className={`cx-pop-card cx-cyl-face${isActive ? ' active' : ''}`}
+                    style={{
+                      transform: `rotateY(${idx * sliceAngle}deg) translateZ(var(--cx-cyl-r))`
+                    }}
+                    onClick={() => {
+                      if (didSwipeRef.current) {
+                        didSwipeRef.current = false;
+                        return;
+                      }
+                      if (!isActive) {
+                        goToCylinderIndex(idx);
+                        return;
+                      }
+                      go(`/dish/${dish.itemKey}`);
+                    }}
+                  >
+                    <span className="cx-pop-img" style={backgroundStyle(resolveItemImage(images, first))} />
+                    <strong>{dish.name}</strong>
+                    <span className="cx-pop-meta">
+                      <span>{money(first.price)}</span>
+                      <span className="cx-mini-plus">
+                        <Icon.Plus width={18} height={18} />
+                      </span>
+                    </span>
+                  </button>
+                );
+              })}
+            </div>
           </div>
+          {totalPop > 1 && (
+            <div className="cx-cyl-nums" role="tablist" aria-label="Popular dishes">
+              {popular.map((dish, idx) => (
+                <button
+                  key={dish.itemKey}
+                  type="button"
+                  role="tab"
+                  aria-selected={safePopIndex === idx}
+                  className={`cx-cyl-num${safePopIndex === idx ? ' active' : ''}`}
+                  onClick={() => goToCylinderIndex(idx)}
+                >
+                  {idx + 1}
+                </button>
+              ))}
+            </div>
+          )}
         </div>
       )}
 
