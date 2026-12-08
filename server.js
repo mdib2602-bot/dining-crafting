@@ -15,7 +15,11 @@ if (!DATABASE_URL || !STAFF_KEY) {
 }
 
 const TOKEN_TTL_MS = 12 * 60 * 60 * 1000;
+const LOGIN_WINDOW_MS = 5 * 60 * 1000;
+const LOGIN_MAX_FAILURES = 5;
 const STAFF_ROLES = new Set(['kitchen', 'cashier', 'admin', 'administration']);
+const RESERVED_USERNAMES = new Set(['system', 'root', 'guest', 'customer', 'table', 'staff', 'null', 'undefined', 'all']);
+const RESERVED_TABLE_SLUGS = new Set(['admin', 'administration', 'cashier', 'kitchen', 'api', 'ipad', 'table', 'assets']);
 const CATEGORIES = new Set(['Pizza', 'Sandwiches', 'Appetizers', 'Sides', 'Drinks']);
 const MEAL_ROLES = new Set(['main', 'side', 'drink', 'extra']);
 const PAYMENT_METHODS = new Set(['cash', 'card', 'mobile', 'apple_pay']);
@@ -185,13 +189,62 @@ function createDatabase(connectionString) {
 
 const db = createDatabase(DATABASE_URL);
 const app = express();
+app.set('trust proxy', 1);
 const server = createServer(app);
 const io = new Server(server);
 
 app.use(express.json({ limit: '32kb' }));
 
+const loginFailures = new Map();
+
 function fail(status, message) {
   throw Object.assign(new Error(message), { status });
+}
+
+function assertValidPasscode(passcode, username = '') {
+  if (typeof passcode !== 'string' || passcode.length < 6 || passcode.length > 64) {
+    fail(400, 'Passcode must be between 6 and 64 characters.');
+  }
+  if (/\s/.test(passcode)) {
+    fail(400, 'Passcode cannot contain spaces.');
+  }
+  if (!/[a-zA-Z]/.test(passcode) || !/\d/.test(passcode)) {
+    fail(400, 'Passcode must include at least one letter and one number.');
+  }
+  if (/(.)\1{3,}/.test(passcode)) {
+    fail(400, 'Passcode cannot repeat the same character 4 or more times in a row.');
+  }
+  if (username && passcode.toLowerCase() === username.toLowerCase()) {
+    fail(400, 'Passcode cannot be the same as the username.');
+  }
+}
+
+function getLoginThrottleKey(req, cleanUsername) {
+  return `${req.ip || 'local'}:${cleanUsername.toLowerCase()}`;
+}
+
+function checkLoginThrottle(key) {
+  const entry = loginFailures.get(key);
+  if (!entry) return;
+  const now = Date.now();
+  if (now - entry.firstAt > LOGIN_WINDOW_MS) {
+    loginFailures.delete(key);
+    return;
+  }
+  if (entry.count >= LOGIN_MAX_FAILURES) {
+    const waitSec = Math.max(1, Math.ceil((LOGIN_WINDOW_MS - (now - entry.firstAt)) / 1000));
+    fail(429, `Too many failed sign-in attempts. Wait ${waitSec}s before trying again.`);
+  }
+}
+
+function recordLoginFailure(key) {
+  const now = Date.now();
+  const entry = loginFailures.get(key);
+  if (!entry || now - entry.firstAt > LOGIN_WINDOW_MS) {
+    loginFailures.set(key, { count: 1, firstAt: now });
+  } else {
+    entry.count += 1;
+  }
 }
 
 function hashPasscode(passcode) {
@@ -428,13 +481,19 @@ app.post('/api/staff/login', async (req, res) => {
   if (typeof username !== 'string' || typeof passcode !== 'string' || !username.trim() || !passcode) {
     fail(400, 'Enter your username and passcode.');
   }
+  const cleanUsername = username.trim().toLowerCase();
+  const throttleKey = getLoginThrottleKey(req, cleanUsername);
+  checkLoginThrottle(throttleKey);
+
   const { rows: [account] } = await db.query(
     'SELECT id, name, username, role, passcode_hash, active FROM staff_accounts WHERE LOWER(username) = LOWER($1)',
-    [username.trim()]
+    [cleanUsername]
   );
   if (!account || !account.active || !verifyPasscode(passcode, account.passcode_hash)) {
+    recordLoginFailure(throttleKey);
     fail(401, 'Invalid username or passcode.');
   }
+  loginFailures.delete(throttleKey);
   const user = { id: Number(account.id), name: account.name, username: account.username, role: account.role };
   res.json({ token: signToken(user), user });
 });
@@ -1111,7 +1170,7 @@ app.post('/api/cashier/waitlist', requireRole('cashier'), async (req, res) => {
   }
   await db.query('INSERT INTO waitlist_entries(party_name, party_size) VALUES ($1, $2)', [partyName.trim().slice(0, 60), partySize]);
   emitStaff('cashier');
-  res.sendStatus(201);
+  res.status(201).json({ ok: true });
 });
 
 app.post('/api/cashier/waitlist/:id/seat', requireRole('cashier'), async (req, res) => {
@@ -1231,17 +1290,18 @@ app.post('/api/admin/menu', requireRole('admin'), async (req, res) => {
   } = req.body ?? {};
   if (
     !CATEGORIES.has(category) || !MEAL_ROLES.has(mealRole)
-    || typeof name !== 'string' || !name.trim()
-    || typeof size !== 'string' || !size.trim()
-    || !Number.isInteger(price) || price < 0
-    || !Number.isInteger(calories) || calories < 0
-    || !Number.isInteger(proteinG) || proteinG < 0
-    || !Number.isInteger(fiberG) || fiberG < 0
-    || !Number.isInteger(minutes) || minutes < 1
-    || !Number.isInteger(capacity) || capacity < 1
-    || !Number.isInteger(stock) || stock < 0
+    || typeof name !== 'string' || name.trim().length < 2 || name.trim().length > 80
+    || typeof size !== 'string' || !size.trim() || size.trim().length > 30
+    || (description != null && String(description).trim().length > 240)
+    || !Number.isInteger(price) || price < 0 || price > 10_000_000
+    || !Number.isInteger(calories) || calories < 0 || calories > 10_000
+    || !Number.isInteger(proteinG) || proteinG < 0 || proteinG > 500
+    || !Number.isInteger(fiberG) || fiberG < 0 || fiberG > 200
+    || !Number.isInteger(minutes) || minutes < 1 || minutes > 180
+    || !Number.isInteger(capacity) || capacity < 1 || capacity > 100
+    || !Number.isInteger(stock) || stock < 0 || stock > 10_000
   ) {
-    fail(400, 'Enter valid menu item, nutrition, and preparation settings.');
+    fail(400, 'Enter valid menu item (2-80 chars), size (1-30 chars), nutrition, and prep settings (1-180 min).');
   }
   const slugKey = (typeof itemKey === 'string' && itemKey.trim())
     ? itemKey.trim().toLowerCase().replace(/[^a-z0-9-]+/g, '-')
@@ -1270,7 +1330,7 @@ app.post('/api/admin/menu', requireRole('admin'), async (req, res) => {
   io.emit('menu:changed');
   emitStaff('admin');
   emitStaff('administration');
-  res.sendStatus(201);
+  res.status(201).json({ ok: true });
 });
 
 app.patch('/api/admin/menu/:id', requireRole('admin'), async (req, res) => {
@@ -1281,14 +1341,15 @@ app.patch('/api/admin/menu/:id', requireRole('admin'), async (req, res) => {
   } = req.body ?? {};
   if (
     !CATEGORIES.has(category) || !MEAL_ROLES.has(mealRole)
-    || typeof name !== 'string' || !name.trim()
-    || typeof size !== 'string' || !size.trim()
-    || !Number.isInteger(price) || price < 0
-    || !Number.isInteger(calories) || calories < 0
-    || !Number.isInteger(proteinG) || proteinG < 0
-    || !Number.isInteger(fiberG) || fiberG < 0
-    || !Number.isInteger(minutes) || minutes < 1
-    || !Number.isInteger(capacity) || capacity < 1
+    || typeof name !== 'string' || name.trim().length < 2 || name.trim().length > 80
+    || typeof size !== 'string' || !size.trim() || size.trim().length > 30
+    || (description != null && String(description).trim().length > 240)
+    || !Number.isInteger(price) || price < 0 || price > 10_000_000
+    || !Number.isInteger(calories) || calories < 0 || calories > 10_000
+    || !Number.isInteger(proteinG) || proteinG < 0 || proteinG > 500
+    || !Number.isInteger(fiberG) || fiberG < 0 || fiberG > 200
+    || !Number.isInteger(minutes) || minutes < 1 || minutes > 180
+    || !Number.isInteger(capacity) || capacity < 1 || capacity > 100
     || typeof active !== 'boolean'
   ) {
     fail(400, 'Invalid menu update values.');
@@ -1311,17 +1372,25 @@ app.patch('/api/admin/menu/:id', requireRole('admin'), async (req, res) => {
 
 app.post('/api/admin/tables', requireRole('admin'), async (req, res) => {
   const { label, qrSlug } = req.body ?? {};
-  if (typeof label !== 'string' || !label.trim() || typeof qrSlug !== 'string' || !/^[a-z0-9-]+$/.test(qrSlug.trim())) {
-    fail(400, 'Provide a table label and lowercase slug (e.g. table-04).');
+  const cleanLabel = typeof label === 'string' ? label.trim() : '';
+  const cleanSlug = typeof qrSlug === 'string' ? qrSlug.trim().toLowerCase() : '';
+  if (
+    cleanLabel.length < 2 || cleanLabel.length > 40
+    || !/^[a-z0-9]+(?:-[a-z0-9]+)*$/.test(cleanSlug)
+    || cleanSlug.length < 3 || cleanSlug.length > 30
+  ) {
+    fail(400, 'Provide a table label (2-40 chars) and lowercase QR slug (3-30 chars, e.g. table-04).');
   }
-  const slug = qrSlug.trim();
+  if (RESERVED_TABLE_SLUGS.has(cleanSlug)) {
+    fail(400, 'That QR slug is reserved for system routes.');
+  }
   try {
     await transaction(async client => {
       const { rows: [t] } = await client.query(
         'INSERT INTO dining_tables(label, qr_slug, current_qr_token) VALUES ($1, $2, $2) RETURNING id',
-        [label.trim(), slug]
+        [cleanLabel, cleanSlug]
       );
-      await client.query('INSERT INTO table_qr_tokens(token, table_id) VALUES ($1, $2)', [slug, t.id]);
+      await client.query('INSERT INTO table_qr_tokens(token, table_id) VALUES ($1, $2)', [cleanSlug, t.id]);
     });
   } catch (err) {
     if (err.code === '23505') fail(409, 'Table label or QR slug already exists.');
@@ -1329,7 +1398,7 @@ app.post('/api/admin/tables', requireRole('admin'), async (req, res) => {
   }
   emitStaff('admin');
   emitStaff('cashier');
-  res.sendStatus(201);
+  res.status(201).json({ ok: true });
 });
 
 app.post('/api/admin/tables/:id/rotate-qr', requireRole('admin'), async (req, res) => {
@@ -1364,14 +1433,28 @@ app.post('/api/admin/tables/:id/rotate-qr', requireRole('admin'), async (req, re
 app.patch('/api/admin/tables/:id', requireRole('admin'), async (req, res) => {
   if (!/^\d+$/.test(req.params.id)) fail(400, 'Invalid table id.');
   const { active, label } = req.body ?? {};
-  if (typeof active !== 'boolean' || typeof label !== 'string' || !label.trim()) {
-    fail(400, 'Invalid table update.');
+  const cleanLabel = typeof label === 'string' ? label.trim() : '';
+  if (typeof active !== 'boolean' || cleanLabel.length < 2 || cleanLabel.length > 40) {
+    fail(400, 'Invalid table update (label must be 2-40 characters).');
   }
-  const { rowCount } = await db.query(
-    'UPDATE dining_tables SET label = $2, active = $3 WHERE id = $1',
-    [req.params.id, label.trim(), active]
-  );
-  if (!rowCount) fail(404, 'Table not found.');
+  await transaction(async client => {
+    const { rows: [table] } = await client.query(
+      'SELECT id FROM dining_tables WHERE id = $1 FOR UPDATE',
+      [req.params.id]
+    );
+    if (!table) fail(404, 'Table not found.');
+    if (!active) {
+      const { rowCount: openSession } = await client.query(
+        'SELECT 1 FROM dining_sessions WHERE table_id = $1 AND closed_at IS NULL LIMIT 1',
+        [table.id]
+      );
+      if (openSession) fail(409, 'Close the active dining session before disabling this table.');
+    }
+    await client.query(
+      'UPDATE dining_tables SET label = $2, active = $3 WHERE id = $1',
+      [table.id, cleanLabel, active]
+    );
+  });
   emitStaff('admin');
   emitStaff('cashier');
   res.sendStatus(204);
@@ -1379,18 +1462,29 @@ app.patch('/api/admin/tables/:id', requireRole('admin'), async (req, res) => {
 
 app.post('/api/admin/staff', requireRole('admin'), async (req, res) => {
   const { name, username, role, passcode } = req.body ?? {};
+  const cleanName = typeof name === 'string' ? name.trim().replace(/\s+/g, ' ') : '';
+  const cleanUsername = typeof username === 'string' ? username.trim().toLowerCase() : '';
   if (
-    typeof name !== 'string' || !name.trim()
-    || typeof username !== 'string' || !/^[a-zA-Z0-9._-]{3,30}$/.test(username.trim())
-    || !STAFF_ROLES.has(role)
-    || typeof passcode !== 'string' || passcode.length < 4
+    cleanName.length < 2 || cleanName.length > 60
+    || !/^[\p{L}\p{M}][\p{L}\p{M} .'-]{1,59}$/u.test(cleanName)
   ) {
-    fail(400, 'Provide name, username (3-30 chars), valid role, and passcode (min 4 chars).');
+    fail(400, 'Full name must be 2-60 letters (spaces, dots, hyphens, and apostrophes allowed).');
   }
+  if (!/^[a-z0-9][a-z0-9._-]{2,29}$/.test(cleanUsername)) {
+    fail(400, 'Username must be 3-30 chars, start with a letter or number, and use only letters, digits, ., _, or -.');
+  }
+  if (RESERVED_USERNAMES.has(cleanUsername)) {
+    fail(400, 'That username is reserved and cannot be used.');
+  }
+  if (!STAFF_ROLES.has(role)) {
+    fail(400, 'Select a valid staff role.');
+  }
+  assertValidPasscode(passcode, cleanUsername);
+
   try {
     await db.query(
       'INSERT INTO staff_accounts(name, username, role, passcode_hash) VALUES ($1, $2, $3, $4)',
-      [name.trim(), username.trim().toLowerCase(), role, hashPasscode(passcode)]
+      [cleanName, cleanUsername, role, hashPasscode(passcode)]
     );
   } catch (err) {
     if (err.code === '23505') fail(409, 'Username already exists.');
@@ -1398,7 +1492,7 @@ app.post('/api/admin/staff', requireRole('admin'), async (req, res) => {
   }
   emitStaff('admin');
   emitStaff('administration');
-  res.sendStatus(201);
+  res.status(201).json({ ok: true });
 });
 
 app.patch('/api/admin/staff/:id', requireRole('admin'), async (req, res) => {
@@ -1408,8 +1502,12 @@ app.patch('/api/admin/staff/:id', requireRole('admin'), async (req, res) => {
     fail(400, 'Invalid role or active state.');
   }
   await transaction(async client => {
-    const { rows: [target] } = await client.query('SELECT id, role, active FROM staff_accounts WHERE id = $1 FOR UPDATE', [req.params.id]);
+    const { rows: [target] } = await client.query('SELECT id, username, role, active FROM staff_accounts WHERE id = $1 FOR UPDATE', [req.params.id]);
     if (!target) fail(404, 'Staff account not found.');
+    if (Number(target.id) === Number(req.staff.id)) {
+      if (!active) fail(409, 'You cannot disable your own active admin account.');
+      if (role !== 'admin') fail(409, 'You cannot change your own admin role while signed in.');
+    }
     if (target.role === 'admin' && target.active && (!active || role !== 'admin')) {
       const { rows: [countRow] } = await client.query(
         "SELECT COUNT(*)::int AS cnt FROM staff_accounts WHERE role = 'admin' AND active = true"
@@ -1417,7 +1515,7 @@ app.patch('/api/admin/staff/:id', requireRole('admin'), async (req, res) => {
       if (countRow.cnt <= 1) fail(409, 'Keep at least one active admin account.');
     }
     if (typeof passcode === 'string' && passcode.length > 0) {
-      if (passcode.length < 4) fail(400, 'Passcode must be at least 4 characters.');
+      assertValidPasscode(passcode, target.username);
       await client.query(
         'UPDATE staff_accounts SET role = $2, active = $3, passcode_hash = $4 WHERE id = $1',
         [req.params.id, role, active, hashPasscode(passcode)]
@@ -1430,6 +1528,7 @@ app.patch('/api/admin/staff/:id', requireRole('admin'), async (req, res) => {
     }
   });
   emitStaff('admin');
+  emitStaff('administration');
   res.sendStatus(204);
 });
 
@@ -1578,7 +1677,7 @@ app.post('/api/administration/inventory', requireRole('administration'), async (
     }
   });
   emitStaff('administration');
-  res.sendStatus(201);
+  res.status(201).json({ ok: true });
 });
 
 app.post('/api/administration/inventory/:id/movement', requireRole('administration'), async (req, res) => {
@@ -1668,7 +1767,7 @@ app.post('/api/administration/attendance', requireRole('administration'), async 
     [staffId, status ?? 'present', typeof notes === 'string' ? notes.trim().slice(0, 140) : '']
   );
   emitStaff('administration');
-  res.sendStatus(201);
+  res.status(201).json({ ok: true });
 });
 
 app.patch('/api/administration/reviews/:id', requireRole('administration'), async (req, res) => {

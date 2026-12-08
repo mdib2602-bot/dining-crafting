@@ -37,15 +37,38 @@ export async function apiFetch<T>(
   if (!response.ok) {
     let message = `Request failed (${response.status}).`;
     try {
-      const data = await response.json();
-      if (typeof data?.error === 'string' && data.error) {
-        message = data.error;
+      const text = await response.text();
+      if (text) {
+        try {
+          const data = JSON.parse(text);
+          if (typeof data?.error === 'string' && data.error) {
+            message = data.error;
+          }
+        } catch {
+          if (text.length < 160 && !text.trimStart().startsWith('<')) {
+            message = text;
+          }
+        }
       }
     } catch {
-      /* ignore non-JSON error bodies */
+      /* ignore unreadable error bodies */
     }
     throw new ApiError(response.status, message);
   }
 
-  return response.status === 204 ? (undefined as T) : (response.json() as Promise<T>);
+  if (response.status === 204 || response.status === 205) {
+    return undefined as T;
+  }
+
+  const text = await response.text();
+  if (!text.trim()) {
+    return undefined as T;
+  }
+
+  const contentType = response.headers.get('content-type') ?? '';
+  if (contentType.includes('application/json') || text.trimStart().startsWith('{') || text.trimStart().startsWith('[')) {
+    return JSON.parse(text) as T;
+  }
+
+  return undefined as T;
 }

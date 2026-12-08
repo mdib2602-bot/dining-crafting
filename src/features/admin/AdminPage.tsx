@@ -4,7 +4,7 @@ import QRCode from 'qrcode';
 import { io } from 'socket.io-client';
 import { apiFetch } from '../../shared/api';
 import { money } from '../../shared/format';
-import type { AdminOverview, Category, MealRole, MenuVariant, StaffRole } from '../../shared/types';
+import type { AdminOverview, Category, MealRole, MenuVariant, StaffRole, StaffUser } from '../../shared/types';
 import { StaffLayout } from '../staff/StaffLayout';
 
 function TableQrCard({
@@ -69,11 +69,31 @@ function TableQrCard({
   );
 }
 
-function AdminConsole({ token }: { token: string }) {
+function validatePasscodeClient(passcode: string, username = ''): string | null {
+  if (passcode.length < 6 || passcode.length > 64) {
+    return 'Passcode must be between 6 and 64 characters.';
+  }
+  if (/\s/.test(passcode)) {
+    return 'Passcode cannot contain spaces.';
+  }
+  if (!/[a-zA-Z]/.test(passcode) || !/\d/.test(passcode)) {
+    return 'Passcode must include at least one letter and one number.';
+  }
+  if (/(.)\1{3,}/.test(passcode)) {
+    return 'Passcode cannot repeat the same character 4 or more times in a row.';
+  }
+  if (username && passcode.toLowerCase() === username.trim().toLowerCase()) {
+    return 'Passcode cannot be the same as the username.';
+  }
+  return null;
+}
+
+function AdminConsole({ token, currentUser }: { token: string; currentUser: StaffUser }) {
   const [tab, setTab] = useState<'menu' | 'tables' | 'staff'>('menu');
   const [data, setData] = useState<AdminOverview | null>(null);
   const [editing, setEditing] = useState<MenuVariant | null>(null);
   const [error, setError] = useState('');
+  const [notice, setNotice] = useState('');
   const [busy, setBusy] = useState(false);
 
   // New menu variant form
@@ -99,6 +119,8 @@ function AdminConsole({ token }: { token: string }) {
   const [staffUser, setStaffUser] = useState('');
   const [staffRole, setStaffRole] = useState<StaffRole>('kitchen');
   const [staffPasscode, setStaffPasscode] = useState('');
+  const [resetTarget, setResetTarget] = useState<{ id: string; username: string; role: StaffRole; active: boolean } | null>(null);
+  const [resetPasscode, setResetPasscode] = useState('');
 
   const loadOverview = useCallback(async () => {
     setError('');
@@ -131,6 +153,7 @@ function AdminConsole({ token }: { token: string }) {
     e.preventDefault();
     setBusy(true);
     setError('');
+    setNotice('');
     try {
       await apiFetch<void>('/api/admin/menu', {
         method: 'POST',
@@ -150,6 +173,7 @@ function AdminConsole({ token }: { token: string }) {
           stock: Number(newStock)
         }
       });
+      setNotice(`Added "${newName.trim()}" (${newSize.trim()}) to menu.`);
       setNewName('');
       setNewDesc('');
       await loadOverview();
@@ -165,6 +189,7 @@ function AdminConsole({ token }: { token: string }) {
     if (!editing) return;
     setBusy(true);
     setError('');
+    setNotice('');
     try {
       await apiFetch<void>(`/api/admin/menu/${editing.id}`, {
         method: 'PATCH',
@@ -184,6 +209,7 @@ function AdminConsole({ token }: { token: string }) {
           active: editing.active ?? true
         }
       });
+      setNotice(`Saved changes to "${editing.name}" (${editing.size}).`);
       setEditing(null);
       await loadOverview();
     } catch (err) {
@@ -195,14 +221,26 @@ function AdminConsole({ token }: { token: string }) {
 
   async function createTable(e: FormEvent) {
     e.preventDefault();
+    const cleanLabel = tableLabel.trim();
+    const cleanSlug = tableSlug.trim().toLowerCase();
+    if (cleanLabel.length < 2 || cleanLabel.length > 40) {
+      setError('Table label must be 2-40 characters.');
+      return;
+    }
+    if (!/^[a-z0-9]+(?:-[a-z0-9]+)*$/.test(cleanSlug) || cleanSlug.length < 3 || cleanSlug.length > 30) {
+      setError('QR slug must be 3-30 lowercase letters, numbers, or hyphens (e.g. table-04).');
+      return;
+    }
     setBusy(true);
     setError('');
+    setNotice('');
     try {
       await apiFetch<void>('/api/admin/tables', {
         method: 'POST',
         token,
-        body: { label: tableLabel, qrSlug: tableSlug }
+        body: { label: cleanLabel, qrSlug: cleanSlug }
       });
+      setNotice(`Created ${cleanLabel} (${cleanSlug}).`);
       setTableLabel('');
       setTableSlug('');
       await loadOverview();
@@ -215,20 +253,65 @@ function AdminConsole({ token }: { token: string }) {
 
   async function createStaff(e: FormEvent) {
     e.preventDefault();
+    const cleanName = staffName.trim().replace(/\s+/g, ' ');
+    const cleanUser = staffUser.trim().toLowerCase();
+    if (cleanName.length < 2 || cleanName.length > 60) {
+      setError('Full name must be between 2 and 60 characters.');
+      return;
+    }
+    if (!/^[a-z0-9][a-z0-9._-]{2,29}$/.test(cleanUser)) {
+      setError('Username must be 3-30 chars, start with a letter or digit, and use only a-z, 0-9, ., _, or -.');
+      return;
+    }
+    const passcodeErr = validatePasscodeClient(staffPasscode, cleanUser);
+    if (passcodeErr) {
+      setError(passcodeErr);
+      return;
+    }
     setBusy(true);
     setError('');
+    setNotice('');
     try {
       await apiFetch<void>('/api/admin/staff', {
         method: 'POST',
         token,
-        body: { name: staffName, username: staffUser, role: staffRole, passcode: staffPasscode }
+        body: { name: cleanName, username: cleanUser, role: staffRole, passcode: staffPasscode }
       });
+      setNotice(`Created ${staffRole} account @${cleanUser} for ${cleanName}.`);
       setStaffName('');
       setStaffUser('');
       setStaffPasscode('');
       await loadOverview();
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Could not create staff account.');
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function submitResetPasscode(e: FormEvent) {
+    e.preventDefault();
+    if (!resetTarget) return;
+    const passcodeErr = validatePasscodeClient(resetPasscode, resetTarget.username);
+    if (passcodeErr) {
+      setError(passcodeErr);
+      return;
+    }
+    setBusy(true);
+    setError('');
+    setNotice('');
+    try {
+      await apiFetch<void>(`/api/admin/staff/${resetTarget.id}`, {
+        method: 'PATCH',
+        token,
+        body: { role: resetTarget.role, active: resetTarget.active, passcode: resetPasscode }
+      });
+      setNotice(`Updated passcode for @${resetTarget.username}.`);
+      setResetTarget(null);
+      setResetPasscode('');
+      await loadOverview();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Could not update passcode.');
     } finally {
       setBusy(false);
     }
@@ -241,6 +324,14 @@ function AdminConsole({ token }: { token: string }) {
           <span>{error}</span>
           <button type="button" className="retry-btn" onClick={() => void loadOverview()}>
             Retry
+          </button>
+        </div>
+      )}
+      {notice && (
+        <div className="notice-banner" role="status">
+          <span>{notice}</span>
+          <button type="button" className="ghost-light-btn" onClick={() => setNotice('')}>
+            Dismiss
           </button>
         </div>
       )}
@@ -493,14 +584,20 @@ function AdminConsole({ token }: { token: string }) {
               <input
                 placeholder="Label (e.g. Table 04)"
                 value={tableLabel}
+                minLength={2}
+                maxLength={40}
                 required
                 onChange={e => setTableLabel(e.target.value)}
               />
               <input
                 placeholder="QR slug (e.g. table-04)"
                 value={tableSlug}
+                minLength={3}
+                maxLength={30}
+                pattern="[a-z0-9]+(-[a-z0-9]+)*"
+                title="Lowercase letters, numbers, and hyphens only (e.g. table-04)"
                 required
-                onChange={e => setTableSlug(e.target.value)}
+                onChange={e => setTableSlug(e.target.value.toLowerCase())}
               />
               <button type="submit" disabled={busy}>
                 Create table
@@ -542,14 +639,33 @@ function AdminConsole({ token }: { token: string }) {
           <article className="panel-card">
             <p className="eyebrow">ADD STAFF ACCOUNT</p>
             <h2>Create role-scoped login</h2>
+            <p className="muted small">
+              Restrictions: username 3–30 chars (<code>a-z</code>, <code>0-9</code>, <code>. _ -</code>); passcode 6–64 chars with letters &amp; numbers, no spaces, and cannot match the username.
+            </p>
             <form className="form-grid" onSubmit={e => void createStaff(e)}>
               <label>
                 Full name
-                <input value={staffName} required onChange={e => setStaffName(e.target.value)} />
+                <input
+                  value={staffName}
+                  minLength={2}
+                  maxLength={60}
+                  required
+                  placeholder="Mahmoud Dib"
+                  onChange={e => setStaffName(e.target.value)}
+                />
               </label>
               <label>
                 Username
-                <input value={staffUser} required onChange={e => setStaffUser(e.target.value)} />
+                <input
+                  value={staffUser}
+                  minLength={3}
+                  maxLength={30}
+                  pattern="[a-z0-9][a-z0-9._-]{2,29}"
+                  title="3-30 lowercase characters: letters, numbers, ., _, or -"
+                  required
+                  placeholder="mahmoud111"
+                  onChange={e => setStaffUser(e.target.value.toLowerCase())}
+                />
               </label>
               <label>
                 Role
@@ -562,13 +678,52 @@ function AdminConsole({ token }: { token: string }) {
               </label>
               <label>
                 Passcode
-                <input type="password" minLength={4} value={staffPasscode} required onChange={e => setStaffPasscode(e.target.value)} />
+                <input
+                  type="password"
+                  minLength={6}
+                  maxLength={64}
+                  value={staffPasscode}
+                  required
+                  placeholder="Min 6 chars (letters + numbers)"
+                  onChange={e => setStaffPasscode(e.target.value)}
+                />
               </label>
               <button type="submit" disabled={busy}>
                 Create staff account
               </button>
             </form>
           </article>
+
+          {resetTarget && (
+            <article className="panel-card alert-panel">
+              <p className="eyebrow">RESET PASSCODE</p>
+              <h2>New passcode for @{resetTarget.username}</h2>
+              <form className="form-inline" onSubmit={e => void submitResetPasscode(e)}>
+                <input
+                  type="password"
+                  minLength={6}
+                  maxLength={64}
+                  required
+                  value={resetPasscode}
+                  placeholder="Min 6 chars (letters + numbers)"
+                  onChange={e => setResetPasscode(e.target.value)}
+                />
+                <button type="submit" disabled={busy}>
+                  Save passcode
+                </button>
+                <button
+                  type="button"
+                  className="ghost-btn"
+                  onClick={() => {
+                    setResetTarget(null);
+                    setResetPasscode('');
+                  }}
+                >
+                  Cancel
+                </button>
+              </form>
+            </article>
+          )}
 
           <article className="panel-card">
             <p className="eyebrow">STAFF DIRECTORY</p>
@@ -585,33 +740,85 @@ function AdminConsole({ token }: { token: string }) {
                   </tr>
                 </thead>
                 <tbody>
-                  {data.staff.map(acc => (
-                    <tr key={acc.id}>
-                      <td>{acc.name}</td>
-                      <td>
-                        <code>{acc.username}</code>
-                      </td>
-                      <td>{acc.role}</td>
-                      <td>{acc.active ? 'Active' : 'Disabled'}</td>
-                      <td>
-                        <button
-                          type="button"
-                          className="ghost-btn"
-                          onClick={() => {
-                            void apiFetch<void>(`/api/admin/staff/${acc.id}`, {
-                              method: 'PATCH',
-                              token,
-                              body: { role: acc.role, active: !acc.active }
-                            })
-                              .then(loadOverview)
-                              .catch(err => setError(err instanceof Error ? err.message : 'Update failed.'));
-                          }}
-                        >
-                          {acc.active ? 'Disable' : 'Enable'}
-                        </button>
-                      </td>
-                    </tr>
-                  ))}
+                  {data.staff.map(acc => {
+                    const isSelf = Number(acc.id) === currentUser.id;
+                    return (
+                      <tr key={acc.id}>
+                        <td>
+                          {acc.name} {isSelf && <span className="muted small">(You)</span>}
+                        </td>
+                        <td>
+                          <code>{acc.username}</code>
+                        </td>
+                        <td>
+                          <select
+                            aria-label={`Role for ${acc.username}`}
+                            value={acc.role}
+                            disabled={isSelf || busy}
+                            onChange={e => {
+                              const nextRole = e.target.value as StaffRole;
+                              setError('');
+                              setNotice('');
+                              void apiFetch<void>(`/api/admin/staff/${acc.id}`, {
+                                method: 'PATCH',
+                                token,
+                                body: { role: nextRole, active: acc.active }
+                              })
+                                .then(() => {
+                                  setNotice(`Changed @${acc.username} role to ${nextRole}.`);
+                                  return loadOverview();
+                                })
+                                .catch(err => setError(err instanceof Error ? err.message : 'Role update failed.'));
+                            }}
+                          >
+                            <option value="kitchen">kitchen</option>
+                            <option value="cashier">cashier</option>
+                            <option value="admin">admin</option>
+                            <option value="administration">administration</option>
+                          </select>
+                        </td>
+                        <td>{acc.active ? 'Active' : 'Disabled'}</td>
+                        <td>
+                          <div className="inline-actions">
+                            <button
+                              type="button"
+                              className="ghost-btn"
+                              disabled={isSelf || busy}
+                              title={isSelf ? 'You cannot disable your own active admin account' : undefined}
+                              onClick={() => {
+                                setError('');
+                                setNotice('');
+                                void apiFetch<void>(`/api/admin/staff/${acc.id}`, {
+                                  method: 'PATCH',
+                                  token,
+                                  body: { role: acc.role, active: !acc.active }
+                                })
+                                  .then(() => {
+                                    setNotice(`${acc.active ? 'Disabled' : 'Enabled'} @${acc.username}.`);
+                                    return loadOverview();
+                                  })
+                                  .catch(err => setError(err instanceof Error ? err.message : 'Update failed.'));
+                              }}
+                            >
+                              {acc.active ? 'Disable' : 'Enable'}
+                            </button>
+                            <button
+                              type="button"
+                              className="ghost-btn"
+                              disabled={busy}
+                              onClick={() => {
+                                setError('');
+                                setResetTarget({ id: acc.id, username: acc.username, role: acc.role, active: acc.active });
+                                setResetPasscode('');
+                              }}
+                            >
+                              Reset passcode
+                            </button>
+                          </div>
+                        </td>
+                      </tr>
+                    );
+                  })}
                 </tbody>
               </table>
             </div>
@@ -630,7 +837,7 @@ export function AdminPage({ onNavigate }: { onNavigate: (path: string) => void }
       subtitle="Manage menu items, pricing, nutrition profiles, batch prep times, scannable table QR codes, and staff accounts."
       onNavigate={onNavigate}
     >
-      {({ token }) => <AdminConsole token={token} />}
+      {({ token, user }) => <AdminConsole token={token} currentUser={user} />}
     </StaffLayout>
   );
 }

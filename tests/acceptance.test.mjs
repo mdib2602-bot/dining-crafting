@@ -472,4 +472,66 @@ describe('DineCraft Approved QR & Dining Session Acceptance Tests', () => {
     });
     assert.equal(startedDelete.status, 409);
   });
+
+  test('AT-13: Admin staff JSON 201 fix and staff, table, and login brute-force restrictions', async () => {
+    const adminToken = await login('admin', 'admin123');
+
+    // Weak passcodes & reserved usernames rejected
+    assert.equal((await api('/api/admin/staff', {
+      method: 'POST', token: adminToken,
+      body: { name: 'Mahmoud Dib', username: 'mahmoud111', role: 'cashier', passcode: '12345' }
+    })).status, 400);
+    assert.equal((await api('/api/admin/staff', {
+      method: 'POST', token: adminToken,
+      body: { name: 'Mahmoud Dib', username: 'mahmoud111', role: 'cashier', passcode: 'abcdef' }
+    })).status, 400);
+    assert.equal((await api('/api/admin/staff', {
+      method: 'POST', token: adminToken,
+      body: { name: 'Mahmoud Dib', username: 'mahmoud111', role: 'cashier', passcode: 'mahmoud111' }
+    })).status, 400);
+    assert.equal((await api('/api/admin/staff', {
+      method: 'POST', token: adminToken,
+      body: { name: 'System User', username: 'system', role: 'cashier', passcode: 'Valid123' }
+    })).status, 400);
+
+    // Valid creation returns 201 with valid JSON { ok: true }
+    const created = await api('/api/admin/staff', {
+      method: 'POST', token: adminToken,
+      body: { name: 'MAHMOUD DIB', username: 'mahmoud111', role: 'cashier', passcode: 'Cashier123' }
+    });
+    assert.equal(created.status, 201);
+    assert.deepEqual(created.data, { ok: true });
+
+    // New cashier can sign in cleanly, and cannot access /api/admin/overview
+    const newCashierToken = await login('mahmoud111', 'Cashier123');
+    assert.equal((await api('/api/cashier/tables', { token: newCashierToken })).status, 200);
+    assert.equal((await api('/api/admin/overview', { token: newCashierToken })).status, 403);
+
+    // Admin cannot disable or demote own active admin account
+    const overview = (await api('/api/admin/overview', { token: adminToken })).data;
+    const adminRow = overview.staff.find(s => s.username === 'admin');
+    assert.equal((await api(`/api/admin/staff/${adminRow.id}`, {
+      method: 'PATCH', token: adminToken, body: { role: 'admin', active: false }
+    })).status, 409);
+    assert.equal((await api(`/api/admin/staff/${adminRow.id}`, {
+      method: 'PATCH', token: adminToken, body: { role: 'cashier', active: true }
+    })).status, 409);
+
+    // Cannot disable a table that currently has an open session (table-02)
+    const table2 = overview.tables.find(t => t.qr_slug === 'table-02');
+    assert.equal((await api(`/api/admin/tables/${table2.id}`, {
+      method: 'PATCH', token: adminToken, body: { label: table2.label, active: false }
+    })).status, 409);
+
+    // Brute-force login restriction: 5 failures -> 6th attempt returns 429
+    for (let i = 0; i < 5; i += 1) {
+      assert.equal((await api('/api/staff/login', {
+        method: 'POST', body: { username: 'mahmoud111', passcode: `Wrong${i}9` }
+      })).status, 401);
+    }
+    const throttled = await api('/api/staff/login', {
+      method: 'POST', body: { username: 'mahmoud111', passcode: 'Cashier123' }
+    });
+    assert.equal(throttled.status, 429);
+  });
 });
