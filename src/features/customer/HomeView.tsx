@@ -65,12 +65,14 @@ export function HomeView({ tableLabel, images, dishes, hasSession, billTotalMino
       </div>
 
       <div className="cx-actions">
-        <button type="button" className="cx-action-card" onClick={() => go('/craft')}>
+        <button type="button" className="cx-action-card is-featured" onClick={() => go('/craft')}>
+          <span className="cx-featured-pill">Signature · Build Your Own</span>
           <span className="cx-action-thumb" style={backgroundStyle(images.categories?.Pizza ?? heroImage)} />
           <span className="cx-action-text">
-            <strong>Craft a Meal</strong>
-            <small>Build your own plate, step by step</small>
+            <strong>Craft Your Meal</strong>
+            <small>Pick your base, proteins &amp; exact grams with live nutrition</small>
           </span>
+          <span className="cx-featured-cta">Start Crafting →</span>
         </button>
         <button type="button" className="cx-action-card" onClick={() => go('/menu')}>
           <span className="cx-action-thumb" style={backgroundStyle(images.categories?.Sandwiches ?? heroImage)} />
