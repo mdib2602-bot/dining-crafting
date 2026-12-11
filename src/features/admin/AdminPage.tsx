@@ -361,49 +361,7 @@ function AdminConsole({
     socket.on('admin:changed', () => {
       void loadOverview();
     });
-    const regularMenu = useMemo(() => (data?.menu ?? []).filter(m => !m.craft_base), [data]);
-  const matchesCraftStyle = useCallback((style: CraftBaseType, m: MenuVariant) => {
-    if (m.meal_role !== 'main') return false;
-    if (m.craft_base) return m.craft_base === style;
-    switch (style) {
-      case 'wrap-sandwich':
-        return m.category === 'Sandwiches' && /wrap|sandwich|melt/i.test(m.name) && !/shawarma/i.test(m.name);
-      case 'burger':
-        return /burger/i.test(m.name);
-      case 'shawarma':
-        return /shawarma/i.test(m.name);
-      case 'noodles-pasta':
-        return /noodle|pasta|penne/i.test(m.name);
-      case 'pizza':
-        return m.category === 'Pizza';
-      case 'plate':
-        return /plate/i.test(m.name);
-    }
-  }, []);
-  const craftBases = useMemo(
-    () => (data?.menu ?? []).filter(m => CRAFT_STYLE_OPTIONS.some(s => matchesCraftStyle(s.type, m))),
-    [data, matchesCraftStyle]
-  );
-  const dishCatalogGroups = useMemo(() => {
-    const map = new Map<string, { itemKey: string; name: string; category: Category; craftBase?: CraftBaseType | null; variants: MenuVariant[] }>();
-    for (const v of data?.menu ?? []) {
-      const existing = map.get(v.item_key);
-      if (existing) {
-        existing.variants.push(v);
-      } else {
-        map.set(v.item_key, {
-          itemKey: v.item_key,
-          name: v.name,
-          category: v.category,
-          craftBase: v.craft_base,
-          variants: [v]
-        });
-      }
-    }
-    return [...map.values()];
-  }, [data]);
-
-  return () => {
+    return () => {
       socket.disconnect();
     };
   }, [token, loadOverview]);
@@ -2224,49 +2182,7 @@ function AdminConsole({
                 <tbody>
                   {data.staff.map(acc => {
                     const isSelf = Number(acc.id) === currentUser.id;
-                    const regularMenu = useMemo(() => (data?.menu ?? []).filter(m => !m.craft_base), [data]);
-  const matchesCraftStyle = useCallback((style: CraftBaseType, m: MenuVariant) => {
-    if (m.meal_role !== 'main') return false;
-    if (m.craft_base) return m.craft_base === style;
-    switch (style) {
-      case 'wrap-sandwich':
-        return m.category === 'Sandwiches' && /wrap|sandwich|melt/i.test(m.name) && !/shawarma/i.test(m.name);
-      case 'burger':
-        return /burger/i.test(m.name);
-      case 'shawarma':
-        return /shawarma/i.test(m.name);
-      case 'noodles-pasta':
-        return /noodle|pasta|penne/i.test(m.name);
-      case 'pizza':
-        return m.category === 'Pizza';
-      case 'plate':
-        return /plate/i.test(m.name);
-    }
-  }, []);
-  const craftBases = useMemo(
-    () => (data?.menu ?? []).filter(m => CRAFT_STYLE_OPTIONS.some(s => matchesCraftStyle(s.type, m))),
-    [data, matchesCraftStyle]
-  );
-  const dishCatalogGroups = useMemo(() => {
-    const map = new Map<string, { itemKey: string; name: string; category: Category; craftBase?: CraftBaseType | null; variants: MenuVariant[] }>();
-    for (const v of data?.menu ?? []) {
-      const existing = map.get(v.item_key);
-      if (existing) {
-        existing.variants.push(v);
-      } else {
-        map.set(v.item_key, {
-          itemKey: v.item_key,
-          name: v.name,
-          category: v.category,
-          craftBase: v.craft_base,
-          variants: [v]
-        });
-      }
-    }
-    return [...map.values()];
-  }, [data]);
-
-  return (
+                    return (
                       <tr key={acc.id}>
                         <td>
                           {acc.name} {isSelf && <span className="muted small">(You)</span>}
