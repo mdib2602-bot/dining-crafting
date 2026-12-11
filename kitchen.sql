@@ -22,6 +22,8 @@ CREATE TABLE menu_variants (
   stock integer NOT NULL CHECK (stock >= 0),
   meal_role text NOT NULL DEFAULT 'main' CHECK (meal_role IN ('main', 'side', 'drink', 'extra')),
   craft_base text,
+  sort_order integer NOT NULL DEFAULT 0,
+  deleted_at timestamptz,
   active boolean NOT NULL DEFAULT true
 );
 
@@ -35,6 +37,9 @@ CREATE TABLE menu_addons (
   fiber_g integer NOT NULL DEFAULT 0 CHECK (fiber_g >= 0),
   section text NOT NULL DEFAULT 'extra',
   minutes integer NOT NULL DEFAULT 0 CHECK (minutes >= 0),
+  craft_bases text[] NOT NULL DEFAULT '{}',
+  sort_order integer NOT NULL DEFAULT 0,
+  deleted_at timestamptz,
   active boolean NOT NULL DEFAULT true
 );
 

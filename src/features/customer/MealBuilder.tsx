@@ -152,29 +152,38 @@ export function MealBuilder({ menu, addons, images, busy, onAddMeal }: Props) {
     return ids.map(id => menu.find(m => m.id === id)).filter((v): v is MenuVariant => Boolean(v));
   }, [menu, mainId, sideId, drinkId, extraId]);
 
+  const activeBaseStyle = useMemo(() => selected.find(v => Boolean(v.craft_base))?.craft_base ?? null, [selected]);
+  const visibleAddons = useMemo(
+    () =>
+      addons.filter(
+        a => !a.craft_bases || a.craft_bases.length === 0 || !activeBaseStyle || a.craft_bases.includes(activeBaseStyle)
+      ),
+    [addons, activeBaseStyle]
+  );
+
   const chosenAddons = useMemo(() => {
     const list: MenuAddon[] = [];
-    for (const addon of addons) {
+    for (const addon of visibleAddons) {
       const g = addonGrams[addon.id] ?? 0;
       if (g <= 0) continue;
       const count = Math.max(1, Math.round(g / addonServingGrams(addon)));
       for (let i = 0; i < count; i++) list.push(addon);
     }
     return list;
-  }, [addons, addonGrams]);
+  }, [visibleAddons, addonGrams]);
 
   const totalAddonCount = useMemo(
-    () => Object.values(addonGrams).filter(g => g > 0).length,
-    [addonGrams]
+    () => visibleAddons.filter(a => (addonGrams[a.id] ?? 0) > 0).length,
+    [visibleAddons, addonGrams]
   );
   const totalAddonGrams = useMemo(
-    () => Object.values(addonGrams).reduce((sum, g) => sum + g, 0),
-    [addonGrams]
+    () => visibleAddons.reduce((sum, a) => sum + (addonGrams[a.id] ?? 0), 0),
+    [visibleAddons, addonGrams]
   );
 
   const chosenAddonSummary = useMemo(
     () =>
-      addons
+      visibleAddons
         .map(a => {
           const g = addonGrams[a.id] ?? 0;
           if (!g) return '';
@@ -182,7 +191,7 @@ export function MealBuilder({ menu, addons, images, busy, onAddMeal }: Props) {
         })
         .filter(Boolean)
         .join(', '),
-    [addons, addonGrams]
+    [visibleAddons, addonGrams]
   );
 
   const totals = useMemo(() => {
@@ -195,7 +204,7 @@ export function MealBuilder({ menu, addons, images, busy, onAddMeal }: Props) {
       }),
       { price: 0, calories: 0, protein: 0, fiber: 0 }
     );
-    return addons.reduce((acc, a) => {
+    return visibleAddons.reduce((acc, a) => {
       const g = addonGrams[a.id] ?? 0;
       if (g <= 0) return acc;
       const ratio = g / addonServingGrams(a);
@@ -206,7 +215,7 @@ export function MealBuilder({ menu, addons, images, busy, onAddMeal }: Props) {
         fiber: acc.fiber + Math.round(a.fiber_g * ratio)
       };
     }, base);
-  }, [selected, addons, addonGrams]);
+  }, [selected, visibleAddons, addonGrams]);
 
   function changeAddonAmount(addon: MenuAddon, dir: -1 | 1) {
     const unit = addonServingGrams(addon);
@@ -223,7 +232,7 @@ export function MealBuilder({ menu, addons, images, busy, onAddMeal }: Props) {
     });
   }
 
-  const addonGroups = useMemo(() => groupAddons(addons), [addons]);
+  const addonGroups = useMemo(() => groupAddons(visibleAddons), [visibleAddons]);
 
   function handleAdd() {
     onAddMeal(selected, chosenAddons, 'Custom Meal');
@@ -304,7 +313,7 @@ export function MealBuilder({ menu, addons, images, busy, onAddMeal }: Props) {
         })}
       </div>
 
-      {addons.length > 0 && (
+      {addonGroups.length > 0 && (
         <div className="cx-card">
           <div className="cx-card-head">
             <h2>

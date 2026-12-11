@@ -317,7 +317,13 @@ function AdminConsole({
   const [addonProt, setAddonProt] = useState('24');
   const [addonFiber, setAddonFiber] = useState('0');
   const [addonMinutes, setAddonMinutes] = useState('0');
+  const [addonCraftBases, setAddonCraftBases] = useState<CraftBaseType[]>([]);
   const [editingAddon, setEditingAddon] = useState<MenuAddon | null>(null);
+  const [confirmDeleteMenuId, setConfirmDeleteMenuId] = useState<number | null>(null);
+  const [confirmDeleteAddonId, setConfirmDeleteAddonId] = useState<number | null>(null);
+  const [showArchivedMenu, setShowArchivedMenu] = useState(false);
+  const [showArchivedCraft, setShowArchivedCraft] = useState(false);
+  const [showArchivedAddons, setShowArchivedAddons] = useState(false);
 
   // Top Dishes & Pictures draft state
   const [topKeysDraft, setTopKeysDraft] = useState<string[]>([]);
@@ -505,12 +511,14 @@ function AdminConsole({
           calories: Number(addonCal),
           proteinG: Number(addonProt),
           fiberG: Number(addonFiber),
-          minutes: Number(addonMinutes)
+          minutes: Number(addonMinutes),
+          craftBases: addonCraftBases
         }
       });
       setNotice(`Added Craft ingredient "${addonName.trim()}".`);
       setAddonName('');
       setAddonMinutes('0');
+      setAddonCraftBases([]);
       await loadOverview();
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Could not add Craft ingredient.');
@@ -537,6 +545,7 @@ function AdminConsole({
           proteinG: editingAddon.protein_g,
           fiberG: editingAddon.fiber_g,
           minutes: editingAddon.minutes ?? 0,
+          craftBases: editingAddon.craft_bases ?? [],
           active: editingAddon.active ?? true
         }
       });
@@ -545,6 +554,98 @@ function AdminConsole({
       await loadOverview();
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Could not update Craft ingredient.');
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function moveMenuItem(id: number, name: string, direction: 'up' | 'down') {
+    setBusy(true);
+    setError('');
+    setNotice('');
+    try {
+      await apiFetch<void>(`/api/admin/menu/${id}/move`, { method: 'POST', token, body: { direction } });
+      setNotice(`Moved "${name}" ${direction}.`);
+      await loadOverview();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Move failed.');
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function softDeleteMenuItem(id: number, name: string) {
+    setBusy(true);
+    setError('');
+    setNotice('');
+    try {
+      await apiFetch<void>(`/api/admin/menu/${id}`, { method: 'DELETE', token });
+      setConfirmDeleteMenuId(null);
+      setNotice(`Deleted "${name}" (kept in database).`);
+      await loadOverview();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Could not delete item.');
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function restoreMenuItem(id: number, name: string) {
+    setBusy(true);
+    setError('');
+    setNotice('');
+    try {
+      await apiFetch<void>(`/api/admin/menu/${id}/restore`, { method: 'POST', token });
+      setNotice(`Restored "${name}".`);
+      await loadOverview();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Could not restore item.');
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function moveAddon(id: number, name: string, direction: 'up' | 'down') {
+    setBusy(true);
+    setError('');
+    setNotice('');
+    try {
+      await apiFetch<void>(`/api/admin/addons/${id}/move`, { method: 'POST', token, body: { direction } });
+      setNotice(`Moved "${name}" ${direction}.`);
+      await loadOverview();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Move failed.');
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function softDeleteAddon(id: number, name: string) {
+    setBusy(true);
+    setError('');
+    setNotice('');
+    try {
+      await apiFetch<void>(`/api/admin/addons/${id}`, { method: 'DELETE', token });
+      setConfirmDeleteAddonId(null);
+      setNotice(`Deleted "${name}" (kept in database).`);
+      await loadOverview();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Could not delete ingredient.');
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function restoreAddon(id: number, name: string) {
+    setBusy(true);
+    setError('');
+    setNotice('');
+    try {
+      await apiFetch<void>(`/api/admin/addons/${id}/restore`, { method: 'POST', token });
+      setNotice(`Restored "${name}".`);
+      await loadOverview();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Could not restore ingredient.');
     } finally {
       setBusy(false);
     }
@@ -1196,7 +1297,7 @@ function AdminConsole({
                               </tr>
                             </thead>
                             <tbody>
-                              {sec.items.map(item => (
+                              {sec.items.map((item, idx) => (
                                 <tr key={item.id}>
                                   <td>#{item.id}</td>
                                   <td>
@@ -1218,13 +1319,61 @@ function AdminConsole({
                                   </td>
                                   <td>{item.active ? 'Active' : 'Hidden'}</td>
                                   <td>
-                                    <button
-                                      type="button"
-                                      className="ghost-btn"
-                                      onClick={() => setEditing({ ...item, imageUrl: resolveItemImage(data.images ?? {}, item) ?? '' })}
-                                    >
-                                      Edit
-                                    </button>
+                                    <div className="inline-actions">
+                                      <button
+                                        type="button"
+                                        className="ghost-btn"
+                                        disabled={idx === 0 || busy}
+                                        onClick={() => void moveMenuItem(item.id, item.name, 'up')}
+                                      >
+                                        Move Up
+                                      </button>
+                                      <button
+                                        type="button"
+                                        className="ghost-btn"
+                                        disabled={idx === sec.items.length - 1 || busy}
+                                        onClick={() => void moveMenuItem(item.id, item.name, 'down')}
+                                      >
+                                        Move Down
+                                      </button>
+                                      <button
+                                        type="button"
+                                        className="ghost-btn"
+                                        disabled={busy}
+                                        onClick={() => setEditing({ ...item, imageUrl: resolveItemImage(data.images ?? {}, item) ?? '' })}
+                                      >
+                                        Edit
+                                      </button>
+                                      {confirmDeleteMenuId === item.id ? (
+                                        <>
+                                          <button
+                                            type="button"
+                                            className="danger-btn"
+                                            disabled={busy}
+                                            onClick={() => void softDeleteMenuItem(item.id, item.name)}
+                                          >
+                                            Confirm delete
+                                          </button>
+                                          <button
+                                            type="button"
+                                            className="ghost-btn"
+                                            disabled={busy}
+                                            onClick={() => setConfirmDeleteMenuId(null)}
+                                          >
+                                            Cancel
+                                          </button>
+                                        </>
+                                      ) : (
+                                        <button
+                                          type="button"
+                                          className="danger-btn"
+                                          disabled={busy}
+                                          onClick={() => setConfirmDeleteMenuId(item.id)}
+                                        >
+                                          Delete
+                                        </button>
+                                      )}
+                                    </div>
                                   </td>
                                 </tr>
                               ))}
@@ -1238,6 +1387,50 @@ function AdminConsole({
               })}
             </div>
           </article>
+
+          {(data.archivedMenu?.filter(m => !m.craft_base).length ?? 0) > 0 && (
+            <article className="panel-card">
+              <div className="catalog-head">
+                <div>
+                  <p className="eyebrow">DELETED MAIN MENU ITEMS (KEPT IN DATABASE)</p>
+                  <h2>Archived Main Menu ({data.archivedMenu?.filter(m => !m.craft_base).length ?? 0})</h2>
+                </div>
+                <button type="button" className="ghost-btn" onClick={() => setShowArchivedMenu(prev => !prev)}>
+                  {showArchivedMenu ? 'Hide archived' : 'Show archived'}
+                </button>
+              </div>
+              {showArchivedMenu && (
+                <div className="table-wrap">
+                  <table>
+                    <thead>
+                      <tr>
+                        <th>Item</th>
+                        <th>Category</th>
+                        <th>Size</th>
+                        <th>Action</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {(data.archivedMenu ?? [])
+                        .filter(m => !m.craft_base)
+                        .map(item => (
+                          <tr key={item.id}>
+                            <td>{item.name}</td>
+                            <td>{item.category}</td>
+                            <td>{item.size}</td>
+                            <td>
+                              <button type="button" className="ghost-btn" disabled={busy} onClick={() => void restoreMenuItem(item.id, item.name)}>
+                                Restore
+                              </button>
+                            </td>
+                          </tr>
+                        ))}
+                    </tbody>
+                  </table>
+                </div>
+              )}
+            </article>
+          )}
         </div>
       ) : tab === 'craft' ? (
         <div className="stack">
@@ -1525,7 +1718,7 @@ function AdminConsole({
                             </tr>
                           </thead>
                           <tbody>
-                            {items.map(item => (
+                            {items.map((item, idx) => (
                               <tr key={item.id}>
                                 <td>
                                   <div className="admin-item-cell">
@@ -1544,6 +1737,22 @@ function AdminConsole({
                                 <td>{item.active ? 'Active' : 'Hidden'}</td>
                                 <td>
                                   <div className="inline-actions">
+                                    <button
+                                      type="button"
+                                      className="ghost-btn"
+                                      disabled={idx === 0 || busy}
+                                      onClick={() => void moveMenuItem(item.id, item.name, 'up')}
+                                    >
+                                      Move Up
+                                    </button>
+                                    <button
+                                      type="button"
+                                      className="ghost-btn"
+                                      disabled={idx === items.length - 1 || busy}
+                                      onClick={() => void moveMenuItem(item.id, item.name, 'down')}
+                                    >
+                                      Move Down
+                                    </button>
                                     <button
                                       type="button"
                                       className="ghost-btn"
@@ -1592,6 +1801,35 @@ function AdminConsole({
                                     >
                                       {item.active ? 'Hide' : 'Show'}
                                     </button>
+                                    {confirmDeleteMenuId === item.id ? (
+                                      <>
+                                        <button
+                                          type="button"
+                                          className="danger-btn"
+                                          disabled={busy}
+                                          onClick={() => void softDeleteMenuItem(item.id, item.name)}
+                                        >
+                                          Confirm delete
+                                        </button>
+                                        <button
+                                          type="button"
+                                          className="ghost-btn"
+                                          disabled={busy}
+                                          onClick={() => setConfirmDeleteMenuId(null)}
+                                        >
+                                          Cancel
+                                        </button>
+                                      </>
+                                    ) : (
+                                      <button
+                                        type="button"
+                                        className="danger-btn"
+                                        disabled={busy}
+                                        onClick={() => setConfirmDeleteMenuId(item.id)}
+                                      >
+                                        Delete
+                                      </button>
+                                    )}
                                   </div>
                                 </td>
                               </tr>
@@ -1605,6 +1843,50 @@ function AdminConsole({
               })}
             </div>
           </article>
+
+          {(data.archivedMenu?.filter(m => Boolean(m.craft_base)).length ?? 0) > 0 && (
+            <article className="panel-card">
+              <div className="catalog-head">
+                <div>
+                  <p className="eyebrow">DELETED CRAFT BASES (KEPT IN DATABASE)</p>
+                  <h2>Archived Craft Bases ({data.archivedMenu?.filter(m => Boolean(m.craft_base)).length ?? 0})</h2>
+                </div>
+                <button type="button" className="ghost-btn" onClick={() => setShowArchivedCraft(prev => !prev)}>
+                  {showArchivedCraft ? 'Hide archived' : 'Show archived'}
+                </button>
+              </div>
+              {showArchivedCraft && (
+                <div className="table-wrap">
+                  <table>
+                    <thead>
+                      <tr>
+                        <th>Base</th>
+                        <th>Style</th>
+                        <th>Size</th>
+                        <th>Action</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {(data.archivedMenu ?? [])
+                        .filter(m => Boolean(m.craft_base))
+                        .map(item => (
+                          <tr key={item.id}>
+                            <td>{item.name}</td>
+                            <td>{CRAFT_STYLE_OPTIONS.find(s => s.type === item.craft_base)?.label ?? item.craft_base}</td>
+                            <td>{item.size}</td>
+                            <td>
+                              <button type="button" className="ghost-btn" disabled={busy} onClick={() => void restoreMenuItem(item.id, item.name)}>
+                                Restore
+                              </button>
+                            </td>
+                          </tr>
+                        ))}
+                    </tbody>
+                  </table>
+                </div>
+              )}
+            </article>
+          )}
             </>
           ) : (
             <>
@@ -1661,6 +1943,37 @@ function AdminConsole({
                 Duration time (min)
                 <input type="number" min="0" max="60" value={addonMinutes} required onChange={e => setAddonMinutes(e.target.value)} />
               </label>
+              <div className="span-2">
+                <div className="small" style={{ fontWeight: 700, marginBottom: 6 }}>
+                  Craft Base(s)
+                </div>
+                <div className="catalog-filters" style={{ marginBottom: 0 }}>
+                  <button
+                    type="button"
+                    aria-pressed={addonCraftBases.length === 0}
+                    onClick={() => setAddonCraftBases([])}
+                  >
+                    All Craft Bases
+                  </button>
+                  {CRAFT_STYLE_OPTIONS.map(opt => {
+                    const checked = addonCraftBases.includes(opt.type);
+                    return (
+                      <button
+                        key={opt.type}
+                        type="button"
+                        aria-pressed={checked}
+                        onClick={() =>
+                          setAddonCraftBases(prev =>
+                            prev.includes(opt.type) ? prev.filter(x => x !== opt.type) : [...prev, opt.type]
+                          )
+                        }
+                      >
+                        {opt.label}
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
               <button type="submit" disabled={busy}>
                 Add Craft ingredient
               </button>
@@ -1757,6 +2070,39 @@ function AdminConsole({
                     <option value="false">Hidden</option>
                   </select>
                 </label>
+                <div className="span-2">
+                  <div className="small" style={{ fontWeight: 700, marginBottom: 6 }}>
+                    Craft Base(s)
+                  </div>
+                  <div className="catalog-filters" style={{ marginBottom: 0 }}>
+                    <button
+                      type="button"
+                      aria-pressed={(editingAddon.craft_bases?.length ?? 0) === 0}
+                      onClick={() => setEditingAddon({ ...editingAddon, craft_bases: [] })}
+                    >
+                      All Craft Bases
+                    </button>
+                    {CRAFT_STYLE_OPTIONS.map(opt => {
+                      const current = editingAddon.craft_bases ?? [];
+                      const checked = current.includes(opt.type);
+                      return (
+                        <button
+                          key={opt.type}
+                          type="button"
+                          aria-pressed={checked}
+                          onClick={() =>
+                            setEditingAddon({
+                              ...editingAddon,
+                              craft_bases: checked ? current.filter(x => x !== opt.type) : [...current, opt.type]
+                            })
+                          }
+                        >
+                          {opt.label}
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
                 <div className="inline-actions">
                   <button type="submit" disabled={busy}>
                     Save ingredient
@@ -1788,6 +2134,7 @@ function AdminConsole({
                           <thead>
                             <tr>
                               <th>Ingredient</th>
+                              <th>Craft Base(s)</th>
                               <th>Price</th>
                               <th>Macros per serving</th>
                               <th>Duration</th>
@@ -1796,22 +2143,78 @@ function AdminConsole({
                             </tr>
                           </thead>
                           <tbody>
-                            {items.map(addon => (
-                              <tr key={addon.id}>
-                                <td>{addon.name}</td>
-                                <td>+{money(addon.price)}</td>
-                                <td>
-                                  {addon.calories} kcal · {addon.protein_g}g P · {addon.fiber_g}g F
-                                </td>
-                                <td>{addon.minutes ? `+${addon.minutes} min` : '0 min'}</td>
-                                <td>{addon.active === false ? 'Hidden' : 'Active'}</td>
-                                <td>
-                                  <button type="button" className="ghost-btn" onClick={() => setEditingAddon({ ...addon })}>
-                                    Edit
-                                  </button>
-                                </td>
-                              </tr>
-                            ))}
+                            {items.map((addon, idx) => {
+                              const baseLabel =
+                                addon.craft_bases && addon.craft_bases.length > 0
+                                  ? addon.craft_bases
+                                      .map(b => CRAFT_STYLE_OPTIONS.find(s => s.type === b)?.label ?? b)
+                                      .join(', ')
+                                  : 'All Craft Bases';
+                              return (
+                                <tr key={addon.id}>
+                                  <td>{addon.name}</td>
+                                  <td>{baseLabel}</td>
+                                  <td>+{money(addon.price)}</td>
+                                  <td>
+                                    {addon.calories} kcal · {addon.protein_g}g P · {addon.fiber_g}g F
+                                  </td>
+                                  <td>{addon.minutes ? `+${addon.minutes} min` : '0 min'}</td>
+                                  <td>{addon.active === false ? 'Hidden' : 'Active'}</td>
+                                  <td>
+                                    <div className="inline-actions">
+                                      <button
+                                        type="button"
+                                        className="ghost-btn"
+                                        disabled={idx === 0 || busy}
+                                        onClick={() => void moveAddon(addon.id, addon.name, 'up')}
+                                      >
+                                        Move Up
+                                      </button>
+                                      <button
+                                        type="button"
+                                        className="ghost-btn"
+                                        disabled={idx === items.length - 1 || busy}
+                                        onClick={() => void moveAddon(addon.id, addon.name, 'down')}
+                                      >
+                                        Move Down
+                                      </button>
+                                      <button type="button" className="ghost-btn" disabled={busy} onClick={() => setEditingAddon({ ...addon })}>
+                                        Edit
+                                      </button>
+                                      {confirmDeleteAddonId === addon.id ? (
+                                        <>
+                                          <button
+                                            type="button"
+                                            className="danger-btn"
+                                            disabled={busy}
+                                            onClick={() => void softDeleteAddon(addon.id, addon.name)}
+                                          >
+                                            Confirm delete
+                                          </button>
+                                          <button
+                                            type="button"
+                                            className="ghost-btn"
+                                            disabled={busy}
+                                            onClick={() => setConfirmDeleteAddonId(null)}
+                                          >
+                                            Cancel
+                                          </button>
+                                        </>
+                                      ) : (
+                                        <button
+                                          type="button"
+                                          className="danger-btn"
+                                          disabled={busy}
+                                          onClick={() => setConfirmDeleteAddonId(addon.id)}
+                                        >
+                                          Delete
+                                        </button>
+                                      )}
+                                    </div>
+                                  </td>
+                                </tr>
+                              );
+                            })}
                           </tbody>
                         </table>
                       </div>
@@ -1821,6 +2224,48 @@ function AdminConsole({
               })}
             </div>
           </article>
+
+          {(data.archivedAddons?.length ?? 0) > 0 && (
+            <article className="panel-card">
+              <div className="catalog-head">
+                <div>
+                  <p className="eyebrow">DELETED INGREDIENTS (KEPT IN DATABASE)</p>
+                  <h2>Archived Ingredients ({data.archivedAddons?.length ?? 0})</h2>
+                </div>
+                <button type="button" className="ghost-btn" onClick={() => setShowArchivedAddons(prev => !prev)}>
+                  {showArchivedAddons ? 'Hide archived' : 'Show archived'}
+                </button>
+              </div>
+              {showArchivedAddons && (
+                <div className="table-wrap">
+                  <table>
+                    <thead>
+                      <tr>
+                        <th>Ingredient</th>
+                        <th>Section</th>
+                        <th>Price</th>
+                        <th>Action</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {(data.archivedAddons ?? []).map(addon => (
+                        <tr key={addon.id}>
+                          <td>{addon.name}</td>
+                          <td>{ADDON_SECTION_OPTIONS.find(s => s.section === addon.section)?.label ?? addon.section}</td>
+                          <td>+{money(addon.price)}</td>
+                          <td>
+                            <button type="button" className="ghost-btn" disabled={busy} onClick={() => void restoreAddon(addon.id, addon.name)}>
+                              Restore
+                            </button>
+                          </td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+              )}
+            </article>
+          )}
             </>
           )}
         </div>

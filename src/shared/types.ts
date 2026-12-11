@@ -14,6 +14,9 @@ export type MenuAddon = {
   fiber_g: number;
   section?: AddonSection;
   minutes?: number;
+  craft_bases?: CraftBaseType[];
+  sort_order?: number;
+  deleted_at?: string | null;
   active?: boolean;
 };
 export type CompletionStatus = 'early' | 'on_time' | 'late';
@@ -41,6 +44,8 @@ export type MenuVariant = {
   stock: number;
   meal_role: MealRole;
   craft_base?: CraftBaseType | null;
+  sort_order?: number;
+  deleted_at?: string | null;
   active?: boolean;
 };
 
@@ -216,10 +221,12 @@ export type ArchivedStaffAccount = {
 
 export type AdminOverview = {
   menu: MenuVariant[];
+  archivedMenu?: MenuVariant[];
   tables: AdminTable[];
   staff: AdminStaffAccount[];
   archivedStaff?: ArchivedStaffAccount[];
   addons?: MenuAddon[];
+  archivedAddons?: MenuAddon[];
   orderCounts?: Record<string, number>;
   images?: MenuImages;
   topDishKeys?: string[];

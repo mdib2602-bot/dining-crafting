@@ -33,7 +33,14 @@ const SCHEMA_EXTRAS_SQL = `
   ALTER TABLE staff_accounts ADD COLUMN IF NOT EXISTS deleted_at timestamptz;
   ALTER TABLE menu_addons ADD COLUMN IF NOT EXISTS section text NOT NULL DEFAULT 'extra';
   ALTER TABLE menu_addons ADD COLUMN IF NOT EXISTS minutes integer NOT NULL DEFAULT 0;
+  ALTER TABLE menu_addons ADD COLUMN IF NOT EXISTS craft_bases text[] NOT NULL DEFAULT '{}';
+  ALTER TABLE menu_addons ADD COLUMN IF NOT EXISTS sort_order integer NOT NULL DEFAULT 0;
+  ALTER TABLE menu_addons ADD COLUMN IF NOT EXISTS deleted_at timestamptz;
   ALTER TABLE menu_variants ADD COLUMN IF NOT EXISTS craft_base text;
+  ALTER TABLE menu_variants ADD COLUMN IF NOT EXISTS sort_order integer NOT NULL DEFAULT 0;
+  ALTER TABLE menu_variants ADD COLUMN IF NOT EXISTS deleted_at timestamptz;
+  UPDATE menu_variants SET sort_order = id WHERE sort_order = 0;
+  UPDATE menu_addons SET sort_order = id WHERE sort_order = 0;
   CREATE TABLE IF NOT EXISTS app_settings (
     key text PRIMARY KEY,
     value jsonb NOT NULL,
@@ -628,23 +635,26 @@ app.get('/api/staff/me', async (req, res) => {
 app.get('/api/menu', async (_, res) => {
   const { rows } = await db.query(
     `SELECT id, item_key, category, name, description, size, price, calories, protein_g, fiber_g,
-            minutes, capacity, stock, meal_role, craft_base
+            minutes, capacity, stock, meal_role, craft_base, sort_order
      FROM menu_variants
-     WHERE active = true
+     WHERE active = true AND deleted_at IS NULL
      ORDER BY CASE category
        WHEN 'Pizza' THEN 1
        WHEN 'Sandwiches' THEN 2
        WHEN 'Appetizers' THEN 3
        WHEN 'Sides' THEN 4
        WHEN 'Drinks' THEN 5
-       ELSE 6 END, id`
+       ELSE 6 END, sort_order, id`
   );
   res.json(rows);
 });
 
 app.get('/api/addons', async (_, res) => {
   const { rows } = await db.query(
-    'SELECT id, name, price, calories, protein_g, fiber_g, section, minutes FROM menu_addons WHERE active = true ORDER BY id'
+    `SELECT id, name, price, calories, protein_g, fiber_g, section, minutes, craft_bases, sort_order
+     FROM menu_addons
+     WHERE active = true AND deleted_at IS NULL
+     ORDER BY sort_order, id`
   );
   res.json(rows);
 });
@@ -776,7 +786,7 @@ app.post('/api/table/:tableCode/orders', async (req, res) => {
     // Validate items & add-ons BEFORE creating any session so rejected orders leave the table idle.
     const variantIds = [...new Set(items.map(item => item.id))];
     const { rows } = await client.query(
-      'SELECT * FROM menu_variants WHERE id = ANY($1::int[]) AND active = true',
+      'SELECT * FROM menu_variants WHERE id = ANY($1::int[]) AND active = true AND deleted_at IS NULL',
       [variantIds]
     );
     if (rows.length !== variantIds.length) fail(400, 'An item is currently unavailable.');
@@ -785,7 +795,7 @@ app.post('/api/table/:tableCode/orders', async (req, res) => {
     const addonsById = new Map();
     if (requestedAddonIds.length) {
       const { rows: addonRows } = await client.query(
-        'SELECT * FROM menu_addons WHERE id = ANY($1::int[]) AND active = true',
+        'SELECT * FROM menu_addons WHERE id = ANY($1::int[]) AND active = true AND deleted_at IS NULL',
         [requestedAddonIds]
       );
       if (addonRows.length !== requestedAddonIds.length) fail(400, 'A selected ingredient add-on is unavailable.');
@@ -1405,12 +1415,14 @@ app.get('/api/cashier/history', requireRole('cashier'), async (_, res) => {
 /* ---------------- Admin Endpoints ---------------- */
 
 app.get('/api/admin/overview', requireRole('admin'), async (_, res) => {
-  const [menuRes, tablesRes, staffRes, archivedStaffRes, addonsRes, orderCountsRes, customerConfig] = await Promise.all([
-    db.query('SELECT * FROM menu_variants ORDER BY category, meal_role, name, price, id'),
+  const [menuRes, archivedMenuRes, tablesRes, staffRes, archivedStaffRes, addonsRes, archivedAddonsRes, orderCountsRes, customerConfig] = await Promise.all([
+    db.query('SELECT * FROM menu_variants WHERE deleted_at IS NULL ORDER BY category, meal_role, sort_order, id'),
+    db.query('SELECT * FROM menu_variants WHERE deleted_at IS NOT NULL ORDER BY deleted_at DESC, id DESC'),
     db.query('SELECT id, label, qr_slug, current_qr_token, qr_rotated_at, active FROM dining_tables ORDER BY id'),
     db.query('SELECT id, name, username, role, active, created_at FROM staff_accounts WHERE deleted_at IS NULL ORDER BY id'),
     db.query('SELECT id, name, username, role, deleted_at, created_at FROM staff_accounts WHERE deleted_at IS NOT NULL ORDER BY deleted_at DESC, id DESC'),
-    db.query('SELECT id, name, price, calories, protein_g, fiber_g, section, minutes, active FROM menu_addons ORDER BY section, id'),
+    db.query('SELECT id, name, price, calories, protein_g, fiber_g, section, minutes, craft_bases, sort_order, active FROM menu_addons WHERE deleted_at IS NULL ORDER BY section, sort_order, id'),
+    db.query('SELECT id, name, price, calories, protein_g, fiber_g, section, minutes, craft_bases, deleted_at FROM menu_addons WHERE deleted_at IS NOT NULL ORDER BY deleted_at DESC, id DESC'),
     db.query(
       `SELECT mv.item_key, COALESCE(SUM(oi.quantity), 0)::int AS qty
        FROM menu_variants mv
@@ -1422,10 +1434,12 @@ app.get('/api/admin/overview', requireRole('admin'), async (_, res) => {
   const orderCounts = Object.fromEntries(orderCountsRes.rows.map(r => [r.item_key, Number(r.qty)]));
   res.json({
     menu: menuRes.rows,
+    archivedMenu: archivedMenuRes.rows,
     tables: tablesRes.rows.map(t => ({ ...t, id: String(t.id) })),
     staff: staffRes.rows.map(s => ({ ...s, id: String(s.id) })),
     archivedStaff: archivedStaffRes.rows.map(s => ({ ...s, id: String(s.id) })),
     addons: addonsRes.rows,
+    archivedAddons: archivedAddonsRes.rows,
     orderCounts,
     images: customerConfig.images,
     topDishKeys: customerConfig.topDishKeys
@@ -1464,8 +1478,8 @@ app.post('/api/admin/menu', requireRole('admin'), async (req, res) => {
   let createdVariant = null;
   await transaction(async client => {
     const { rows: [variant] } = await client.query(
-      `INSERT INTO menu_variants(item_key, category, name, description, size, price, calories, protein_g, fiber_g, minutes, capacity, stock, meal_role, craft_base)
-       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14)
+      `INSERT INTO menu_variants(item_key, category, name, description, size, price, calories, protein_g, fiber_g, minutes, capacity, stock, meal_role, craft_base, sort_order)
+       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, COALESCE((SELECT MAX(sort_order) FROM menu_variants), 0) + 1)
        RETURNING *`,
       [slugKey, category, name.trim(), String(description ?? '').trim(), size.trim(), price, calories, proteinG, fiberG, minutes, capacity, stock, mealRole, cleanCraftBase]
     );
@@ -1563,9 +1577,93 @@ app.patch('/api/admin/menu/:id', requireRole('admin'), async (req, res) => {
   res.sendStatus(204);
 });
 
+app.post('/api/admin/menu/:id/move', requireRole('admin'), async (req, res) => {
+  if (!/^\d+$/.test(req.params.id)) fail(400, 'Invalid menu item id.');
+  const { direction } = req.body ?? {};
+  if (direction !== 'up' && direction !== 'down') fail(400, 'Direction must be up or down.');
+
+  await transaction(async client => {
+    const { rows: [current] } = await client.query(
+      'SELECT id, category, meal_role, craft_base, sort_order FROM menu_variants WHERE id = $1 AND deleted_at IS NULL FOR UPDATE',
+      [Number(req.params.id)]
+    );
+    if (!current) fail(404, 'Menu item not found.');
+    const siblingsRes = current.craft_base
+      ? await client.query(
+          'SELECT id, sort_order FROM menu_variants WHERE deleted_at IS NULL AND craft_base = $1 ORDER BY sort_order, id FOR UPDATE',
+          [current.craft_base]
+        )
+      : await client.query(
+          'SELECT id, sort_order FROM menu_variants WHERE deleted_at IS NULL AND craft_base IS NULL AND category = $1 AND meal_role = $2 ORDER BY sort_order, id FOR UPDATE',
+          [current.category, current.meal_role]
+        );
+    const siblings = siblingsRes.rows;
+    const idx = siblings.findIndex(r => Number(r.id) === Number(current.id));
+    const swapIdx = direction === 'up' ? idx - 1 : idx + 1;
+    if (idx < 0 || swapIdx < 0 || swapIdx >= siblings.length) return;
+    const other = siblings[swapIdx];
+    await client.query('UPDATE menu_variants SET sort_order = $2 WHERE id = $1', [current.id, other.sort_order]);
+    await client.query('UPDATE menu_variants SET sort_order = $2 WHERE id = $1', [other.id, current.sort_order]);
+  });
+
+  io.emit('menu:changed');
+  emitStaff('admin');
+  res.sendStatus(204);
+});
+
+app.delete('/api/admin/menu/:id', requireRole('admin'), async (req, res) => {
+  if (!/^\d+$/.test(req.params.id)) fail(400, 'Invalid menu item id.');
+  const deleted = await transaction(async client => {
+    const { rows: [row] } = await client.query(
+      'SELECT id, item_key, deleted_at FROM menu_variants WHERE id = $1 FOR UPDATE',
+      [Number(req.params.id)]
+    );
+    if (!row) fail(404, 'Menu item not found.');
+    if (row.deleted_at) fail(409, 'Menu item is already deleted.');
+    await client.query('UPDATE menu_variants SET active = false, deleted_at = now() WHERE id = $1', [row.id]);
+    const { rows: [remain] } = await client.query(
+      'SELECT COUNT(*)::int AS cnt FROM menu_variants WHERE item_key = $1 AND deleted_at IS NULL AND active = true',
+      [row.item_key]
+    );
+    return { itemKey: row.item_key, hasActiveSibling: Number(remain?.cnt ?? 0) > 0 };
+  });
+  if (!deleted.hasActiveSibling) {
+    await pinDishInTopDishes(deleted.itemKey, false);
+  }
+  io.emit('menu:changed');
+  emitStaff('admin');
+  res.sendStatus(204);
+});
+
+app.post('/api/admin/menu/:id/restore', requireRole('admin'), async (req, res) => {
+  if (!/^\d+$/.test(req.params.id)) fail(400, 'Invalid menu item id.');
+  const { rowCount } = await db.query(
+    'UPDATE menu_variants SET deleted_at = NULL, active = true WHERE id = $1 AND deleted_at IS NOT NULL',
+    [Number(req.params.id)]
+  );
+  if (!rowCount) fail(404, 'Archived menu item not found.');
+  io.emit('menu:changed');
+  emitStaff('admin');
+  res.sendStatus(204);
+});
+
+function parseCraftBasesInput(raw) {
+  if (raw == null) return [];
+  if (!Array.isArray(raw)) fail(400, 'craftBases must be a list of Craft styles.');
+  const clean = [];
+  for (const val of raw) {
+    if (typeof val !== 'string' || !CRAFT_BASE_TYPES.has(val)) {
+      fail(400, `Invalid Craft base style: ${String(val)}`);
+    }
+    if (!clean.includes(val)) clean.push(val);
+  }
+  return clean;
+}
+
 app.post('/api/admin/addons', requireRole('admin'), async (req, res) => {
-  const { name, section, price, calories, proteinG, fiberG, minutes = 0 } = req.body ?? {};
+  const { name, section, price, calories, proteinG, fiberG, minutes = 0, craftBases } = req.body ?? {};
   const cleanName = typeof name === 'string' ? name.trim().replace(/\s+/g, ' ') : '';
+  const cleanCraftBases = parseCraftBasesInput(craftBases);
   if (
     cleanName.length < 2 || cleanName.length > 60
     || !ADDON_SECTIONS.has(section)
@@ -1579,12 +1677,12 @@ app.post('/api/admin/addons', requireRole('admin'), async (req, res) => {
   }
   try {
     await db.query(
-      `INSERT INTO menu_addons (name, section, price, calories, protein_g, fiber_g, minutes, active)
-       VALUES ($1, $2, $3, $4, $5, $6, $7, true)`,
-      [cleanName, section, price, calories, proteinG, fiberG, minutes]
+      `INSERT INTO menu_addons (name, section, price, calories, protein_g, fiber_g, minutes, craft_bases, sort_order, active)
+       VALUES ($1, $2, $3, $4, $5, $6, $7, $8::text[], COALESCE((SELECT MAX(sort_order) FROM menu_addons), 0) + 1, true)`,
+      [cleanName, section, price, calories, proteinG, fiberG, minutes, cleanCraftBases]
     );
   } catch (err) {
-    if (err.code === '23505') fail(409, 'An ingredient with that name already exists.');
+    if (err.code === '23505') fail(409, 'An ingredient with that name already exists (check Archived if previously deleted).');
     throw err;
   }
   io.emit('menu:changed');
@@ -1595,8 +1693,9 @@ app.post('/api/admin/addons', requireRole('admin'), async (req, res) => {
 
 app.patch('/api/admin/addons/:id', requireRole('admin'), async (req, res) => {
   if (!/^\d+$/.test(req.params.id)) fail(400, 'Invalid ingredient id.');
-  const { name, section, price, calories, proteinG, fiberG, minutes = 0, active } = req.body ?? {};
+  const { name, section, price, calories, proteinG, fiberG, minutes = 0, craftBases, active } = req.body ?? {};
   const cleanName = typeof name === 'string' ? name.trim().replace(/\s+/g, ' ') : '';
+  const cleanCraftBases = craftBases !== undefined ? parseCraftBasesInput(craftBases) : undefined;
   if (
     cleanName.length < 2 || cleanName.length > 60
     || !ADDON_SECTIONS.has(section)
@@ -1612,9 +1711,10 @@ app.patch('/api/admin/addons/:id', requireRole('admin'), async (req, res) => {
   try {
     const { rowCount } = await db.query(
       `UPDATE menu_addons
-       SET name = $2, section = $3, price = $4, calories = $5, protein_g = $6, fiber_g = $7, minutes = $8, active = $9
-       WHERE id = $1`,
-      [Number(req.params.id), cleanName, section, price, calories, proteinG, fiberG, minutes, active]
+       SET name = $2, section = $3, price = $4, calories = $5, protein_g = $6, fiber_g = $7,
+           minutes = $8, active = $9, craft_bases = COALESCE($10::text[], craft_bases)
+       WHERE id = $1 AND deleted_at IS NULL`,
+      [Number(req.params.id), cleanName, section, price, calories, proteinG, fiberG, minutes, active, cleanCraftBases ?? null]
     );
     if (!rowCount) fail(404, 'Ingredient not found.');
   } catch (err) {
@@ -1624,6 +1724,58 @@ app.patch('/api/admin/addons/:id', requireRole('admin'), async (req, res) => {
   io.emit('menu:changed');
   emitStaff('admin');
   emitStaff('kitchen');
+  res.sendStatus(204);
+});
+
+app.post('/api/admin/addons/:id/move', requireRole('admin'), async (req, res) => {
+  if (!/^\d+$/.test(req.params.id)) fail(400, 'Invalid ingredient id.');
+  const { direction } = req.body ?? {};
+  if (direction !== 'up' && direction !== 'down') fail(400, 'Direction must be up or down.');
+
+  await transaction(async client => {
+    const { rows: [current] } = await client.query(
+      'SELECT id, section, sort_order FROM menu_addons WHERE id = $1 AND deleted_at IS NULL FOR UPDATE',
+      [Number(req.params.id)]
+    );
+    if (!current) fail(404, 'Ingredient not found.');
+    const { rows: siblings } = await client.query(
+      'SELECT id, sort_order FROM menu_addons WHERE deleted_at IS NULL AND section = $1 ORDER BY sort_order, id FOR UPDATE',
+      [current.section]
+    );
+    const idx = siblings.findIndex(r => Number(r.id) === Number(current.id));
+    const swapIdx = direction === 'up' ? idx - 1 : idx + 1;
+    if (idx < 0 || swapIdx < 0 || swapIdx >= siblings.length) return;
+    const other = siblings[swapIdx];
+    await client.query('UPDATE menu_addons SET sort_order = $2 WHERE id = $1', [current.id, other.sort_order]);
+    await client.query('UPDATE menu_addons SET sort_order = $2 WHERE id = $1', [other.id, current.sort_order]);
+  });
+
+  io.emit('menu:changed');
+  emitStaff('admin');
+  res.sendStatus(204);
+});
+
+app.delete('/api/admin/addons/:id', requireRole('admin'), async (req, res) => {
+  if (!/^\d+$/.test(req.params.id)) fail(400, 'Invalid ingredient id.');
+  const { rowCount } = await db.query(
+    'UPDATE menu_addons SET active = false, deleted_at = now() WHERE id = $1 AND deleted_at IS NULL',
+    [Number(req.params.id)]
+  );
+  if (!rowCount) fail(404, 'Ingredient not found.');
+  io.emit('menu:changed');
+  emitStaff('admin');
+  res.sendStatus(204);
+});
+
+app.post('/api/admin/addons/:id/restore', requireRole('admin'), async (req, res) => {
+  if (!/^\d+$/.test(req.params.id)) fail(400, 'Invalid ingredient id.');
+  const { rowCount } = await db.query(
+    'UPDATE menu_addons SET deleted_at = NULL, active = true WHERE id = $1 AND deleted_at IS NOT NULL',
+    [Number(req.params.id)]
+  );
+  if (!rowCount) fail(404, 'Archived ingredient not found.');
+  io.emit('menu:changed');
+  emitStaff('admin');
   res.sendStatus(204);
 });
 

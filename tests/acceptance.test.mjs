@@ -597,7 +597,8 @@ describe('DineCraft Approved QR & Dining Session Acceptance Tests', () => {
         calories: 140,
         proteinG: 14,
         fiberG: 0,
-        minutes: 3
+        minutes: 3,
+        craftBases: ['burger', 'pizza']
       }
     });
     assert.equal(addonRes.status, 201);
@@ -605,12 +606,19 @@ describe('DineCraft Approved QR & Dining Session Acceptance Tests', () => {
     const addonsList = (await api('/api/addons')).data;
     const newAddon = addonsList.find(a => a.name === 'Grilled Halloumi Strip');
     assert.ok(newAddon && newAddon.section === 'protein' && newAddon.minutes === 3);
+    assert.deepEqual(newAddon.craft_bases, ['burger', 'pizza']);
+
+    // Move Craft addon up & Craft base up cleanly
+    assert.equal((await api(`/api/admin/addons/${newAddon.id}/move`, {
+      method: 'POST', token: adminToken, body: { direction: 'up' }
+    })).status, 204);
 
     // Update Craft addon
     assert.equal((await api(`/api/admin/addons/${newAddon.id}`, {
       method: 'PATCH', token: adminToken,
-      body: { name: 'Grilled Halloumi Strip', section: 'protein', price: 4500, calories: 145, proteinG: 15, fiberG: 0, minutes: 4, active: true }
+      body: { name: 'Grilled Halloumi Strip', section: 'protein', price: 4500, calories: 145, proteinG: 15, fiberG: 0, minutes: 4, craftBases: ['burger'], active: true }
     })).status, 204);
+    assert.deepEqual((await api('/api/addons')).data.find(a => a.id === newAddon.id).craft_bases, ['burger']);
 
     // Craft bases isolated across all 6 styles, Main Menu has craft_base === null
     const allMenu = (await api('/api/menu')).data;
@@ -620,6 +628,17 @@ describe('DineCraft Approved QR & Dining Session Acceptance Tests', () => {
     }
     const craftedBurger = allMenu.find(m => m.item_key === 'truffle-brioche-craft-burger');
     assert.ok(craftedBurger && craftedBurger.craft_base === 'burger');
+    assert.equal((await api(`/api/admin/menu/${craftedBurger.id}/move`, {
+      method: 'POST', token: adminToken, body: { direction: 'up' }
+    })).status, 204);
+
+    // Soft-delete addon & restore verifies DB persistence and immediate public removal
+    assert.equal((await api(`/api/admin/addons/${newAddon.id}`, { method: 'DELETE', token: adminToken })).status, 204);
+    assert.equal((await api('/api/addons')).data.some(a => a.id === newAddon.id), false);
+    const overviewAfterDel = (await api('/api/admin/overview', { token: adminToken })).data;
+    assert.ok(overviewAfterDel.archivedAddons.some(a => a.id === newAddon.id));
+    assert.equal((await api(`/api/admin/addons/${newAddon.id}/restore`, { method: 'POST', token: adminToken })).status, 204);
+    assert.equal((await api('/api/addons')).data.some(a => a.id === newAddon.id), true);
 
     // Place crafted order on table-03 and confirm Kitchen receives durationMinutes, addon duration (+4), & craftBase
     const kitchenToken = await login('kitchen', 'kitchen123');
