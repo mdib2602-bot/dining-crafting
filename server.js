@@ -291,6 +291,25 @@ async function setItemImageOverride(itemKey, variantId, rawUrl) {
   );
 }
 
+async function pinDishInTopDishes(itemKey, shouldPin) {
+  if (!itemKey) return;
+  const { topDishKeys } = await getCustomerConfig();
+  const next = [...topDishKeys];
+  const idx = next.indexOf(itemKey);
+  if (shouldPin && idx === -1) {
+    next.unshift(itemKey);
+  } else if (!shouldPin && idx !== -1 && next.length > 1) {
+    next.splice(idx, 1);
+  } else {
+    return;
+  }
+  await db.query(
+    `INSERT INTO app_settings(key, value, updated_at) VALUES ('top_dishes', $1::jsonb, now())
+     ON CONFLICT (key) DO UPDATE SET value = $1::jsonb, updated_at = now()`,
+    [JSON.stringify(next)]
+  );
+}
+
 function fail(status, message) {
   throw Object.assign(new Error(message), { status });
 }
@@ -1369,20 +1388,28 @@ app.get('/api/cashier/history', requireRole('cashier'), async (_, res) => {
 /* ---------------- Admin Endpoints ---------------- */
 
 app.get('/api/admin/overview', requireRole('admin'), async (_, res) => {
-  const [menuRes, tablesRes, staffRes, archivedStaffRes, addonsRes, customerConfig] = await Promise.all([
+  const [menuRes, tablesRes, staffRes, archivedStaffRes, addonsRes, orderCountsRes, customerConfig] = await Promise.all([
     db.query('SELECT * FROM menu_variants ORDER BY category, meal_role, name, price, id'),
     db.query('SELECT id, label, qr_slug, current_qr_token, qr_rotated_at, active FROM dining_tables ORDER BY id'),
     db.query('SELECT id, name, username, role, active, created_at FROM staff_accounts WHERE deleted_at IS NULL ORDER BY id'),
     db.query('SELECT id, name, username, role, deleted_at, created_at FROM staff_accounts WHERE deleted_at IS NOT NULL ORDER BY deleted_at DESC, id DESC'),
     db.query('SELECT id, name, price, calories, protein_g, fiber_g, section, active FROM menu_addons ORDER BY section, id'),
+    db.query(
+      `SELECT mv.item_key, COALESCE(SUM(oi.quantity), 0)::int AS qty
+       FROM menu_variants mv
+       LEFT JOIN order_items oi ON oi.variant_id = mv.id
+       GROUP BY mv.item_key`
+    ),
     getCustomerConfig()
   ]);
+  const orderCounts = Object.fromEntries(orderCountsRes.rows.map(r => [r.item_key, Number(r.qty)]));
   res.json({
     menu: menuRes.rows,
     tables: tablesRes.rows.map(t => ({ ...t, id: String(t.id) })),
     staff: staffRes.rows.map(s => ({ ...s, id: String(s.id) })),
     archivedStaff: archivedStaffRes.rows.map(s => ({ ...s, id: String(s.id) })),
     addons: addonsRes.rows,
+    orderCounts,
     images: customerConfig.images,
     topDishKeys: customerConfig.topDishKeys
   });
@@ -1391,7 +1418,7 @@ app.get('/api/admin/overview', requireRole('admin'), async (_, res) => {
 app.post('/api/admin/menu', requireRole('admin'), async (req, res) => {
   const {
     itemKey, category, name, description, size, price,
-    calories, proteinG, fiberG, minutes, capacity, stock, mealRole, craftBase, imageUrl
+    calories, proteinG, fiberG, minutes, capacity, stock, mealRole, craftBase, imageUrl, pinToTopDishes
   } = req.body ?? {};
   const cleanCraftBase = typeof craftBase === 'string' && craftBase.trim() ? craftBase.trim() : null;
   if (
@@ -1442,6 +1469,9 @@ app.post('/api/admin/menu', requireRole('admin'), async (req, res) => {
   if (typeof imageUrl === 'string' && imageUrl.trim() && createdVariant) {
     await setItemImageOverride(createdVariant.item_key, createdVariant.id, imageUrl.trim());
   }
+  if (pinToTopDishes === true && createdVariant) {
+    await pinDishInTopDishes(createdVariant.item_key, true);
+  }
 
   io.emit('menu:changed');
   emitStaff('admin');
@@ -1453,7 +1483,7 @@ app.patch('/api/admin/menu/:id', requireRole('admin'), async (req, res) => {
   if (!/^\d+$/.test(req.params.id)) fail(400, 'Invalid menu item id.');
   const {
     category, name, description, size, price,
-    calories, proteinG, fiberG, minutes, capacity, active, mealRole, craftBase, imageUrl
+    calories, proteinG, fiberG, minutes, capacity, active, mealRole, craftBase, imageUrl, pinToTopDishes
   } = req.body ?? {};
   const cleanCraftBase = typeof craftBase === 'string' && craftBase.trim() ? craftBase.trim() : null;
   if (
@@ -1486,6 +1516,9 @@ app.patch('/api/admin/menu/:id', requireRole('admin'), async (req, res) => {
 
   if (typeof imageUrl === 'string' && imageUrl.trim()) {
     await setItemImageOverride(updated.item_key, updated.id, imageUrl.trim());
+  }
+  if (typeof pinToTopDishes === 'boolean') {
+    await pinDishInTopDishes(updated.item_key, pinToTopDishes);
   }
 
   io.emit('menu:changed');
@@ -1585,6 +1618,27 @@ app.put('/api/admin/top-dishes', requireRole('admin'), async (req, res) => {
   io.emit('menu:changed');
   emitStaff('admin');
   res.json({ topDishKeys: unique });
+});
+
+app.post('/api/admin/top-dishes/sync-ordered', requireRole('admin'), async (_, res) => {
+  const { rows } = await db.query(
+    `SELECT mv.item_key, COALESCE(SUM(oi.quantity), 0)::int AS qty, MIN(mv.id) AS first_id
+     FROM menu_variants mv
+     LEFT JOIN order_items oi ON oi.variant_id = mv.id
+     WHERE mv.active = true
+     GROUP BY mv.item_key
+     ORDER BY qty DESC, first_id DESC`
+  );
+  const topDishKeys = rows.map(r => r.item_key);
+  if (topDishKeys.length < 1) fail(400, 'No active dishes available.');
+  await db.query(
+    `INSERT INTO app_settings(key, value, updated_at) VALUES ('top_dishes', $1::jsonb, now())
+     ON CONFLICT (key) DO UPDATE SET value = $1::jsonb, updated_at = now()`,
+    [JSON.stringify(topDishKeys)]
+  );
+  io.emit('menu:changed');
+  emitStaff('admin');
+  res.json({ topDishKeys });
 });
 
 app.put('/api/admin/images', requireRole('admin'), async (req, res) => {

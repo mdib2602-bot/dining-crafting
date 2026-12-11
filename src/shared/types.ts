@@ -215,6 +215,7 @@ export type AdminOverview = {
   staff: AdminStaffAccount[];
   archivedStaff?: ArchivedStaffAccount[];
   addons?: MenuAddon[];
+  orderCounts?: Record<string, number>;
   images?: MenuImages;
   topDishKeys?: string[];
 };

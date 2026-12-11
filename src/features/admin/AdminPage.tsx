@@ -292,6 +292,7 @@ function AdminConsole({
   const [newCapacity, setNewCapacity] = useState('2');
   const [newStock, setNewStock] = useState('30');
   const [newImageUrl, setNewImageUrl] = useState('');
+  const [newPinTop, setNewPinTop] = useState(false);
 
   // Craft section forms (separate Craft tab)
   const [craftStyle, setCraftStyle] = useState<CraftBaseType>('wrap-sandwich');
@@ -306,6 +307,7 @@ function AdminConsole({
   const [craftCapacity, setCraftCapacity] = useState('5');
   const [craftStock, setCraftStock] = useState('30');
   const [craftImageUrl, setCraftImageUrl] = useState('');
+  const [craftPinTop, setCraftPinTop] = useState(false);
 
   const [addonName, setAddonName] = useState('');
   const [addonSection, setAddonSection] = useState<AddonSection>('protein');
@@ -317,6 +319,8 @@ function AdminConsole({
 
   // Top Dishes & Pictures draft state
   const [topKeysDraft, setTopKeysDraft] = useState<string[]>([]);
+  const [topDishFilterCat, setTopDishFilterCat] = useState<'all' | Category>('all');
+  const [topDishSearch, setTopDishSearch] = useState('');
   const [imagesDraft, setImagesDraft] = useState<MenuImages>({ categories: {}, items: {} });
 
   // New table form
@@ -388,13 +392,15 @@ function AdminConsole({
           minutes: Number(newMinutes),
           capacity: Number(newCapacity),
           stock: Number(newStock),
-          imageUrl: newImageUrl.trim() || undefined
+          imageUrl: newImageUrl.trim() || undefined,
+          pinToTopDishes: newPinTop
         }
       });
       setNotice(`Added "${newName.trim()}" (${newSize.trim()}) to menu.`);
       setNewName('');
       setNewDesc('');
       setNewImageUrl('');
+      setNewPinTop(false);
       await loadOverview();
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Could not add menu item.');
@@ -464,13 +470,15 @@ function AdminConsole({
           minutes: Number(craftMinutes),
           capacity: Number(craftCapacity),
           stock: Number(craftStock),
-          imageUrl: craftImageUrl.trim() || undefined
+          imageUrl: craftImageUrl.trim() || undefined,
+          pinToTopDishes: craftPinTop
         }
       });
       setNotice(`Added Craft base "${craftName.trim()}" (${styleMeta.label}).`);
       setCraftName('');
       setCraftDesc('');
       setCraftImageUrl('');
+      setCraftPinTop(false);
       await loadOverview();
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Could not add Craft base.');
@@ -537,11 +545,12 @@ function AdminConsole({
     }
   }
 
-  async function saveTopDishes() {
-    if (topKeysDraft.length < 1) {
+  async function saveTopDishes(nextKeys = topKeysDraft, msg?: string) {
+    if (nextKeys.length < 1) {
       setError('Select at least 1 Top Dish for the customer dashboard.');
       return;
     }
+    setTopKeysDraft(nextKeys);
     setBusy(true);
     setError('');
     setNotice('');
@@ -549,12 +558,31 @@ function AdminConsole({
       await apiFetch<{ topDishKeys: string[] }>('/api/admin/top-dishes', {
         method: 'PUT',
         token,
-        body: { itemKeys: topKeysDraft }
+        body: { itemKeys: nextKeys }
       });
-      setNotice(`Updated ${topKeysDraft.length} Top Dishes on Customer Home.`);
+      setNotice(msg ?? `Updated ${nextKeys.length} Top Dishes on Customer Home.`);
       await loadOverview();
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Could not save Top Dishes.');
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function syncTopOrderedDishes() {
+    setBusy(true);
+    setError('');
+    setNotice('');
+    try {
+      const res = await apiFetch<{ topDishKeys: string[] }>('/api/admin/top-dishes/sync-ordered', {
+        method: 'POST',
+        token
+      });
+      setTopKeysDraft(res.topDishKeys);
+      setNotice(`Synced Top Dishes by customer orders (${res.topDishKeys.length} dishes).`);
+      await loadOverview();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Could not sync Top Ordered dishes.');
     } finally {
       setBusy(false);
     }
@@ -950,6 +978,10 @@ function AdminConsole({
               </div>
 
               <div className="form-footer">
+                <label className="small" style={{ display: 'inline-flex', alignItems: 'center', gap: 8, cursor: 'pointer' }}>
+                  <input type="checkbox" checked={newPinTop} onChange={e => setNewPinTop(e.target.checked)} />
+                  <span>Add to Top Dishes</span>
+                </label>
                 <button type="submit" disabled={busy}>
                   Add menu variant
                 </button>
@@ -1474,6 +1506,10 @@ function AdminConsole({
               </div>
 
               <div className="form-footer">
+                <label className="small" style={{ display: 'inline-flex', alignItems: 'center', gap: 8, cursor: 'pointer' }}>
+                  <input type="checkbox" checked={craftPinTop} onChange={e => setCraftPinTop(e.target.checked)} />
+                  <span>Add to Top Dishes</span>
+                </label>
                 <button type="submit" disabled={busy}>
                   Add Craft base
                 </button>
@@ -1791,9 +1827,14 @@ function AdminConsole({
                 <p className="eyebrow">CUSTOMER DASHBOARD · POPULAR RIGHT NOW</p>
                 <h2>Top Dishes ({topKeysDraft.length} selected)</h2>
               </div>
-              <button type="button" disabled={busy || topKeysDraft.length === 0} onClick={() => void saveTopDishes()}>
-                Save Top Dishes
-              </button>
+              <div className="inline-actions">
+                <button type="button" className="ghost-btn" disabled={busy} onClick={() => void syncTopOrderedDishes()}>
+                  Sync Top Ordered
+                </button>
+                <button type="button" disabled={busy || topKeysDraft.length === 0} onClick={() => void saveTopDishes()}>
+                  Save Top Dishes
+                </button>
+              </div>
             </div>
 
             <div className="top-dish-list">
@@ -1801,6 +1842,7 @@ function AdminConsole({
                 const dish = dishCatalogGroups.find(d => d.itemKey === key);
                 if (!dish) return null;
                 const sample = dish.variants[0];
+                const sold = data.orderCounts?.[dish.itemKey] ?? 0;
                 return (
                   <div key={key} className="top-dish-row">
                     <div className="admin-item-cell">
@@ -1808,7 +1850,10 @@ function AdminConsole({
                       <span className="admin-thumb" style={backgroundStyle(resolveItemImage(imagesDraft, sample))} />
                       <div>
                         <strong>{dish.name}</strong>
-                        <div className="muted small">{dish.category} · {money(sample.price)}</div>
+                        <div className="muted small">
+                          {dish.category} · {money(sample.price)}
+                          {sold > 0 ? ` · ${sold} sold` : ''}
+                        </div>
                       </div>
                     </div>
                     <div className="inline-actions">
@@ -1817,11 +1862,9 @@ function AdminConsole({
                         className="ghost-btn"
                         disabled={idx === 0 || busy}
                         onClick={() => {
-                          setTopKeysDraft(prev => {
-                            const next = [...prev];
-                            [next[idx - 1], next[idx]] = [next[idx], next[idx - 1]];
-                            return next;
-                          });
+                          const next = [...topKeysDraft];
+                          [next[idx - 1], next[idx]] = [next[idx], next[idx - 1]];
+                          void saveTopDishes(next, `Moved "${dish.name}" up to #${idx}.`);
                         }}
                       >
                         Move Up
@@ -1831,11 +1874,9 @@ function AdminConsole({
                         className="ghost-btn"
                         disabled={idx === topKeysDraft.length - 1 || busy}
                         onClick={() => {
-                          setTopKeysDraft(prev => {
-                            const next = [...prev];
-                            [next[idx], next[idx + 1]] = [next[idx + 1], next[idx]];
-                            return next;
-                          });
+                          const next = [...topKeysDraft];
+                          [next[idx], next[idx + 1]] = [next[idx + 1], next[idx]];
+                          void saveTopDishes(next, `Moved "${dish.name}" down to #${idx + 2}.`);
                         }}
                       >
                         Move Down
@@ -1844,7 +1885,10 @@ function AdminConsole({
                         type="button"
                         className="danger-btn"
                         disabled={topKeysDraft.length <= 1 || busy}
-                        onClick={() => setTopKeysDraft(prev => prev.filter(k => k !== key))}
+                        onClick={() => {
+                          const next = topKeysDraft.filter(k => k !== key);
+                          void saveTopDishes(next, `Removed "${dish.name}" from Top Dishes.`);
+                        }}
                       >
                         Remove
                       </button>
@@ -1861,19 +1905,51 @@ function AdminConsole({
                   <h3>Add Dish to Top Dishes</h3>
                 </div>
               </div>
+              <div className="form-inline" style={{ marginBottom: 12 }}>
+                <input
+                  type="text"
+                  placeholder="Search dish name..."
+                  value={topDishSearch}
+                  onChange={e => setTopDishSearch(e.target.value)}
+                />
+                <select
+                  aria-label="Filter available top dishes by category"
+                  value={topDishFilterCat}
+                  onChange={e => setTopDishFilterCat(e.target.value as 'all' | Category)}
+                >
+                  <option value="all">All Categories</option>
+                  {CATEGORY_ORDER.map(cat => (
+                    <option key={cat} value={cat}>
+                      {cat}
+                    </option>
+                  ))}
+                </select>
+              </div>
               <div className="catalog-filters" style={{ marginBottom: 0 }}>
                 {dishCatalogGroups
                   .filter(d => !topKeysDraft.includes(d.itemKey) && d.variants.some(v => v.active !== false))
-                  .map(d => (
-                    <button
-                      key={d.itemKey}
-                      type="button"
-                      disabled={busy}
-                      onClick={() => setTopKeysDraft(prev => [...prev, d.itemKey])}
-                    >
-                      + {d.name} ({d.category})
-                    </button>
-                  ))}
+                  .filter(d => topDishFilterCat === 'all' || d.category === topDishFilterCat)
+                  .filter(d => !topDishSearch.trim() || d.name.toLowerCase().includes(topDishSearch.trim().toLowerCase()))
+                  .sort((a, b) => {
+                    const diff = (data.orderCounts?.[b.itemKey] ?? 0) - (data.orderCounts?.[a.itemKey] ?? 0);
+                    return diff !== 0 ? diff : b.variants[0].id - a.variants[0].id;
+                  })
+                  .map(d => {
+                    const sold = data.orderCounts?.[d.itemKey] ?? 0;
+                    return (
+                      <button
+                        key={d.itemKey}
+                        type="button"
+                        disabled={busy}
+                        onClick={() => {
+                          const next = [...topKeysDraft, d.itemKey];
+                          void saveTopDishes(next, `Added "${d.name}" to Top Dishes.`);
+                        }}
+                      >
+                        + {d.name} ({d.category}){sold > 0 ? ` · ${sold} sold` : ''}
+                      </button>
+                    );
+                  })}
               </div>
             </div>
           </article>

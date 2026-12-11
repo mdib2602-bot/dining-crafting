@@ -580,10 +580,13 @@ describe('DineCraft Approved QR & Dining Session Acceptance Tests', () => {
         minutes: 9,
         capacity: 5,
         stock: 25,
-        imageUrl: '/dish-brisket.jpg'
+        imageUrl: '/dish-brisket.jpg',
+        pinToTopDishes: true
       }
     });
     assert.equal(craftBaseRes.status, 201);
+    const afterPinCfg = (await api('/api/customer-config')).data;
+    assert.equal(afterPinCfg.topDishKeys[0], 'truffle-brioche-craft-burger');
 
     const addonRes = await api('/api/admin/addons', {
       method: 'POST', token: adminToken,
@@ -646,5 +649,10 @@ describe('DineCraft Approved QR & Dining Session Acceptance Tests', () => {
     assert.deepEqual(cfg.topDishKeys, desiredTop);
     assert.equal(cfg.images.hero, '/dish-pepperoni.jpg');
     assert.equal(cfg.images.items['pepperoni-pizza'], '/dish-focaccia.jpg');
+
+    // Sync Top Ordered orders active dishes by sold quantity cleanly
+    const syncedRes = await api('/api/admin/top-dishes/sync-ordered', { method: 'POST', token: adminToken });
+    assert.equal(syncedRes.status, 200);
+    assert.ok(syncedRes.data.topDishKeys.length >= desiredTop.length);
   });
 });
