@@ -95,20 +95,33 @@ function KitchenConsole({ token }: { token: string }) {
                 </div>
 
                 <ul className="compact-list">
-                  {order.items.map((item, idx) => (
-                    <li key={idx}>
-                      <strong>
-                        {item.quantity} × {item.name}
-                      </strong>{' '}
-                      ({item.size})
-                      {item.mealGroup ? ` · ${item.mealGroup}` : ''}
-                      {item.stock != null && <span className="muted small"> · Stock: {item.stock}</span>}
-                    </li>
-                  ))}
+                  {order.items.map((item, idx) => {
+                    const batches = item.capacity && item.capacity > 0 ? Math.ceil(item.quantity / item.capacity) : 1;
+                    const itemDuration = item.durationMinutes != null ? batches * item.durationMinutes : null;
+                    return (
+                      <li key={idx}>
+                        <strong>
+                          {item.quantity} × {item.name}
+                        </strong>{' '}
+                        ({item.size})
+                        {item.craftBase ? ' · Craft' : ''}
+                        {item.mealGroup ? ` · ${item.mealGroup}` : ''}
+                        {itemDuration != null && (
+                          <span className="muted small">
+                            {' '}
+                            · Duration: {itemDuration} min
+                            {batches > 1 ? ` (${batches}×${item.durationMinutes}m)` : ''}
+                          </span>
+                        )}
+                        {item.stock != null && <span className="muted small"> · Stock: {item.stock}</span>}
+                        {item.addonsSummary && <div className="muted small">+ {item.addonsSummary}</div>}
+                      </li>
+                    );
+                  })}
                 </ul>
 
                 <div className="ticket-footer">
-                  <span className="muted small">Batch estimate: {order.estimate_minutes} min</span>
+                  <span className="muted small">Total duration: {order.estimate_minutes} min</span>
                   {!order.ready_at ? (
                     <button
                       type="button"

@@ -119,20 +119,16 @@ function groupAddons(addons: MenuAddon[]): { title: string; items: MenuAddon[] }
 
 const BASE_TABS: { key: BaseFilter; label: string; match: (m: MenuVariant) => boolean }[] = [
   { key: 'all', label: 'All Bases', match: () => true },
-  {
-    key: 'wrap-sandwich',
-    label: 'Wrap & Sandwich',
-    match: m => m.craft_base === 'wrap-sandwich' || (m.category === 'Sandwiches' && /wrap|sandwich|melt/i.test(m.name) && !/shawarma/i.test(m.name) && !m.craft_base)
-  },
-  { key: 'burger', label: 'Burger', match: m => m.craft_base === 'burger' || (!m.craft_base && /burger/i.test(m.name)) },
-  { key: 'shawarma', label: 'Shawarma', match: m => m.craft_base === 'shawarma' || (!m.craft_base && /shawarma/i.test(m.name)) },
-  { key: 'noodles-pasta', label: 'Noodles & Pasta', match: m => m.craft_base === 'noodles-pasta' || (!m.craft_base && /noodle|pasta|penne/i.test(m.name)) },
-  { key: 'pizza', label: 'Pizza', match: m => m.craft_base === 'pizza' || (!m.craft_base && m.category === 'Pizza') },
-  { key: 'plate', label: 'Plate', match: m => m.craft_base === 'plate' || (!m.craft_base && /plate/i.test(m.name)) }
+  { key: 'wrap-sandwich', label: 'Wrap & Sandwich', match: m => m.craft_base === 'wrap-sandwich' },
+  { key: 'burger', label: 'Burger', match: m => m.craft_base === 'burger' },
+  { key: 'shawarma', label: 'Shawarma', match: m => m.craft_base === 'shawarma' },
+  { key: 'noodles-pasta', label: 'Noodles & Pasta', match: m => m.craft_base === 'noodles-pasta' },
+  { key: 'pizza', label: 'Pizza', match: m => m.craft_base === 'pizza' },
+  { key: 'plate', label: 'Plate', match: m => m.craft_base === 'plate' }
 ];
 
 export function MealBuilder({ menu, addons, images, busy, onAddMeal }: Props) {
-  const mains = useMemo(() => menu.filter(m => m.meal_role === 'main'), [menu]);
+  const mains = useMemo(() => menu.filter(m => Boolean(m.craft_base)), [menu]);
   const sides = useMemo(() => menu.filter(m => m.meal_role === 'side'), [menu]);
   const drinks = useMemo(() => menu.filter(m => m.meal_role === 'drink'), [menu]);
   const extras = useMemo(() => menu.filter(m => m.meal_role === 'extra'), [menu]);

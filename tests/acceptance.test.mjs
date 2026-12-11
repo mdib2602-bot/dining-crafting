@@ -596,20 +596,46 @@ describe('DineCraft Approved QR & Dining Session Acceptance Tests', () => {
         price: 4200,
         calories: 140,
         proteinG: 14,
-        fiberG: 0
+        fiberG: 0,
+        minutes: 3
       }
     });
     assert.equal(addonRes.status, 201);
 
     const addonsList = (await api('/api/addons')).data;
     const newAddon = addonsList.find(a => a.name === 'Grilled Halloumi Strip');
-    assert.ok(newAddon && newAddon.section === 'protein');
+    assert.ok(newAddon && newAddon.section === 'protein' && newAddon.minutes === 3);
 
     // Update Craft addon
     assert.equal((await api(`/api/admin/addons/${newAddon.id}`, {
       method: 'PATCH', token: adminToken,
-      body: { name: 'Grilled Halloumi Strip', section: 'protein', price: 4500, calories: 145, proteinG: 15, fiberG: 0, active: true }
+      body: { name: 'Grilled Halloumi Strip', section: 'protein', price: 4500, calories: 145, proteinG: 15, fiberG: 0, minutes: 4, active: true }
     })).status, 204);
+
+    // Craft bases isolated across all 6 styles, Main Menu has craft_base === null
+    const allMenu = (await api('/api/menu')).data;
+    const craftStyles = new Set(allMenu.filter(m => m.craft_base).map(m => m.craft_base));
+    for (const style of ['wrap-sandwich', 'burger', 'shawarma', 'noodles-pasta', 'pizza', 'plate']) {
+      assert.ok(craftStyles.has(style), `Missing isolated Craft style ${style}`);
+    }
+    const craftedBurger = allMenu.find(m => m.item_key === 'truffle-brioche-craft-burger');
+    assert.ok(craftedBurger && craftedBurger.craft_base === 'burger');
+
+    // Place crafted order on table-03 and confirm Kitchen receives durationMinutes, addon duration (+4), & craftBase
+    const kitchenToken = await login('kitchen', 'kitchen123');
+    const t3 = (await api('/api/table/table-03')).data;
+    assert.equal((await api('/api/table/table-03/orders', {
+      method: 'POST',
+      body: { sessionId: t3.session, requestId: randomUUID(), items: [{ id: craftedBurger.id, quantity: 1, addonIds: [newAddon.id] }] }
+    })).status, 204);
+
+    const kitchenTickets = (await api('/api/kitchen/orders', { token: kitchenToken })).data;
+    const craftTicket = kitchenTickets.find(o => o.items.some(i => i.name === 'Truffle Brioche Craft Burger'));
+    assert.ok(craftTicket);
+    assert.equal(craftTicket.estimate_minutes, 9 + 4);
+    assert.equal(craftTicket.items[0].durationMinutes, 9);
+    assert.equal(craftTicket.items[0].craftBase, 'burger');
+    assert.match(craftTicket.items[0].addonsSummary, /Grilled Halloumi Strip/);
 
     // Change Customer Dashboard Top Dishes (unlimited choices, e.g. 10 dishes)
     const desiredTop = [

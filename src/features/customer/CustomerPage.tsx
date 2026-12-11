@@ -179,6 +179,7 @@ export function CustomerPage({ tableCode, subView, onNavigate }: Props) {
 
   const orderingLocked = Boolean(table?.paymentConfirmedAt);
   const allOrdersReady = Boolean(table && table.orders.length > 0 && table.orders.every(o => Boolean(o.ready_at)));
+  const mainDishes = useMemo(() => groupDishes(menu.filter(m => !m.craft_base)), [menu]);
   const dishes = useMemo(() => groupDishes(menu), [menu]);
 
   const cartTotals = useMemo(
@@ -445,7 +446,7 @@ export function CustomerPage({ tableCode, subView, onNavigate }: Props) {
       case 'menu':
         return (
           <MenuView
-            dishes={dishes}
+            dishes={mainDishes}
             images={images}
             topDishKeys={topDishKeys}
             categorySlug={subView.category}

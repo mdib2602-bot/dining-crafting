@@ -13,6 +13,7 @@ export type MenuAddon = {
   protein_g: number;
   fiber_g: number;
   section?: AddonSection;
+  minutes?: number;
   active?: boolean;
 };
 export type CompletionStatus = 'early' | 'on_time' | 'late';
@@ -133,6 +134,10 @@ export type KitchenOrder = {
     size: string;
     quantity: number;
     mealGroup: string | null;
+    addonsSummary?: string;
+    durationMinutes?: number | null;
+    capacity?: number | null;
+    craftBase?: CraftBaseType | null;
     stock: number | null;
   }[];
 };

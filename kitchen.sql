@@ -34,6 +34,7 @@ CREATE TABLE menu_addons (
   protein_g integer NOT NULL DEFAULT 0 CHECK (protein_g >= 0),
   fiber_g integer NOT NULL DEFAULT 0 CHECK (fiber_g >= 0),
   section text NOT NULL DEFAULT 'extra',
+  minutes integer NOT NULL DEFAULT 0 CHECK (minutes >= 0),
   active boolean NOT NULL DEFAULT true
 );
 

@@ -32,6 +32,7 @@ const APPLE_PAY_DEMO = process.env.APPLE_PAY_DEMO !== 'false';
 const SCHEMA_EXTRAS_SQL = `
   ALTER TABLE staff_accounts ADD COLUMN IF NOT EXISTS deleted_at timestamptz;
   ALTER TABLE menu_addons ADD COLUMN IF NOT EXISTS section text NOT NULL DEFAULT 'extra';
+  ALTER TABLE menu_addons ADD COLUMN IF NOT EXISTS minutes integer NOT NULL DEFAULT 0;
   ALTER TABLE menu_variants ADD COLUMN IF NOT EXISTS craft_base text;
   CREATE TABLE IF NOT EXISTS app_settings (
     key text PRIMARY KEY,
@@ -42,6 +43,7 @@ const SCHEMA_EXTRAS_SQL = `
   UPDATE menu_variants SET craft_base = 'burger' WHERE item_key = 'craft-burger' AND craft_base IS NULL;
   UPDATE menu_variants SET craft_base = 'shawarma' WHERE item_key = 'craft-shawarma' AND craft_base IS NULL;
   UPDATE menu_variants SET craft_base = 'noodles-pasta' WHERE item_key = 'craft-pasta' AND craft_base IS NULL;
+  UPDATE menu_variants SET craft_base = 'pizza' WHERE item_key = 'craft-pizza' AND craft_base IS NULL;
   UPDATE menu_variants SET craft_base = 'plate' WHERE item_key = 'craft-plate' AND craft_base IS NULL;
   UPDATE menu_addons SET section = 'protein' WHERE section = 'extra' AND name ~* 'chicken|shawarma|brisket|beef|tender';
   UPDATE menu_addons SET section = 'cheese' WHERE section = 'extra' AND name ~* 'mozzarella|cheddar|cheese';
@@ -68,20 +70,22 @@ const CRAFT_ADDONS_SQL = `
 `;
 
 const CRAFT_BASES_SQL = `
-  INSERT INTO menu_variants (item_key, category, name, description, size, price, unit_cost_minor, calories, protein_g, fiber_g, minutes, capacity, stock, meal_role, active)
-  SELECT v.item_key, v.category, v.name, v.description, v.size, v.price, v.unit_cost_minor, v.calories, v.protein_g, v.fiber_g, v.minutes, v.capacity, v.stock, 'main', true
+  INSERT INTO menu_variants (item_key, category, name, description, size, price, unit_cost_minor, calories, protein_g, fiber_g, minutes, capacity, stock, meal_role, craft_base, active)
+  SELECT v.item_key, v.category, v.name, v.description, v.size, v.price, v.unit_cost_minor, v.calories, v.protein_g, v.fiber_g, v.minutes, v.capacity, v.stock, 'main', v.craft_base, true
   FROM (VALUES
-    ('artisan-wrap', 'Sandwiches', 'Artisan Tortilla Wrap', 'Warm toasted wrap base ready for your favorite proteins and sauces.', 'Regular', 15500, 5400, 440, 22, 4, 8, 6, 30),
-    ('artisan-wrap', 'Sandwiches', 'Artisan Tortilla Wrap', 'Warm toasted wrap base ready for your favorite proteins and sauces.', 'Large', 19500, 6800, 580, 30, 6, 8, 6, 30),
-    ('craft-burger', 'Sandwiches', 'Brioche Craft Burger', 'Toasted brioche bun with melted cheddar base ready to customize.', 'Regular', 19500, 6800, 610, 32, 3, 10, 5, 30),
-    ('craft-burger', 'Sandwiches', 'Brioche Craft Burger', 'Toasted brioche bun with melted cheddar base ready to customize.', 'Large', 24500, 8600, 820, 46, 4, 10, 5, 30),
-    ('craft-shawarma', 'Sandwiches', 'Levantine Shawarma Wrap', 'Spiced garlic flatbread wrap ready for shawarma, pickles, and sauces.', 'Regular', 17500, 6100, 520, 30, 3, 8, 6, 30),
-    ('craft-shawarma', 'Sandwiches', 'Levantine Shawarma Wrap', 'Spiced garlic flatbread wrap ready for shawarma, pickles, and sauces.', 'Large', 22500, 7900, 710, 42, 4, 8, 6, 30),
-    ('craft-pasta', 'Sandwiches', 'Noodles & Penne Bowl', 'Al dente pasta or wok noodles tossed in light herb butter.', 'Regular', 18500, 6500, 540, 18, 4, 9, 6, 30),
-    ('craft-pasta', 'Sandwiches', 'Noodles & Penne Bowl', 'Al dente pasta or wok noodles tossed in light herb butter.', 'Large', 23500, 8200, 720, 24, 6, 9, 6, 30),
-    ('craft-plate', 'Sandwiches', 'Custom Grill Plate', 'Open platter with herb rice, greens, and warm flatbread.', 'Regular', 21000, 7350, 590, 34, 5, 11, 5, 30),
-    ('craft-plate', 'Sandwiches', 'Custom Grill Plate', 'Open platter with herb rice, greens, and warm flatbread.', 'Large', 26500, 9275, 780, 48, 7, 11, 5, 30)
-  ) AS v(item_key, category, name, description, size, price, unit_cost_minor, calories, protein_g, fiber_g, minutes, capacity, stock)
+    ('artisan-wrap', 'Sandwiches', 'Artisan Tortilla Wrap', 'Warm toasted wrap base ready for your favorite proteins and sauces.', 'Regular', 15500, 5400, 440, 22, 4, 8, 6, 30, 'wrap-sandwich'),
+    ('artisan-wrap', 'Sandwiches', 'Artisan Tortilla Wrap', 'Warm toasted wrap base ready for your favorite proteins and sauces.', 'Large', 19500, 6800, 580, 30, 6, 8, 6, 30, 'wrap-sandwich'),
+    ('craft-burger', 'Sandwiches', 'Brioche Craft Burger', 'Toasted brioche bun with melted cheddar base ready to customize.', 'Regular', 19500, 6800, 610, 32, 3, 10, 5, 30, 'burger'),
+    ('craft-burger', 'Sandwiches', 'Brioche Craft Burger', 'Toasted brioche bun with melted cheddar base ready to customize.', 'Large', 24500, 8600, 820, 46, 4, 10, 5, 30, 'burger'),
+    ('craft-shawarma', 'Sandwiches', 'Levantine Shawarma Wrap', 'Spiced garlic flatbread wrap ready for shawarma, pickles, and sauces.', 'Regular', 17500, 6100, 520, 30, 3, 8, 6, 30, 'shawarma'),
+    ('craft-shawarma', 'Sandwiches', 'Levantine Shawarma Wrap', 'Spiced garlic flatbread wrap ready for shawarma, pickles, and sauces.', 'Large', 22500, 7900, 710, 42, 4, 8, 6, 30, 'shawarma'),
+    ('craft-pasta', 'Sandwiches', 'Noodles & Penne Bowl', 'Al dente pasta or wok noodles tossed in light herb butter.', 'Regular', 18500, 6500, 540, 18, 4, 9, 6, 30, 'noodles-pasta'),
+    ('craft-pasta', 'Sandwiches', 'Noodles & Penne Bowl', 'Al dente pasta or wok noodles tossed in light herb butter.', 'Large', 23500, 8200, 720, 24, 6, 9, 6, 30, 'noodles-pasta'),
+    ('craft-pizza', 'Pizza', 'Sourdough Craft Pizza Base', 'Hand-stretched stone-baked sourdough crust ready for your toppings.', 'Regular', 19000, 6650, 560, 22, 4, 10, 4, 30, 'pizza'),
+    ('craft-pizza', 'Pizza', 'Sourdough Craft Pizza Base', '14-inch stone-baked sourdough crust ready for your toppings.', 'Large', 25000, 8750, 790, 31, 6, 12, 4, 30, 'pizza'),
+    ('craft-plate', 'Sandwiches', 'Custom Grill Plate', 'Open platter with herb rice, greens, and warm flatbread.', 'Regular', 21000, 7350, 590, 34, 5, 11, 5, 30, 'plate'),
+    ('craft-plate', 'Sandwiches', 'Custom Grill Plate', 'Open platter with herb rice, greens, and warm flatbread.', 'Large', 26500, 9275, 780, 48, 7, 11, 5, 30, 'plate')
+  ) AS v(item_key, category, name, description, size, price, unit_cost_minor, calories, protein_g, fiber_g, minutes, capacity, stock, craft_base)
   WHERE NOT EXISTS (
     SELECT 1 FROM menu_variants m WHERE m.item_key = v.item_key AND m.size = v.size
   );
@@ -640,7 +644,7 @@ app.get('/api/menu', async (_, res) => {
 
 app.get('/api/addons', async (_, res) => {
   const { rows } = await db.query(
-    'SELECT id, name, price, calories, protein_g, fiber_g, section FROM menu_addons WHERE active = true ORDER BY id'
+    'SELECT id, name, price, calories, protein_g, fiber_g, section, minutes FROM menu_addons WHERE active = true ORDER BY id'
   );
   res.json(rows);
 });
@@ -824,6 +828,15 @@ app.post('/api/table/:tableCode/orders', async (req, res) => {
       const variant = byId.get(variantId);
       estimate += Math.ceil(qty / variant.capacity) * variant.minutes;
     }
+    for (const item of items) {
+      const uniqueAddonIds = [...new Set(item.addonIds ?? [])];
+      for (const aId of uniqueAddonIds) {
+        const addon = addonsById.get(aId);
+        if (addon && Number(addon.minutes) > 0) {
+          estimate += Number(addon.minutes) * item.quantity;
+        }
+      }
+    }
 
     const { rows: [order] } = await client.query(
       'INSERT INTO orders(session_id, qr_token, device_id, request_id, estimate_minutes) VALUES ($1, $2, $3, $4, $5) RETURNING id',
@@ -994,6 +1007,10 @@ app.get('/api/kitchen/orders', requireRole('kitchen'), async (_, res) => {
               'size', i.portion_size,
               'quantity', i.quantity,
               'mealGroup', i.meal_group,
+              'addonsSummary', i.addons_summary,
+              'durationMinutes', mv.minutes,
+              'capacity', mv.capacity,
+              'craftBase', mv.craft_base,
               'stock', mv.stock
             ) ORDER BY i.id) AS items
      FROM orders o
@@ -1393,7 +1410,7 @@ app.get('/api/admin/overview', requireRole('admin'), async (_, res) => {
     db.query('SELECT id, label, qr_slug, current_qr_token, qr_rotated_at, active FROM dining_tables ORDER BY id'),
     db.query('SELECT id, name, username, role, active, created_at FROM staff_accounts WHERE deleted_at IS NULL ORDER BY id'),
     db.query('SELECT id, name, username, role, deleted_at, created_at FROM staff_accounts WHERE deleted_at IS NOT NULL ORDER BY deleted_at DESC, id DESC'),
-    db.query('SELECT id, name, price, calories, protein_g, fiber_g, section, active FROM menu_addons ORDER BY section, id'),
+    db.query('SELECT id, name, price, calories, protein_g, fiber_g, section, minutes, active FROM menu_addons ORDER BY section, id'),
     db.query(
       `SELECT mv.item_key, COALESCE(SUM(oi.quantity), 0)::int AS qty
        FROM menu_variants mv
@@ -1475,6 +1492,7 @@ app.post('/api/admin/menu', requireRole('admin'), async (req, res) => {
 
   io.emit('menu:changed');
   emitStaff('admin');
+  emitStaff('kitchen');
   emitStaff('administration');
   res.status(201).json({ ok: true });
 });
@@ -1521,13 +1539,32 @@ app.patch('/api/admin/menu/:id', requireRole('admin'), async (req, res) => {
     await pinDishInTopDishes(updated.item_key, pinToTopDishes);
   }
 
+  // Recompute duration estimate on unstarted waiting kitchen tickets containing this variant.
+  await db.query(
+    `UPDATE orders o
+     SET estimate_minutes = GREATEST(1, COALESCE((
+       SELECT SUM(CEIL(q.total_qty::numeric / GREATEST(mv.capacity, 1)) * mv.minutes)::int
+       FROM (
+         SELECT oi.variant_id, SUM(oi.quantity)::int AS total_qty
+         FROM order_items oi
+         WHERE oi.order_id = o.id AND oi.variant_id IS NOT NULL
+         GROUP BY oi.variant_id
+       ) q
+       JOIN menu_variants mv ON mv.id = q.variant_id
+     ), o.estimate_minutes))
+     WHERE o.started_at IS NULL AND o.ready_at IS NULL
+       AND EXISTS (SELECT 1 FROM order_items oi WHERE oi.order_id = o.id AND oi.variant_id = $1)`,
+    [updated.id]
+  );
+
   io.emit('menu:changed');
   emitStaff('admin');
+  emitStaff('kitchen');
   res.sendStatus(204);
 });
 
 app.post('/api/admin/addons', requireRole('admin'), async (req, res) => {
-  const { name, section, price, calories, proteinG, fiberG } = req.body ?? {};
+  const { name, section, price, calories, proteinG, fiberG, minutes = 0 } = req.body ?? {};
   const cleanName = typeof name === 'string' ? name.trim().replace(/\s+/g, ' ') : '';
   if (
     cleanName.length < 2 || cleanName.length > 60
@@ -1536,14 +1573,15 @@ app.post('/api/admin/addons', requireRole('admin'), async (req, res) => {
     || !Number.isInteger(calories) || calories < 0 || calories > 5_000
     || !Number.isInteger(proteinG) || proteinG < 0 || proteinG > 300
     || !Number.isInteger(fiberG) || fiberG < 0 || fiberG > 100
+    || !Number.isInteger(minutes) || minutes < 0 || minutes > 60
   ) {
-    fail(400, 'Enter valid ingredient name (2-60 chars), section, price, and nutrition values.');
+    fail(400, 'Enter valid ingredient name (2-60 chars), section, price, nutrition, and duration (0-60 min).');
   }
   try {
     await db.query(
-      `INSERT INTO menu_addons (name, section, price, calories, protein_g, fiber_g, active)
-       VALUES ($1, $2, $3, $4, $5, $6, true)`,
-      [cleanName, section, price, calories, proteinG, fiberG]
+      `INSERT INTO menu_addons (name, section, price, calories, protein_g, fiber_g, minutes, active)
+       VALUES ($1, $2, $3, $4, $5, $6, $7, true)`,
+      [cleanName, section, price, calories, proteinG, fiberG, minutes]
     );
   } catch (err) {
     if (err.code === '23505') fail(409, 'An ingredient with that name already exists.');
@@ -1551,12 +1589,13 @@ app.post('/api/admin/addons', requireRole('admin'), async (req, res) => {
   }
   io.emit('menu:changed');
   emitStaff('admin');
+  emitStaff('kitchen');
   res.status(201).json({ ok: true });
 });
 
 app.patch('/api/admin/addons/:id', requireRole('admin'), async (req, res) => {
   if (!/^\d+$/.test(req.params.id)) fail(400, 'Invalid ingredient id.');
-  const { name, section, price, calories, proteinG, fiberG, active } = req.body ?? {};
+  const { name, section, price, calories, proteinG, fiberG, minutes = 0, active } = req.body ?? {};
   const cleanName = typeof name === 'string' ? name.trim().replace(/\s+/g, ' ') : '';
   if (
     cleanName.length < 2 || cleanName.length > 60
@@ -1565,6 +1604,7 @@ app.patch('/api/admin/addons/:id', requireRole('admin'), async (req, res) => {
     || !Number.isInteger(calories) || calories < 0 || calories > 5_000
     || !Number.isInteger(proteinG) || proteinG < 0 || proteinG > 300
     || !Number.isInteger(fiberG) || fiberG < 0 || fiberG > 100
+    || !Number.isInteger(minutes) || minutes < 0 || minutes > 60
     || typeof active !== 'boolean'
   ) {
     fail(400, 'Invalid ingredient update values.');
@@ -1572,9 +1612,9 @@ app.patch('/api/admin/addons/:id', requireRole('admin'), async (req, res) => {
   try {
     const { rowCount } = await db.query(
       `UPDATE menu_addons
-       SET name = $2, section = $3, price = $4, calories = $5, protein_g = $6, fiber_g = $7, active = $8
+       SET name = $2, section = $3, price = $4, calories = $5, protein_g = $6, fiber_g = $7, minutes = $8, active = $9
        WHERE id = $1`,
-      [Number(req.params.id), cleanName, section, price, calories, proteinG, fiberG, active]
+      [Number(req.params.id), cleanName, section, price, calories, proteinG, fiberG, minutes, active]
     );
     if (!rowCount) fail(404, 'Ingredient not found.');
   } catch (err) {
@@ -1583,6 +1623,7 @@ app.patch('/api/admin/addons/:id', requireRole('admin'), async (req, res) => {
   }
   io.emit('menu:changed');
   emitStaff('admin');
+  emitStaff('kitchen');
   res.sendStatus(204);
 });
 

@@ -315,6 +315,7 @@ function AdminConsole({
   const [addonCal, setAddonCal] = useState('160');
   const [addonProt, setAddonProt] = useState('24');
   const [addonFiber, setAddonFiber] = useState('0');
+  const [addonMinutes, setAddonMinutes] = useState('0');
   const [editingAddon, setEditingAddon] = useState<MenuAddon | null>(null);
 
   // Top Dishes & Pictures draft state
@@ -502,11 +503,13 @@ function AdminConsole({
           price: Math.round(Number(addonPriceTry) * 100),
           calories: Number(addonCal),
           proteinG: Number(addonProt),
-          fiberG: Number(addonFiber)
+          fiberG: Number(addonFiber),
+          minutes: Number(addonMinutes)
         }
       });
       setNotice(`Added Craft ingredient "${addonName.trim()}".`);
       setAddonName('');
+      setAddonMinutes('0');
       await loadOverview();
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Could not add Craft ingredient.');
@@ -532,6 +535,7 @@ function AdminConsole({
           calories: editingAddon.calories,
           proteinG: editingAddon.protein_g,
           fiberG: editingAddon.fiber_g,
+          minutes: editingAddon.minutes ?? 0,
           active: editingAddon.active ?? true
         }
       });
@@ -743,28 +747,8 @@ function AdminConsole({
   }
 
   const regularMenu = useMemo(() => (data?.menu ?? []).filter(m => !m.craft_base), [data]);
-  const matchesCraftStyle = useCallback((style: CraftBaseType, m: MenuVariant) => {
-    if (m.meal_role !== 'main') return false;
-    if (m.craft_base) return m.craft_base === style;
-    switch (style) {
-      case 'wrap-sandwich':
-        return m.category === 'Sandwiches' && /wrap|sandwich|melt/i.test(m.name) && !/shawarma/i.test(m.name);
-      case 'burger':
-        return /burger/i.test(m.name);
-      case 'shawarma':
-        return /shawarma/i.test(m.name);
-      case 'noodles-pasta':
-        return /noodle|pasta|penne/i.test(m.name);
-      case 'pizza':
-        return m.category === 'Pizza';
-      case 'plate':
-        return /plate/i.test(m.name);
-    }
-  }, []);
-  const craftBases = useMemo(
-    () => (data?.menu ?? []).filter(m => CRAFT_STYLE_OPTIONS.some(s => matchesCraftStyle(s.type, m))),
-    [data, matchesCraftStyle]
-  );
+  const matchesCraftStyle = useCallback((style: CraftBaseType, m: MenuVariant) => m.craft_base === style, []);
+  const craftBases = useMemo(() => (data?.menu ?? []).filter(m => Boolean(m.craft_base)), [data]);
   const dishCatalogGroups = useMemo(() => {
     const map = new Map<string, { itemKey: string; name: string; category: Category; craftBase?: CraftBaseType | null; variants: MenuVariant[] }>();
     for (const v of data?.menu ?? []) {
@@ -963,7 +947,7 @@ function AdminConsole({
                 </div>
                 <div className="form-grid">
                   <label>
-                    Prep time (minutes)
+                    Duration time (minutes)
                     <input type="number" min="1" max="180" value={newMinutes} required onChange={e => setNewMinutes(e.target.value)} />
                   </label>
                   <label>
@@ -1114,7 +1098,7 @@ function AdminConsole({
                   </div>
                   <div className="form-grid">
                     <label>
-                      Prep minutes
+                      Duration time (minutes)
                       <input
                         type="number"
                         min="1"
@@ -1378,7 +1362,7 @@ function AdminConsole({
                       <input type="number" min="0" value={editing.fiber_g} required onChange={e => setEditing({ ...editing, fiber_g: Number(e.target.value) })} />
                     </label>
                     <label>
-                      Prep minutes
+                      Duration time (minutes)
                       <input type="number" min="1" max="180" value={editing.minutes} required onChange={e => setEditing({ ...editing, minutes: Number(e.target.value) })} />
                     </label>
                     <label>
@@ -1491,7 +1475,7 @@ function AdminConsole({
                     <input type="number" min="0" max="200" value={craftFiber} required onChange={e => setCraftFiber(e.target.value)} />
                   </label>
                   <label>
-                    Prep minutes
+                    Duration time (minutes)
                     <input type="number" min="1" max="180" value={craftMinutes} required onChange={e => setCraftMinutes(e.target.value)} />
                   </label>
                   <label>
@@ -1539,6 +1523,7 @@ function AdminConsole({
                               <th>Size</th>
                               <th>Price</th>
                               <th>Nutrition</th>
+                              <th>Duration / Cap</th>
                               <th>Status</th>
                               <th>Action</th>
                             </tr>
@@ -1556,6 +1541,9 @@ function AdminConsole({
                                 <td>{money(item.price)}</td>
                                 <td>
                                   {item.calories} kcal · {item.protein_g}g P · {item.fiber_g}g F
+                                </td>
+                                <td>
+                                  {item.minutes} min / {item.capacity} batch
                                 </td>
                                 <td>{item.active ? 'Active' : 'Hidden'}</td>
                                 <td>
@@ -1671,6 +1659,10 @@ function AdminConsole({
                 Fiber (g)
                 <input type="number" min="0" max="100" value={addonFiber} required onChange={e => setAddonFiber(e.target.value)} />
               </label>
+              <label>
+                Duration time (min)
+                <input type="number" min="0" max="60" value={addonMinutes} required onChange={e => setAddonMinutes(e.target.value)} />
+              </label>
               <button type="submit" disabled={busy}>
                 Add Craft ingredient
               </button>
@@ -1747,6 +1739,17 @@ function AdminConsole({
                   />
                 </label>
                 <label>
+                  Duration time (min)
+                  <input
+                    type="number"
+                    min="0"
+                    max="60"
+                    value={editingAddon.minutes ?? 0}
+                    required
+                    onChange={e => setEditingAddon({ ...editingAddon, minutes: Number(e.target.value) })}
+                  />
+                </label>
+                <label>
                   Visibility
                   <select
                     value={String(editingAddon.active ?? true)}
@@ -1789,6 +1792,7 @@ function AdminConsole({
                               <th>Ingredient</th>
                               <th>Price</th>
                               <th>Macros per serving</th>
+                              <th>Duration</th>
                               <th>Status</th>
                               <th>Action</th>
                             </tr>
@@ -1801,6 +1805,7 @@ function AdminConsole({
                                 <td>
                                   {addon.calories} kcal · {addon.protein_g}g P · {addon.fiber_g}g F
                                 </td>
+                                <td>{addon.minutes ? `+${addon.minutes} min` : '0 min'}</td>
                                 <td>{addon.active === false ? 'Hidden' : 'Active'}</td>
                                 <td>
                                   <button type="button" className="ghost-btn" onClick={() => setEditingAddon({ ...addon })}>
