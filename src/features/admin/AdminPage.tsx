@@ -17,6 +17,7 @@ import type {
   StaffUser
 } from '../../shared/types';
 import { StaffLayout } from '../staff/StaffLayout';
+import type { AdminTab } from '../../main';
 
 function TableQrCard({
   label,
@@ -243,8 +244,34 @@ function validatePasscodeClient(passcode: string, username = ''): string | null 
   return null;
 }
 
-function AdminConsole({ token, currentUser }: { token: string; currentUser: StaffUser }) {
-  const [tab, setTab] = useState<'menu' | 'craft' | 'showcase' | 'tables' | 'staff'>('menu');
+function AdminConsole({
+  token,
+  currentUser,
+  initialTab = 'menu',
+  onNavigate
+}: {
+  token: string;
+  currentUser: StaffUser;
+  initialTab?: AdminTab;
+  onNavigate: (path: string) => void;
+}) {
+  const [tab, setTab] = useState<AdminTab>(initialTab);
+  useEffect(() => {
+    setTab(initialTab);
+  }, [initialTab]);
+
+  function openAdminPage(next: AdminTab) {
+    setTab(next);
+    setEditing(null);
+    const routeMap: Record<AdminTab, string> = {
+      menu: '/admin/main-menu',
+      craft: '/admin/craft-menu',
+      showcase: '/admin/top-dishes',
+      tables: '/admin/tables',
+      staff: '/admin/staff'
+    };
+    onNavigate(routeMap[next]);
+  }
   const [data, setData] = useState<AdminOverview | null>(null);
   const [editing, setEditing] = useState<(MenuVariant & { imageUrl?: string }) | null>(null);
   const [error, setError] = useState('');
@@ -335,9 +362,27 @@ function AdminConsole({ token, currentUser }: { token: string; currentUser: Staf
       void loadOverview();
     });
     const regularMenu = useMemo(() => (data?.menu ?? []).filter(m => !m.craft_base), [data]);
+  const matchesCraftStyle = useCallback((style: CraftBaseType, m: MenuVariant) => {
+    if (m.meal_role !== 'main') return false;
+    if (m.craft_base) return m.craft_base === style;
+    switch (style) {
+      case 'wrap-sandwich':
+        return m.category === 'Sandwiches' && /wrap|sandwich|melt/i.test(m.name) && !/shawarma/i.test(m.name);
+      case 'burger':
+        return /burger/i.test(m.name);
+      case 'shawarma':
+        return /shawarma/i.test(m.name);
+      case 'noodles-pasta':
+        return /noodle|pasta|penne/i.test(m.name);
+      case 'pizza':
+        return m.category === 'Pizza';
+      case 'plate':
+        return /plate/i.test(m.name);
+    }
+  }, []);
   const craftBases = useMemo(
-    () => (data?.menu ?? []).filter(m => Boolean(m.craft_base) || m.category === 'Pizza'),
-    [data]
+    () => (data?.menu ?? []).filter(m => CRAFT_STYLE_OPTIONS.some(s => matchesCraftStyle(s.type, m))),
+    [data, matchesCraftStyle]
   );
   const dishCatalogGroups = useMemo(() => {
     const map = new Map<string, { itemKey: string; name: string; category: Category; craftBase?: CraftBaseType | null; variants: MenuVariant[] }>();
@@ -712,9 +757,27 @@ function AdminConsole({ token, currentUser }: { token: string; currentUser: Staf
   }
 
   const regularMenu = useMemo(() => (data?.menu ?? []).filter(m => !m.craft_base), [data]);
+  const matchesCraftStyle = useCallback((style: CraftBaseType, m: MenuVariant) => {
+    if (m.meal_role !== 'main') return false;
+    if (m.craft_base) return m.craft_base === style;
+    switch (style) {
+      case 'wrap-sandwich':
+        return m.category === 'Sandwiches' && /wrap|sandwich|melt/i.test(m.name) && !/shawarma/i.test(m.name);
+      case 'burger':
+        return /burger/i.test(m.name);
+      case 'shawarma':
+        return /shawarma/i.test(m.name);
+      case 'noodles-pasta':
+        return /noodle|pasta|penne/i.test(m.name);
+      case 'pizza':
+        return m.category === 'Pizza';
+      case 'plate':
+        return /plate/i.test(m.name);
+    }
+  }, []);
   const craftBases = useMemo(
-    () => (data?.menu ?? []).filter(m => Boolean(m.craft_base) || m.category === 'Pizza'),
-    [data]
+    () => (data?.menu ?? []).filter(m => CRAFT_STYLE_OPTIONS.some(s => matchesCraftStyle(s.type, m))),
+    [data, matchesCraftStyle]
   );
   const dishCatalogGroups = useMemo(() => {
     const map = new Map<string, { itemKey: string; name: string; category: Category; craftBase?: CraftBaseType | null; variants: MenuVariant[] }>();
@@ -755,19 +818,19 @@ function AdminConsole({ token, currentUser }: { token: string; currentUser: Staf
       )}
 
       <div className="subnav" role="tablist">
-        <button type="button" aria-pressed={tab === 'menu'} onClick={() => setTab('menu')}>
-          Menu, Nutrition & Prep
+        <button type="button" aria-pressed={tab === 'menu'} onClick={() => openAdminPage('menu')}>
+          1. Main Menu
         </button>
-        <button type="button" aria-pressed={tab === 'craft'} onClick={() => setTab('craft')}>
-          Craft Your Meal
+        <button type="button" aria-pressed={tab === 'craft'} onClick={() => openAdminPage('craft')}>
+          2. Craft Menu
         </button>
-        <button type="button" aria-pressed={tab === 'showcase'} onClick={() => setTab('showcase')}>
+        <button type="button" aria-pressed={tab === 'showcase'} onClick={() => openAdminPage('showcase')}>
           Top Dishes & Pictures
         </button>
-        <button type="button" aria-pressed={tab === 'tables'} onClick={() => setTab('tables')}>
+        <button type="button" aria-pressed={tab === 'tables'} onClick={() => openAdminPage('tables')}>
           Table QR Codes
         </button>
-        <button type="button" aria-pressed={tab === 'staff'} onClick={() => setTab('staff')}>
+        <button type="button" aria-pressed={tab === 'staff'} onClick={() => openAdminPage('staff')}>
           Staff Accounts
         </button>
       </div>
@@ -779,7 +842,22 @@ function AdminConsole({ token, currentUser }: { token: string; currentUser: Staf
       ) : tab === 'menu' ? (
         <div className="stack">
           <article className="panel-card">
-            <p className="eyebrow">ADD MENU VARIANT</p>
+            <div className="catalog-head" style={{ marginBottom: 0 }}>
+              <div>
+                <p className="eyebrow">PAGE 1 OF 2 · MAIN MENU</p>
+                <h2>Main Menu Dishes &amp; Portion Sizes</h2>
+                <p className="muted small">
+                  Add and organize regular dishes for Customer Browse Menu. Looking for Craft bases, 6 styles, or proteins?
+                </p>
+              </div>
+              <button type="button" className="ghost-btn" onClick={() => openAdminPage('craft')}>
+                Switch to Page 2: Craft Menu &rarr;
+              </button>
+            </div>
+          </article>
+
+          <article className="panel-card">
+            <p className="eyebrow">ADD MAIN MENU ITEM</p>
             <h2>New dish or portion size</h2>
             <p className="muted small">
               Organized into 3 simple steps: dish identity &amp; pricing, nutrition macros, and kitchen prep settings.
@@ -1217,6 +1295,141 @@ function AdminConsole({ token, currentUser }: { token: string; currentUser: Staf
       ) : tab === 'craft' ? (
         <div className="stack">
           <article className="panel-card">
+            <div className="catalog-head" style={{ marginBottom: 0 }}>
+              <div>
+                <p className="eyebrow">PAGE 2 OF 2 · CRAFT MENU</p>
+                <h2>Craft Your Meal — 6 Base Styles &amp; Ingredients</h2>
+                <p className="muted small">
+                  Manage everything customers see inside Craft Your Meal (Wrap &amp; Sandwich, Burger, Shawarma, Noodles &amp; Pasta, Pizza, Plate + Proteins &amp; Add-ons).
+                </p>
+              </div>
+              <button type="button" className="ghost-btn" onClick={() => openAdminPage('menu')}>
+                &larr; Switch to Page 1: Main Menu
+              </button>
+            </div>
+          </article>
+
+          {editing && (
+            <article className="panel-card alert-panel">
+              <p className="eyebrow">EDITING CRAFT BASE #{editing.id}</p>
+              <h2>
+                {editing.name} ({editing.size})
+              </h2>
+              <form className="form-sections" onSubmit={e => void saveMenuEdit(e)}>
+                <div className="form-section">
+                  <div className="form-section-head">
+                    <span className="form-section-step">1</span>
+                    <div>
+                      <h3>Craft Base, Style &amp; Price</h3>
+                    </div>
+                  </div>
+                  <div className="form-grid">
+                    <label>
+                      Base name
+                      <input value={editing.name} minLength={2} maxLength={80} required onChange={e => setEditing({ ...editing, name: e.target.value })} />
+                    </label>
+                    <label>
+                      Craft style
+                      <select
+                        value={editing.craft_base ?? (editing.category === 'Pizza' ? 'pizza' : 'wrap-sandwich')}
+                        onChange={e => {
+                          const nextStyle = e.target.value as CraftBaseType;
+                          const styleMeta = CRAFT_STYLE_OPTIONS.find(s => s.type === nextStyle);
+                          setEditing({
+                            ...editing,
+                            craft_base: nextStyle,
+                            category: styleMeta?.defaultCategory ?? editing.category
+                          });
+                        }}
+                      >
+                        {CRAFT_STYLE_OPTIONS.map(opt => (
+                          <option key={opt.type} value={opt.type}>
+                            {opt.label}
+                          </option>
+                        ))}
+                      </select>
+                    </label>
+                    <label>
+                      Portion / Size
+                      <input value={editing.size} maxLength={30} required onChange={e => setEditing({ ...editing, size: e.target.value })} />
+                    </label>
+                    <label>
+                      Price (minor kuruş)
+                      <input
+                        type="number"
+                        min="0"
+                        value={editing.price}
+                        required
+                        onChange={e => setEditing({ ...editing, price: Number(e.target.value) })}
+                      />
+                      <span className="field-hint">{money(editing.price)}</span>
+                    </label>
+                    <label>
+                      Visibility
+                      <select
+                        value={String(editing.active ?? true)}
+                        onChange={e => setEditing({ ...editing, active: e.target.value === 'true' })}
+                      >
+                        <option value="true">Active in Craft</option>
+                        <option value="false">Hidden</option>
+                      </select>
+                    </label>
+                    <label className="span-2">
+                      Base photo
+                      <PhotoField
+                        value={editing.imageUrl ?? resolveItemImage(data.images ?? {}, editing) ?? ''}
+                        fallbackUrl={imagesDraft.categories?.[editing.category] ?? imagesDraft.defaultItem}
+                        onChange={url => setEditing({ ...editing, imageUrl: url })}
+                        onError={setError}
+                      />
+                    </label>
+                  </div>
+                </div>
+
+                <div className="form-section">
+                  <div className="form-section-head">
+                    <span className="form-section-step">2</span>
+                    <div>
+                      <h3>Nutrition &amp; Prep</h3>
+                    </div>
+                  </div>
+                  <div className="form-grid">
+                    <label>
+                      Calories (kcal)
+                      <input type="number" min="0" value={editing.calories} required onChange={e => setEditing({ ...editing, calories: Number(e.target.value) })} />
+                    </label>
+                    <label>
+                      Protein (g)
+                      <input type="number" min="0" value={editing.protein_g} required onChange={e => setEditing({ ...editing, protein_g: Number(e.target.value) })} />
+                    </label>
+                    <label>
+                      Fiber (g)
+                      <input type="number" min="0" value={editing.fiber_g} required onChange={e => setEditing({ ...editing, fiber_g: Number(e.target.value) })} />
+                    </label>
+                    <label>
+                      Prep minutes
+                      <input type="number" min="1" max="180" value={editing.minutes} required onChange={e => setEditing({ ...editing, minutes: Number(e.target.value) })} />
+                    </label>
+                    <label>
+                      Batch capacity
+                      <input type="number" min="1" max="100" value={editing.capacity} required onChange={e => setEditing({ ...editing, capacity: Number(e.target.value) })} />
+                    </label>
+                  </div>
+                </div>
+
+                <div className="inline-actions">
+                  <button type="submit" disabled={busy}>
+                    Save Craft base
+                  </button>
+                  <button type="button" className="ghost-btn" onClick={() => setEditing(null)}>
+                    Cancel
+                  </button>
+                </div>
+              </form>
+            </article>
+          )}
+
+          <article className="panel-card">
             <p className="eyebrow">CRAFT SECTION · STEP 1 BASES</p>
             <h2>Add Craft Base (Wrap, Burger, Shawarma, Pasta, Pizza, Plate)</h2>
             <p className="muted small">
@@ -1340,11 +1553,7 @@ function AdminConsole({ token, currentUser }: { token: string; currentUser: Staf
             <h2>Existing Craft Meal Bases ({craftBases.length})</h2>
             <div className="catalog-category-list">
               {CRAFT_STYLE_OPTIONS.map(styleOpt => {
-                const items = craftBases.filter(m =>
-                  styleOpt.type === 'pizza'
-                    ? m.craft_base === 'pizza' || (!m.craft_base && m.category === 'Pizza')
-                    : m.craft_base === styleOpt.type
-                );
+                const items = craftBases.filter(m => matchesCraftStyle(styleOpt.type, m));
                 if (items.length === 0) return null;
                 return (
                   <section key={styleOpt.type} className="catalog-category-block">
@@ -1382,6 +1591,21 @@ function AdminConsole({ token, currentUser }: { token: string; currentUser: Staf
                                 <td>{item.active ? 'Active' : 'Hidden'}</td>
                                 <td>
                                   <div className="inline-actions">
+                                    <button
+                                      type="button"
+                                      className="ghost-btn"
+                                      disabled={busy}
+                                      onClick={() => {
+                                        setEditing({
+                                          ...item,
+                                          craft_base: item.craft_base ?? styleOpt.type,
+                                          imageUrl: resolveItemImage(data.images ?? {}, item) ?? ''
+                                        });
+                                        window.scrollTo({ top: 0, behavior: 'smooth' });
+                                      }}
+                                    >
+                                      Edit
+                                    </button>
                                     <button
                                       type="button"
                                       className="ghost-btn"
@@ -2001,9 +2225,27 @@ function AdminConsole({ token, currentUser }: { token: string; currentUser: Staf
                   {data.staff.map(acc => {
                     const isSelf = Number(acc.id) === currentUser.id;
                     const regularMenu = useMemo(() => (data?.menu ?? []).filter(m => !m.craft_base), [data]);
+  const matchesCraftStyle = useCallback((style: CraftBaseType, m: MenuVariant) => {
+    if (m.meal_role !== 'main') return false;
+    if (m.craft_base) return m.craft_base === style;
+    switch (style) {
+      case 'wrap-sandwich':
+        return m.category === 'Sandwiches' && /wrap|sandwich|melt/i.test(m.name) && !/shawarma/i.test(m.name);
+      case 'burger':
+        return /burger/i.test(m.name);
+      case 'shawarma':
+        return /shawarma/i.test(m.name);
+      case 'noodles-pasta':
+        return /noodle|pasta|penne/i.test(m.name);
+      case 'pizza':
+        return m.category === 'Pizza';
+      case 'plate':
+        return /plate/i.test(m.name);
+    }
+  }, []);
   const craftBases = useMemo(
-    () => (data?.menu ?? []).filter(m => Boolean(m.craft_base) || m.category === 'Pizza'),
-    [data]
+    () => (data?.menu ?? []).filter(m => CRAFT_STYLE_OPTIONS.some(s => matchesCraftStyle(s.type, m))),
+    [data, matchesCraftStyle]
   );
   const dishCatalogGroups = useMemo(() => {
     const map = new Map<string, { itemKey: string; name: string; category: Category; craftBase?: CraftBaseType | null; variants: MenuVariant[] }>();
@@ -2196,15 +2438,15 @@ function AdminConsole({ token, currentUser }: { token: string; currentUser: Staf
   );
 }
 
-export function AdminPage({ onNavigate }: { onNavigate: (path: string) => void }) {
+export function AdminPage({ initialTab = 'menu', onNavigate }: { initialTab?: AdminTab; onNavigate: (path: string) => void }) {
   return (
     <StaffLayout
       requiredRole="admin"
       title="Menu, QR & Staff Admin"
-      subtitle="Manage menu items, pricing, nutrition profiles, batch prep times, scannable table QR codes, and staff accounts."
+      subtitle="Manage Main Menu items, Craft Menu bases & proteins, Top Dishes & Pictures, scannable table QR codes, and staff accounts."
       onNavigate={onNavigate}
     >
-      {({ token, user }) => <AdminConsole token={token} currentUser={user} />}
+      {({ token, user }) => <AdminConsole token={token} currentUser={user} initialTab={initialTab} onNavigate={onNavigate} />}
     </StaffLayout>
   );
 }

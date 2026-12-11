@@ -33,6 +33,8 @@ function matchCustomer(clean: string) {
   return { kind: 'customer' as const, tableCode, subView };
 }
 
+export type AdminTab = 'menu' | 'craft' | 'showcase' | 'tables' | 'staff';
+
 function matchRoute(pathname: string) {
   const clean = pathname.replace(/\/+$/, '') || '/';
   if (clean === '/') {
@@ -46,7 +48,11 @@ function matchRoute(pathname: string) {
   }
   if (clean === '/kitchen') return { kind: 'kitchen' as const };
   if (clean === '/cashier') return { kind: 'cashier' as const };
-  if (clean === '/admin') return { kind: 'admin' as const };
+  if (clean === '/admin' || clean === '/admin/main-menu') return { kind: 'admin' as const, tab: 'menu' as AdminTab };
+  if (clean === '/admin/craft-menu') return { kind: 'admin' as const, tab: 'craft' as AdminTab };
+  if (clean === '/admin/top-dishes') return { kind: 'admin' as const, tab: 'showcase' as AdminTab };
+  if (clean === '/admin/tables') return { kind: 'admin' as const, tab: 'tables' as AdminTab };
+  if (clean === '/admin/staff') return { kind: 'admin' as const, tab: 'staff' as AdminTab };
   if (clean === '/administration') return { kind: 'administration' as const };
   return { kind: 'not_found' as const };
 }
@@ -90,7 +96,7 @@ function RouterApp() {
     return <CashierPage onNavigate={navigate} />;
   }
   if (route.kind === 'admin') {
-    return <AdminPage onNavigate={navigate} />;
+    return <AdminPage initialTab={route.tab} onNavigate={navigate} />;
   }
   if (route.kind === 'administration') {
     return <AdministrationPage onNavigate={navigate} />;
