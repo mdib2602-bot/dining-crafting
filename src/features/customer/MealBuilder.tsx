@@ -1,4 +1,4 @@
-import { useMemo, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import { backgroundStyle, money, resolveItemImage } from '../../shared/format';
 import type { MenuAddon, MenuImages, MenuVariant } from '../../shared/types';
 import { Icon } from './CxIcons';
@@ -152,7 +152,24 @@ export function MealBuilder({ menu, addons, images, busy, onAddMeal }: Props) {
     return ids.map(id => menu.find(m => m.id === id)).filter((v): v is MenuVariant => Boolean(v));
   }, [menu, mainId, sideId, drinkId, extraId]);
 
+  function selectBaseFilter(key: BaseFilter) {
+    setBaseFilter(key);
+    if (key !== 'all') {
+      const tab = BASE_TABS.find(t => t.key === key);
+      if (tab) {
+        const nextMains = mains.filter(tab.match);
+        if (nextMains.length > 0 && !nextMains.some(m => m.id === mainId)) {
+          setMainId(nextMains[0].id);
+        }
+      }
+    }
+  }
+
   const activeBaseStyle = useMemo(() => selected.find(v => Boolean(v.craft_base))?.craft_base ?? null, [selected]);
+  const activeBaseLabel = useMemo(
+    () => (activeBaseStyle ? BASE_TABS.find(t => t.key === activeBaseStyle)?.label ?? activeBaseStyle : null),
+    [activeBaseStyle]
+  );
   const visibleAddons = useMemo(
     () =>
       addons.filter(
@@ -160,6 +177,15 @@ export function MealBuilder({ menu, addons, images, busy, onAddMeal }: Props) {
       ),
     [addons, activeBaseStyle]
   );
+
+  useEffect(() => {
+    const allowedIds = new Set(visibleAddons.map(a => a.id));
+    setAddonGrams(prev => {
+      const entries = Object.entries(prev).filter(([id, g]) => g > 0 && allowedIds.has(Number(id)));
+      if (entries.length === Object.keys(prev).length) return prev;
+      return Object.fromEntries(entries.map(([id, g]) => [Number(id), g]));
+    });
+  }, [visibleAddons]);
 
   const chosenAddons = useMemo(() => {
     const list: MenuAddon[] = [];
@@ -282,7 +308,7 @@ export function MealBuilder({ menu, addons, images, busy, onAddMeal }: Props) {
               role="tab"
               aria-selected={baseFilter === tab.key}
               className={`cx-base-tab${baseFilter === tab.key ? ' active' : ''}`}
-              onClick={() => setBaseFilter(tab.key)}
+              onClick={() => selectBaseFilter(tab.key)}
             >
               {tab.label}
             </button>
@@ -320,6 +346,7 @@ export function MealBuilder({ menu, addons, images, busy, onAddMeal }: Props) {
               <span className="cx-step-dot">2</span> Add proteins &amp; ingredients
             </h2>
             <span className="cx-optional">
+              {activeBaseLabel ? `${activeBaseLabel} · ` : ''}
               {totalAddonCount ? `${totalAddonCount} · ${totalAddonGrams}g` : 'Qty or Grams'}
             </span>
           </div>

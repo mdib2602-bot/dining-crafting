@@ -317,7 +317,8 @@ function AdminConsole({
   const [addonProt, setAddonProt] = useState('24');
   const [addonFiber, setAddonFiber] = useState('0');
   const [addonMinutes, setAddonMinutes] = useState('0');
-  const [addonCraftBases, setAddonCraftBases] = useState<CraftBaseType[]>([]);
+  const [addonBaseFilter, setAddonBaseFilter] = useState<CraftBaseType | 'all'>('wrap-sandwich');
+  const [addonCraftBases, setAddonCraftBases] = useState<CraftBaseType[]>(['wrap-sandwich']);
   const [editingAddon, setEditingAddon] = useState<MenuAddon | null>(null);
   const [confirmDeleteMenuId, setConfirmDeleteMenuId] = useState<number | null>(null);
   const [confirmDeleteAddonId, setConfirmDeleteAddonId] = useState<number | null>(null);
@@ -518,7 +519,7 @@ function AdminConsole({
       setNotice(`Added Craft ingredient "${addonName.trim()}".`);
       setAddonName('');
       setAddonMinutes('0');
-      setAddonCraftBases([]);
+      setAddonCraftBases(addonBaseFilter === 'all' ? [] : [addonBaseFilter]);
       await loadOverview();
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Could not add Craft ingredient.');
@@ -1891,8 +1892,48 @@ function AdminConsole({
           ) : (
             <>
               <article className="panel-card">
+                <p className="eyebrow">CRAFT BASE INGREDIENTS</p>
+                <h2>Select Craft Base</h2>
+                <div className="catalog-filters" style={{ marginBottom: 0 }}>
+                  {CRAFT_STYLE_OPTIONS.map(opt => {
+                    const count = (data.addons ?? []).filter(
+                      a => !a.craft_bases || a.craft_bases.length === 0 || a.craft_bases.includes(opt.type)
+                    ).length;
+                    return (
+                      <button
+                        key={opt.type}
+                        type="button"
+                        aria-pressed={addonBaseFilter === opt.type}
+                        onClick={() => {
+                          setAddonBaseFilter(opt.type);
+                          setAddonCraftBases([opt.type]);
+                        }}
+                      >
+                        {opt.label} ({count})
+                      </button>
+                    );
+                  })}
+                  <button
+                    type="button"
+                    aria-pressed={addonBaseFilter === 'all'}
+                    onClick={() => {
+                      setAddonBaseFilter('all');
+                      setAddonCraftBases([]);
+                    }}
+                  >
+                    All Bases ({data.addons?.length ?? 0})
+                  </button>
+                </div>
+              </article>
+
+              <article className="panel-card">
             <p className="eyebrow">CRAFT SECTION · STEP 2 INGREDIENTS</p>
-            <h2>Add Protein, Cheese, Veggie or Sauce</h2>
+            <h2>
+              Add Protein, Cheese, Veggie or Sauce
+              {addonBaseFilter !== 'all'
+                ? ` — ${CRAFT_STYLE_OPTIONS.find(s => s.type === addonBaseFilter)?.label ?? addonBaseFilter}`
+                : ''}
+            </h2>
             <form className="form-grid" onSubmit={e => void createAddon(e)}>
               <label>
                 Ingredient name
@@ -2117,10 +2158,31 @@ function AdminConsole({
 
           <article className="panel-card">
             <p className="eyebrow">CRAFT INGREDIENTS DIRECTORY</p>
-            <h2>Proteins &amp; Add-ons ({data.addons?.length ?? 0})</h2>
+            <h2>
+              Proteins &amp; Add-ons{' '}
+              {addonBaseFilter !== 'all'
+                ? `— ${CRAFT_STYLE_OPTIONS.find(s => s.type === addonBaseFilter)?.label ?? addonBaseFilter} `
+                : ''}
+              (
+              {(data.addons ?? []).filter(
+                a =>
+                  addonBaseFilter === 'all' ||
+                  !a.craft_bases ||
+                  a.craft_bases.length === 0 ||
+                  a.craft_bases.includes(addonBaseFilter)
+              ).length}
+              )
+            </h2>
             <div className="catalog-category-list">
               {ADDON_SECTION_OPTIONS.map(group => {
-                const items = (data.addons ?? []).filter(a => (a.section ?? 'extra') === group.section);
+                const items = (data.addons ?? []).filter(
+                  a =>
+                    (a.section ?? 'extra') === group.section &&
+                    (addonBaseFilter === 'all' ||
+                      !a.craft_bases ||
+                      a.craft_bases.length === 0 ||
+                      a.craft_bases.includes(addonBaseFilter))
+                );
                 if (items.length === 0) return null;
                 return (
                   <section key={group.section} className="catalog-category-block">

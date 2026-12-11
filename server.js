@@ -29,7 +29,7 @@ const PAYMENT_METHODS = new Set(['cash', 'card', 'mobile', 'apple_pay']);
 const APPLE_PAY_ENABLED = process.env.ENABLE_APPLE_PAY !== 'false';
 const APPLE_PAY_DEMO = process.env.APPLE_PAY_DEMO !== 'false';
 
-const SCHEMA_EXTRAS_SQL = `
+const SCHEMA_COLUMNS_SQL = `
   ALTER TABLE staff_accounts ADD COLUMN IF NOT EXISTS deleted_at timestamptz;
   ALTER TABLE menu_addons ADD COLUMN IF NOT EXISTS section text NOT NULL DEFAULT 'extra';
   ALTER TABLE menu_addons ADD COLUMN IF NOT EXISTS minutes integer NOT NULL DEFAULT 0;
@@ -39,40 +39,73 @@ const SCHEMA_EXTRAS_SQL = `
   ALTER TABLE menu_variants ADD COLUMN IF NOT EXISTS craft_base text;
   ALTER TABLE menu_variants ADD COLUMN IF NOT EXISTS sort_order integer NOT NULL DEFAULT 0;
   ALTER TABLE menu_variants ADD COLUMN IF NOT EXISTS deleted_at timestamptz;
-  UPDATE menu_variants SET sort_order = id WHERE sort_order = 0;
-  UPDATE menu_addons SET sort_order = id WHERE sort_order = 0;
   CREATE TABLE IF NOT EXISTS app_settings (
     key text PRIMARY KEY,
     value jsonb NOT NULL,
     updated_at timestamptz NOT NULL DEFAULT now()
   );
+`;
+
+const SCHEMA_EXTRAS_SQL = `
+  ${SCHEMA_COLUMNS_SQL}
+  UPDATE menu_variants SET sort_order = id WHERE sort_order = 0;
+  UPDATE menu_addons SET sort_order = id WHERE sort_order = 0;
   UPDATE menu_variants SET craft_base = 'wrap-sandwich' WHERE item_key = 'artisan-wrap' AND craft_base IS NULL;
   UPDATE menu_variants SET craft_base = 'burger' WHERE item_key = 'craft-burger' AND craft_base IS NULL;
   UPDATE menu_variants SET craft_base = 'shawarma' WHERE item_key = 'craft-shawarma' AND craft_base IS NULL;
   UPDATE menu_variants SET craft_base = 'noodles-pasta' WHERE item_key = 'craft-pasta' AND craft_base IS NULL;
   UPDATE menu_variants SET craft_base = 'pizza' WHERE item_key = 'craft-pizza' AND craft_base IS NULL;
   UPDATE menu_variants SET craft_base = 'plate' WHERE item_key = 'craft-plate' AND craft_base IS NULL;
-  UPDATE menu_addons SET section = 'protein' WHERE section = 'extra' AND name ~* 'chicken|shawarma|brisket|beef|tender';
-  UPDATE menu_addons SET section = 'cheese' WHERE section = 'extra' AND name ~* 'mozzarella|cheddar|cheese';
-  UPDATE menu_addons SET section = 'veggie' WHERE section = 'extra' AND name ~* 'avocado|chickpea|onion|pickle|arugula|tomato';
-  UPDATE menu_addons SET section = 'sauce' WHERE section = 'extra' AND name ~* 'aioli|mayo|sauce|glaze|harissa';
+  UPDATE menu_addons SET section = 'protein' WHERE section = 'extra' AND name ~* 'chicken|shawarma|brisket|beef|tender|patty|shrimp|pepperoni|ribeye|skewer';
+  UPDATE menu_addons SET section = 'cheese' WHERE section = 'extra' AND name ~* 'mozzarella|cheddar|cheese|halloumi|parmesan|feta';
+  UPDATE menu_addons SET section = 'veggie' WHERE section = 'extra' AND name ~* 'avocado|chickpea|onion|pickle|arugula|tomato|mushroom|olive|turnip';
+  UPDATE menu_addons SET section = 'sauce' WHERE section = 'extra' AND name ~* 'aioli|mayo|sauce|glaze|harissa|toum|pesto|honey|tahini';
+`;
+
+const CRAFT_BASE_INGREDIENT_SEEDS_SQL = `
+  UPDATE menu_addons SET craft_bases = ARRAY['wrap-sandwich'] WHERE craft_bases = '{}' AND name IN ('Grilled Chicken Breast', 'Crispy Chicken Tender', 'Avocado & Chickpea Topping', 'Roasted Garlic Aioli');
+  UPDATE menu_addons SET craft_bases = ARRAY['burger'] WHERE craft_bases = '{}' AND name IN ('Smoked Beef Brisket', 'Aged Cheddar Slice', 'Caramelized Onions & Pickles', 'Truffle Mayo');
+  UPDATE menu_addons SET craft_bases = ARRAY['shawarma'] WHERE craft_bases = '{}' AND name IN ('Beef Shawarma Strips', 'Spicy Harissa Glaze');
+  UPDATE menu_addons SET craft_bases = ARRAY['noodles-pasta'] WHERE craft_bases = '{}' AND name IN ('Charred Herb Chicken Boost');
+  UPDATE menu_addons SET craft_bases = ARRAY['pizza'] WHERE craft_bases = '{}' AND name IN ('Extra Buffalo Mozzarella');
+  UPDATE menu_addons SET craft_bases = ARRAY['plate'] WHERE craft_bases = '{}' AND name IN ('Fresh Arugula & Tomato');
 `;
 
 const CRAFT_ADDONS_SQL = `
-  INSERT INTO menu_addons (name, price, calories, protein_g, fiber_g) VALUES
-    ('Extra Buffalo Mozzarella', 3500, 110, 7, 0),
-    ('Avocado & Chickpea Topping', 3000, 95, 3, 5),
-    ('Charred Herb Chicken Boost', 5500, 160, 24, 0),
-    ('Roasted Garlic Aioli', 1500, 90, 0, 0),
-    ('Grilled Chicken Breast', 4500, 165, 28, 0),
-    ('Beef Shawarma Strips', 5500, 210, 24, 0),
-    ('Crispy Chicken Tender', 5000, 195, 22, 1),
-    ('Smoked Beef Brisket', 6500, 230, 26, 0),
-    ('Aged Cheddar Slice', 2500, 95, 6, 0),
-    ('Caramelized Onions & Pickles', 1500, 40, 1, 2),
-    ('Fresh Arugula & Tomato', 1500, 25, 1, 2),
-    ('Truffle Mayo', 2000, 110, 0, 0),
-    ('Spicy Harissa Glaze', 1500, 35, 0, 1)
+  INSERT INTO menu_addons (name, price, calories, protein_g, fiber_g, section, minutes, craft_bases) VALUES
+    ('Extra Buffalo Mozzarella', 3500, 110, 7, 0, 'cheese', 0, ARRAY['pizza']),
+    ('Avocado & Chickpea Topping', 3000, 95, 3, 5, 'veggie', 0, ARRAY['wrap-sandwich']),
+    ('Charred Herb Chicken Boost', 5500, 160, 24, 0, 'protein', 2, ARRAY['noodles-pasta']),
+    ('Roasted Garlic Aioli', 1500, 90, 0, 0, 'sauce', 0, ARRAY['wrap-sandwich']),
+    ('Grilled Chicken Breast', 4500, 165, 28, 0, 'protein', 2, ARRAY['wrap-sandwich']),
+    ('Beef Shawarma Strips', 5500, 210, 24, 0, 'protein', 2, ARRAY['shawarma']),
+    ('Crispy Chicken Tender', 5000, 195, 22, 1, 'protein', 2, ARRAY['wrap-sandwich']),
+    ('Smoked Beef Brisket', 6500, 230, 26, 0, 'protein', 2, ARRAY['burger']),
+    ('Aged Cheddar Slice', 2500, 95, 6, 0, 'cheese', 0, ARRAY['burger']),
+    ('Caramelized Onions & Pickles', 1500, 40, 1, 2, 'veggie', 0, ARRAY['burger']),
+    ('Fresh Arugula & Tomato', 1500, 25, 1, 2, 'veggie', 0, ARRAY['plate']),
+    ('Truffle Mayo', 2000, 110, 0, 0, 'sauce', 0, ARRAY['burger']),
+    ('Spicy Harissa Glaze', 1500, 35, 0, 1, 'sauce', 0, ARRAY['shawarma']),
+    ('Double Smash Beef Patty', 6000, 260, 28, 0, 'protein', 3, ARRAY['burger']),
+    ('Smoky Burger Sauce', 1500, 85, 0, 0, 'sauce', 0, ARRAY['burger']),
+    ('Sharp Wrap Cheddar', 2500, 90, 6, 0, 'cheese', 0, ARRAY['wrap-sandwich']),
+    ('Marinated Chicken Shawarma', 4800, 175, 26, 0, 'protein', 2, ARRAY['shawarma']),
+    ('Grilled Halloumi Cubes', 3500, 130, 10, 0, 'cheese', 1, ARRAY['shawarma']),
+    ('Pickled Turnips & Sumac Onions', 1500, 30, 1, 2, 'veggie', 0, ARRAY['shawarma']),
+    ('Toum Garlic Cream', 1500, 95, 0, 0, 'sauce', 0, ARRAY['shawarma']),
+    ('Seared Garlic Shrimp', 6500, 140, 26, 0, 'protein', 3, ARRAY['noodles-pasta']),
+    ('Aged Parmesan Shavings', 3000, 105, 9, 0, 'cheese', 0, ARRAY['noodles-pasta']),
+    ('Sauteed Wild Mushrooms', 2500, 45, 3, 2, 'veggie', 1, ARRAY['noodles-pasta']),
+    ('Creamy Alfredo Pesto', 2500, 135, 3, 0, 'sauce', 0, ARRAY['noodles-pasta']),
+    ('Arrabbiata Chili Sauce', 2000, 55, 1, 1, 'sauce', 0, ARRAY['noodles-pasta']),
+    ('Beef Pepperoni Slices', 5000, 190, 16, 0, 'protein', 0, ARRAY['pizza']),
+    ('Roasted Chicken Pesto Strips', 4800, 165, 24, 0, 'protein', 2, ARRAY['pizza']),
+    ('Kalamata Olives & Sweet Basil', 2000, 45, 1, 2, 'veggie', 0, ARRAY['pizza']),
+    ('Chili Honey Drizzle', 1800, 70, 0, 0, 'sauce', 0, ARRAY['pizza']),
+    ('Chargrilled Ribeye Strips', 7500, 250, 30, 0, 'protein', 4, ARRAY['plate']),
+    ('Herb Lemon Chicken Skewers', 5000, 170, 28, 0, 'protein', 3, ARRAY['plate']),
+    ('Feta & Zaatar Crumble', 3000, 110, 7, 0, 'cheese', 0, ARRAY['plate']),
+    ('Tahini Lemon Dressing', 1500, 80, 2, 1, 'sauce', 0, ARRAY['plate'])
   ON CONFLICT (name) DO NOTHING;
 `;
 
@@ -114,9 +147,19 @@ function createDatabase(connectionString) {
           await pool.query(readFileSync(new URL('./kitchen.sql', import.meta.url), 'utf8'));
           console.log('Initialized PostgreSQL database from schema.sql and kitchen.sql');
         }
+        await pool.query(SCHEMA_COLUMNS_SQL);
         await pool.query(CRAFT_ADDONS_SQL);
         await pool.query(CRAFT_BASES_SQL);
         await pool.query(SCHEMA_EXTRAS_SQL);
+        const { rowCount: alreadySeededBases } = await pool.query(
+          "SELECT 1 FROM app_settings WHERE key = 'seeded_base_ingredients_v1'"
+        );
+        if (!alreadySeededBases) {
+          await pool.query(CRAFT_BASE_INGREDIENT_SEEDS_SQL);
+          await pool.query(
+            "INSERT INTO app_settings(key, value) VALUES ('seeded_base_ingredients_v1', 'true'::jsonb) ON CONFLICT (key) DO NOTHING"
+          );
+        }
       },
       query: (sql, params) => pool.query(sql, params),
       connect: () => pool.connect()
@@ -155,12 +198,29 @@ function createDatabase(connectionString) {
     if (!existing?.tbl) {
       await pglite.exec(readFileSync(new URL('./schema.sql', import.meta.url), 'utf8'));
       await pglite.exec(readFileSync(new URL('./kitchen.sql', import.meta.url), 'utf8'));
+      await pglite.exec(SCHEMA_COLUMNS_SQL);
       await pglite.exec(CRAFT_ADDONS_SQL);
       await pglite.exec(CRAFT_BASES_SQL);
       await pglite.exec(SCHEMA_EXTRAS_SQL);
+      await pglite.exec(CRAFT_BASE_INGREDIENT_SEEDS_SQL);
+      await query(
+        "INSERT INTO app_settings(key, value) VALUES ('seeded_base_ingredients_v1', 'true'::jsonb) ON CONFLICT (key) DO NOTHING"
+      );
       console.log(`Initialized embedded PostgreSQL database at ${dataDir}`);
     } else {
+      await pglite.exec(SCHEMA_COLUMNS_SQL);
+      await pglite.exec(CRAFT_ADDONS_SQL);
+      await pglite.exec(CRAFT_BASES_SQL);
       await pglite.exec(SCHEMA_EXTRAS_SQL);
+      const { rowCount: alreadySeededBases } = await query(
+        "SELECT 1 FROM app_settings WHERE key = 'seeded_base_ingredients_v1'"
+      );
+      if (!alreadySeededBases) {
+        await pglite.exec(CRAFT_BASE_INGREDIENT_SEEDS_SQL);
+        await query(
+          "INSERT INTO app_settings(key, value) VALUES ('seeded_base_ingredients_v1', 'true'::jsonb) ON CONFLICT (key) DO NOTHING"
+        );
+      }
       await pglite.exec(`
         ALTER TABLE dining_tables ADD COLUMN IF NOT EXISTS current_qr_token text;
         UPDATE dining_tables SET current_qr_token = qr_slug WHERE current_qr_token IS NULL;
