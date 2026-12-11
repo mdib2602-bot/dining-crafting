@@ -2,19 +2,20 @@ import { useRef, useState } from 'react';
 import { backgroundStyle, money, resolveItemImage } from '../../shared/format';
 import type { MenuImages } from '../../shared/types';
 import { Icon } from './CxIcons';
-import { CATEGORY_META, POPULAR_KEYS, type Dish } from './dishes';
+import { CATEGORY_META, POPULAR_KEYS, type CategoryMeta, type Dish } from './dishes';
 
 type Props = {
   tableLabel?: string;
   images: MenuImages;
   dishes: Dish[];
+  categoryMeta?: CategoryMeta[];
   topDishKeys?: string[];
   hasSession: boolean;
   billTotalMinor: number;
   go: (path: string) => void;
 };
 
-export function HomeView({ tableLabel, images, dishes, topDishKeys, hasSession, billTotalMinor, go }: Props) {
+export function HomeView({ tableLabel, images, dishes, categoryMeta = CATEGORY_META, topDishKeys, hasSession, billTotalMinor, go }: Props) {
   const popular =
     topDishKeys && topDishKeys.length > 0
       ? topDishKeys
@@ -107,7 +108,7 @@ export function HomeView({ tableLabel, images, dishes, topDishKeys, hasSession, 
           </button>
         </div>
         <div className="cx-cat-row">
-          {CATEGORY_META.map(cat => {
+          {categoryMeta.map(cat => {
             const dish = dishes.find(d => d.category === cat.category);
             const img = images.categories?.[cat.category] ?? (dish ? resolveItemImage(images, dish.variants[0]) : heroImage);
             return (

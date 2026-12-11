@@ -2,11 +2,12 @@ import { useEffect, useRef, useState } from 'react';
 import { backgroundStyle, money, resolveItemImage } from '../../shared/format';
 import type { CartLine, MenuImages, MenuVariant } from '../../shared/types';
 import { Icon } from './CxIcons';
-import { CATEGORY_META, POPULAR_KEYS, categoryFromSlug, dishInStock, type Dish } from './dishes';
+import { CATEGORY_META, POPULAR_KEYS, categoryFromSlug, dishInStock, type CategoryMeta, type Dish } from './dishes';
 
 type Props = {
   dishes: Dish[];
   images: MenuImages;
+  categoryMeta?: CategoryMeta[];
   topDishKeys?: string[];
   categorySlug?: string;
   cart: CartLine[];
@@ -97,10 +98,11 @@ function DishRow({
   );
 }
 
-export function MenuView({ dishes, images, topDishKeys, categorySlug, cart, locked, go, onQuickAdd, onChangeLine }: Props) {
+export function MenuView({ dishes, images, categoryMeta = CATEGORY_META, topDishKeys, categorySlug, cart, locked, go, onQuickAdd, onChangeLine }: Props) {
   const popularSet = topDishKeys && topDishKeys.length > 0 ? new Set(topDishKeys) : POPULAR_KEYS;
-  const initialCat = categoryFromSlug(categorySlug);
-  const [activeSlug, setActiveSlug] = useState<string>(initialCat?.slug ?? CATEGORY_META[0].slug);
+  const activeMeta = categoryMeta.length > 0 ? categoryMeta : CATEGORY_META;
+  const initialCat = categoryFromSlug(categorySlug, activeMeta);
+  const [activeSlug, setActiveSlug] = useState<string>(initialCat?.slug ?? activeMeta[0].slug);
   const sectionRefs = useRef<Record<string, HTMLDivElement | null>>({});
   const tabRefs = useRef<Record<string, HTMLButtonElement | null>>({});
   const manualScrollUntilRef = useRef(0);
@@ -118,19 +120,19 @@ export function MenuView({ dishes, images, topDishKeys, categorySlug, cart, lock
   };
 
   useEffect(() => {
-    const matched = categoryFromSlug(categorySlug);
+    const matched = categoryFromSlug(categorySlug, activeMeta);
     if (matched) {
       const timer = window.setTimeout(() => jumpToCategory(matched.slug, 'smooth'), 60);
       return () => window.clearTimeout(timer);
     }
-  }, [categorySlug]);
+  }, [categorySlug, activeMeta]);
 
   useEffect(() => {
     const onScroll = () => {
       if (Date.now() < manualScrollUntilRef.current) return;
       const offset = 165;
-      let current = CATEGORY_META[0].slug;
-      for (const cat of CATEGORY_META) {
+      let current = activeMeta[0].slug;
+      for (const cat of activeMeta) {
         const el = sectionRefs.current[cat.slug];
         if (!el) continue;
         if (el.getBoundingClientRect().top <= offset) {
@@ -146,9 +148,9 @@ export function MenuView({ dishes, images, topDishKeys, categorySlug, cart, lock
     };
     window.addEventListener('scroll', onScroll, { passive: true });
     return () => window.removeEventListener('scroll', onScroll);
-  }, []);
+  }, [activeMeta]);
 
-  const sections = CATEGORY_META;
+  const sections = activeMeta;
 
   return (
     <>
@@ -157,7 +159,7 @@ export function MenuView({ dishes, images, topDishKeys, categorySlug, cart, lock
       </div>
 
       <div className="cx-tabs" role="tablist" aria-label="Menu sections">
-        {CATEGORY_META.map(cat => (
+        {activeMeta.map(cat => (
           <button
             key={cat.slug}
             ref={el => {

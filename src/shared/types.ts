@@ -1,9 +1,24 @@
-export type Category = 'Pizza' | 'Sandwiches' | 'Appetizers' | 'Sides' | 'Drinks';
+export type Category = string;
 export type MealRole = 'main' | 'side' | 'drink' | 'extra';
 export type StaffRole = 'kitchen' | 'cashier' | 'admin' | 'administration';
 export type PaymentMethod = 'cash' | 'card' | 'mobile' | 'apple_pay';
-export type AddonSection = 'protein' | 'cheese' | 'veggie' | 'sauce' | 'extra';
-export type CraftBaseType = 'wrap-sandwich' | 'burger' | 'shawarma' | 'noodles-pasta' | 'pizza' | 'plate';
+export type AddonSection = string;
+export type CraftBaseType = string;
+export type TaxonomyKind = 'menu_category' | 'craft_base' | 'addon_section';
+
+export type CategoryConfig = {
+  id: number;
+  kind: TaxonomyKind;
+  key: string;
+  label: string;
+  slug: string;
+  blurb: string;
+  default_role: MealRole;
+  default_category: Category;
+  sort_order: number;
+  active: boolean;
+  deleted_at?: string | null;
+};
 
 export type MenuAddon = {
   id: number;
@@ -24,7 +39,7 @@ export type CompletionStatus = 'early' | 'on_time' | 'late';
 export type MenuImages = {
   hero?: string;
   defaultItem?: string;
-  categories?: Partial<Record<Category, string>>;
+  categories?: Record<string, string>;
   items?: Record<string, string>;
 };
 
@@ -227,6 +242,8 @@ export type AdminOverview = {
   archivedStaff?: ArchivedStaffAccount[];
   addons?: MenuAddon[];
   archivedAddons?: MenuAddon[];
+  categories?: CategoryConfig[];
+  archivedCategories?: CategoryConfig[];
   orderCounts?: Record<string, number>;
   images?: MenuImages;
   topDishKeys?: string[];

@@ -1,12 +1,14 @@
 import { useEffect, useMemo, useState } from 'react';
 import { backgroundStyle, money, resolveItemImage } from '../../shared/format';
-import type { MenuAddon, MenuImages, MenuVariant } from '../../shared/types';
+import type { CategoryConfig, MenuAddon, MenuImages, MenuVariant } from '../../shared/types';
 import { Icon } from './CxIcons';
 import { MacroBars } from './DishView';
 
 type Props = {
   menu: MenuVariant[];
   addons: MenuAddon[];
+  craftStyles?: CategoryConfig[];
+  addonSections?: CategoryConfig[];
   images: MenuImages;
   busy: boolean;
   onAddMeal: (selectedVariants: MenuVariant[], selectedAddons: MenuAddon[], mealLabel: string) => void;
@@ -77,19 +79,20 @@ function OptionStep({
   );
 }
 
-type BaseFilter = 'all' | 'wrap-sandwich' | 'burger' | 'shawarma' | 'noodles-pasta' | 'pizza' | 'plate';
+type BaseFilter = string;
 
-const ADDON_GROUPS: { section: NonNullable<MenuAddon['section']>; title: string; match: (name: string) => boolean }[] = [
+const DEFAULT_ADDON_GROUPS: { section: string; title: string; match?: (name: string) => boolean }[] = [
   { section: 'protein', title: 'Proteins', match: n => /chicken|shawarma|brisket|beef|tender/i.test(n) },
   { section: 'cheese', title: 'Cheeses', match: n => /mozzarella|cheddar|cheese/i.test(n) },
   { section: 'veggie', title: 'Veggies & Toppings', match: n => /avocado|chickpea|onion|pickle|arugula|tomato/i.test(n) },
-  { section: 'sauce', title: 'Sauces & Glazes', match: n => /aioli|mayo|sauce|glaze|harissa/i.test(n) }
+  { section: 'sauce', title: 'Sauces & Glazes', match: n => /aioli|mayo|sauce|glaze|harissa/i.test(n) },
+  { section: 'extra', title: 'More Extras' }
 ];
 
-function resolveAddonSection(addon: MenuAddon): NonNullable<MenuAddon['section']> {
+function resolveAddonSection(addon: MenuAddon): string {
   if (addon.section && addon.section !== 'extra') return addon.section;
-  const hit = ADDON_GROUPS.find(g => g.match(addon.name));
-  return hit ? hit.section : 'extra';
+  const hit = DEFAULT_ADDON_GROUPS.find(g => g.match?.(addon.name));
+  return hit ? hit.section : addon.section || 'extra';
 }
 
 function addonServingGrams(addon: MenuAddon | string): number {
@@ -105,39 +108,58 @@ function addonServingGrams(addon: MenuAddon | string): number {
   return 50;
 }
 
-function groupAddons(addons: MenuAddon[]): { title: string; items: MenuAddon[] }[] {
+function groupAddons(addons: MenuAddon[], sectionList?: CategoryConfig[]): { title: string; items: MenuAddon[] }[] {
+  const specs: { section: string; title: string }[] =
+    sectionList && sectionList.length > 0
+      ? sectionList.map(s => ({ section: s.key, title: s.label }))
+      : DEFAULT_ADDON_GROUPS.map(g => ({ section: g.section, title: g.title }));
   const used = new Set<number>();
-  const groups = ADDON_GROUPS.map(g => {
-    const items = addons.filter(a => !used.has(a.id) && resolveAddonSection(a) === g.section);
-    items.forEach(a => used.add(a.id));
-    return { title: g.title, items };
-  }).filter(g => g.items.length > 0);
+  const groups = specs
+    .map(g => {
+      const items = addons.filter(a => !used.has(a.id) && resolveAddonSection(a) === g.section);
+      items.forEach(a => used.add(a.id));
+      return { title: g.title, items };
+    })
+    .filter(g => g.items.length > 0);
   const rest = addons.filter(a => !used.has(a.id));
-  if (rest.length > 0) groups.push({ title: 'More Extras', items: rest });
+  if (rest.length > 0) groups.push({ title: 'Other Ingredients', items: rest });
   return groups;
 }
 
-const BASE_TABS: { key: BaseFilter; label: string; match: (m: MenuVariant) => boolean }[] = [
-  { key: 'all', label: 'All Bases', match: () => true },
-  { key: 'wrap-sandwich', label: 'Wrap & Sandwich', match: m => m.craft_base === 'wrap-sandwich' },
-  { key: 'burger', label: 'Burger', match: m => m.craft_base === 'burger' },
-  { key: 'shawarma', label: 'Shawarma', match: m => m.craft_base === 'shawarma' },
-  { key: 'noodles-pasta', label: 'Noodles & Pasta', match: m => m.craft_base === 'noodles-pasta' },
-  { key: 'pizza', label: 'Pizza', match: m => m.craft_base === 'pizza' },
-  { key: 'plate', label: 'Plate', match: m => m.craft_base === 'plate' }
+const DEFAULT_BASE_TABS: { key: BaseFilter; label: string }[] = [
+  { key: 'wrap-sandwich', label: 'Wrap & Sandwich' },
+  { key: 'burger', label: 'Burger' },
+  { key: 'shawarma', label: 'Shawarma' },
+  { key: 'noodles-pasta', label: 'Noodles & Pasta' },
+  { key: 'pizza', label: 'Pizza' },
+  { key: 'plate', label: 'Plate' }
 ];
 
-export function MealBuilder({ menu, addons, images, busy, onAddMeal }: Props) {
+export function MealBuilder({ menu, addons, craftStyles, addonSections, images, busy, onAddMeal }: Props) {
   const mains = useMemo(() => menu.filter(m => Boolean(m.craft_base)), [menu]);
   const sides = useMemo(() => menu.filter(m => m.meal_role === 'side'), [menu]);
   const drinks = useMemo(() => menu.filter(m => m.meal_role === 'drink'), [menu]);
   const extras = useMemo(() => menu.filter(m => m.meal_role === 'extra'), [menu]);
 
+  const baseTabs = useMemo(() => {
+    const items: { key: BaseFilter; label: string; match: (m: MenuVariant) => boolean }[] = [
+      { key: 'all', label: 'All Bases', match: () => true }
+    ];
+    const styles =
+      craftStyles && craftStyles.length > 0
+        ? craftStyles.map(s => ({ key: s.key, label: s.label }))
+        : DEFAULT_BASE_TABS;
+    for (const st of styles) {
+      items.push({ key: st.key, label: st.label, match: m => m.craft_base === st.key });
+    }
+    return items;
+  }, [craftStyles]);
+
   const [baseFilter, setBaseFilter] = useState<BaseFilter>('all');
   const filteredMains = useMemo(() => {
-    const tab = BASE_TABS.find(t => t.key === baseFilter) ?? BASE_TABS[0];
+    const tab = baseTabs.find(t => t.key === baseFilter) ?? baseTabs[0];
     return mains.filter(tab.match);
-  }, [mains, baseFilter]);
+  }, [mains, baseFilter, baseTabs]);
 
   const [mainId, setMainId] = useState<number | null>(() => mains[0]?.id ?? null);
   const [sideId, setSideId] = useState<number | null>(null);
@@ -155,7 +177,7 @@ export function MealBuilder({ menu, addons, images, busy, onAddMeal }: Props) {
   function selectBaseFilter(key: BaseFilter) {
     setBaseFilter(key);
     if (key !== 'all') {
-      const tab = BASE_TABS.find(t => t.key === key);
+      const tab = baseTabs.find(t => t.key === key);
       if (tab) {
         const nextMains = mains.filter(tab.match);
         if (nextMains.length > 0 && !nextMains.some(m => m.id === mainId)) {
@@ -167,8 +189,8 @@ export function MealBuilder({ menu, addons, images, busy, onAddMeal }: Props) {
 
   const activeBaseStyle = useMemo(() => selected.find(v => Boolean(v.craft_base))?.craft_base ?? null, [selected]);
   const activeBaseLabel = useMemo(
-    () => (activeBaseStyle ? BASE_TABS.find(t => t.key === activeBaseStyle)?.label ?? activeBaseStyle : null),
-    [activeBaseStyle]
+    () => (activeBaseStyle ? baseTabs.find(t => t.key === activeBaseStyle)?.label ?? activeBaseStyle : null),
+    [activeBaseStyle, baseTabs]
   );
   const visibleAddons = useMemo(
     () =>
@@ -258,7 +280,7 @@ export function MealBuilder({ menu, addons, images, busy, onAddMeal }: Props) {
     });
   }
 
-  const addonGroups = useMemo(() => groupAddons(visibleAddons), [visibleAddons]);
+  const addonGroups = useMemo(() => groupAddons(visibleAddons, addonSections), [visibleAddons, addonSections]);
 
   function handleAdd() {
     onAddMeal(selected, chosenAddons, 'Custom Meal');
@@ -298,10 +320,10 @@ export function MealBuilder({ menu, addons, images, busy, onAddMeal }: Props) {
           <h2>
             <span className="cx-step-dot">1</span> Choose your base
           </h2>
-          <span className="cx-optional">6 styles</span>
+          <span className="cx-optional">{Math.max(0, baseTabs.length - 1)} styles</span>
         </div>
         <div className="cx-base-tabs" role="tablist" aria-label="Filter base dish">
-          {BASE_TABS.map(tab => (
+          {baseTabs.map(tab => (
             <button
               key={tab.key}
               type="button"

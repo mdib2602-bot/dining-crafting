@@ -8,7 +8,7 @@ ALTER TABLE orders ADD COLUMN completion_status text CHECK (completion_status IN
 CREATE TABLE menu_variants (
   id integer GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
   item_key text NOT NULL,
-  category text NOT NULL CHECK (category IN ('Pizza', 'Sandwiches', 'Appetizers', 'Sides', 'Drinks')),
+  category text NOT NULL,
   name text NOT NULL,
   description text NOT NULL DEFAULT '',
   size text NOT NULL,

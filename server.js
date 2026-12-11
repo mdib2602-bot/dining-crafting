@@ -20,10 +20,8 @@ const LOGIN_MAX_FAILURES = 5;
 const STAFF_ROLES = new Set(['kitchen', 'cashier', 'admin', 'administration']);
 const RESERVED_USERNAMES = new Set(['system', 'root', 'guest', 'customer', 'table', 'staff', 'null', 'undefined', 'all']);
 const RESERVED_TABLE_SLUGS = new Set(['admin', 'administration', 'cashier', 'kitchen', 'api', 'ipad', 'table', 'assets']);
-const CATEGORIES = new Set(['Pizza', 'Sandwiches', 'Appetizers', 'Sides', 'Drinks']);
 const MEAL_ROLES = new Set(['main', 'side', 'drink', 'extra']);
-const ADDON_SECTIONS = new Set(['protein', 'cheese', 'veggie', 'sauce', 'extra']);
-const CRAFT_BASE_TYPES = new Set(['wrap-sandwich', 'burger', 'shawarma', 'noodles-pasta', 'pizza', 'plate']);
+const TAXONOMY_KINDS = new Set(['menu_category', 'craft_base', 'addon_section']);
 const DEFAULT_TOP_DISH_KEYS = ['margherita-pizza', 'chicken-sandwich', 'crispy-fries', 'mint-lemonade', 'halloumi-bites'];
 const PAYMENT_METHODS = new Set(['cash', 'card', 'mobile', 'apple_pay']);
 const APPLE_PAY_ENABLED = process.env.ENABLE_APPLE_PAY !== 'false';
@@ -36,9 +34,24 @@ const SCHEMA_COLUMNS_SQL = `
   ALTER TABLE menu_addons ADD COLUMN IF NOT EXISTS craft_bases text[] NOT NULL DEFAULT '{}';
   ALTER TABLE menu_addons ADD COLUMN IF NOT EXISTS sort_order integer NOT NULL DEFAULT 0;
   ALTER TABLE menu_addons ADD COLUMN IF NOT EXISTS deleted_at timestamptz;
+  ALTER TABLE menu_variants DROP CONSTRAINT IF EXISTS menu_variants_category_check;
   ALTER TABLE menu_variants ADD COLUMN IF NOT EXISTS craft_base text;
   ALTER TABLE menu_variants ADD COLUMN IF NOT EXISTS sort_order integer NOT NULL DEFAULT 0;
   ALTER TABLE menu_variants ADD COLUMN IF NOT EXISTS deleted_at timestamptz;
+  CREATE TABLE IF NOT EXISTS menu_categories (
+    id integer GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+    kind text NOT NULL CHECK (kind IN ('menu_category', 'craft_base', 'addon_section')),
+    key text NOT NULL,
+    label text NOT NULL,
+    slug text NOT NULL,
+    blurb text NOT NULL DEFAULT '',
+    default_role text NOT NULL DEFAULT 'main',
+    default_category text NOT NULL DEFAULT 'Sandwiches',
+    sort_order integer NOT NULL DEFAULT 0,
+    active boolean NOT NULL DEFAULT true,
+    deleted_at timestamptz,
+    UNIQUE (kind, key)
+  );
   CREATE TABLE IF NOT EXISTS app_settings (
     key text PRIMARY KEY,
     value jsonb NOT NULL,
@@ -46,8 +59,30 @@ const SCHEMA_COLUMNS_SQL = `
   );
 `;
 
+const DEFAULT_TAXONOMY_SEEDS_SQL = `
+  INSERT INTO menu_categories (kind, key, label, slug, blurb, default_role, default_category, sort_order) VALUES
+    ('menu_category', 'Pizza', 'Pizza', 'pizza', 'Wood-fired sourdough', 'main', 'Pizza', 1),
+    ('menu_category', 'Sandwiches', 'Sandwiches', 'sandwiches', 'Grilled and toasted', 'main', 'Sandwiches', 2),
+    ('menu_category', 'Appetizers', 'Appetizers', 'appetizers', 'Shareable starters', 'extra', 'Appetizers', 3),
+    ('menu_category', 'Sides', 'Sides', 'sides', 'Crisp and fresh', 'side', 'Sides', 4),
+    ('menu_category', 'Drinks', 'Drinks', 'drinks', 'Chilled and crafted', 'drink', 'Drinks', 5),
+    ('craft_base', 'wrap-sandwich', 'Wrap & Sandwich', 'wrap-sandwich', '', 'main', 'Sandwiches', 1),
+    ('craft_base', 'burger', 'Burger', 'burger', '', 'main', 'Sandwiches', 2),
+    ('craft_base', 'shawarma', 'Shawarma', 'shawarma', '', 'main', 'Sandwiches', 3),
+    ('craft_base', 'noodles-pasta', 'Noodles & Pasta', 'noodles-pasta', '', 'main', 'Sandwiches', 4),
+    ('craft_base', 'pizza', 'Pizza', 'pizza', '', 'main', 'Pizza', 5),
+    ('craft_base', 'plate', 'Plate', 'plate', '', 'main', 'Sandwiches', 6),
+    ('addon_section', 'protein', 'Proteins', 'protein', '', 'main', 'Sandwiches', 1),
+    ('addon_section', 'cheese', 'Cheeses', 'cheese', '', 'main', 'Sandwiches', 2),
+    ('addon_section', 'veggie', 'Veggies & Toppings', 'veggie', '', 'main', 'Sandwiches', 3),
+    ('addon_section', 'sauce', 'Sauces & Glazes', 'sauce', '', 'main', 'Sandwiches', 4),
+    ('addon_section', 'extra', 'More Extras', 'extra', '', 'main', 'Sandwiches', 5)
+  ON CONFLICT (kind, key) DO NOTHING;
+`;
+
 const SCHEMA_EXTRAS_SQL = `
   ${SCHEMA_COLUMNS_SQL}
+  ${DEFAULT_TAXONOMY_SEEDS_SQL}
   UPDATE menu_variants SET sort_order = id WHERE sort_order = 0;
   UPDATE menu_addons SET sort_order = id WHERE sort_order = 0;
   UPDATE menu_variants SET craft_base = 'wrap-sandwich' WHERE item_key = 'artisan-wrap' AND craft_base IS NULL;
@@ -327,16 +362,41 @@ function mergeMenuImages(base, override) {
   };
 }
 
-async function getCustomerConfig() {
+async function getTaxonomyRows({ includeArchived = false } = {}) {
   const { rows } = await db.query(
-    "SELECT key, value FROM app_settings WHERE key IN ('menu_images', 'top_dishes')"
+    `SELECT id, kind, key, label, slug, blurb, default_role, default_category, sort_order, active, deleted_at
+     FROM menu_categories
+     WHERE ${includeArchived ? 'TRUE' : 'deleted_at IS NULL AND active = true'}
+     ORDER BY kind, sort_order, id`
   );
-  const byKey = Object.fromEntries(rows.map(r => [r.key, r.value]));
+  return rows;
+}
+
+async function getActiveTaxonomySet(kind) {
+  const { rows } = await db.query(
+    'SELECT key FROM menu_categories WHERE kind = $1 AND deleted_at IS NULL AND active = true',
+    [kind]
+  );
+  return new Set(rows.map(r => r.key));
+}
+
+async function getCustomerConfig() {
+  const [settingsRes, taxRows] = await Promise.all([
+    db.query("SELECT key, value FROM app_settings WHERE key IN ('menu_images', 'top_dishes')"),
+    getTaxonomyRows()
+  ]);
+  const byKey = Object.fromEntries(settingsRes.rows.map(r => [r.key, r.value]));
   const images = mergeMenuImages(readBaseMenuImages(), byKey.menu_images);
   const topDishKeys = Array.isArray(byKey.top_dishes) && byKey.top_dishes.length > 0
     ? byKey.top_dishes.filter(x => typeof x === 'string')
     : DEFAULT_TOP_DISH_KEYS;
-  return { images, topDishKeys };
+  return {
+    images,
+    topDishKeys,
+    categories: taxRows.filter(r => r.kind === 'menu_category'),
+    craftStyles: taxRows.filter(r => r.kind === 'craft_base'),
+    addonSections: taxRows.filter(r => r.kind === 'addon_section')
+  };
 }
 
 async function setItemImageOverride(itemKey, variantId, rawUrl) {
@@ -694,17 +754,12 @@ app.get('/api/staff/me', async (req, res) => {
 
 app.get('/api/menu', async (_, res) => {
   const { rows } = await db.query(
-    `SELECT id, item_key, category, name, description, size, price, calories, protein_g, fiber_g,
-            minutes, capacity, stock, meal_role, craft_base, sort_order
-     FROM menu_variants
-     WHERE active = true AND deleted_at IS NULL
-     ORDER BY CASE category
-       WHEN 'Pizza' THEN 1
-       WHEN 'Sandwiches' THEN 2
-       WHEN 'Appetizers' THEN 3
-       WHEN 'Sides' THEN 4
-       WHEN 'Drinks' THEN 5
-       ELSE 6 END, sort_order, id`
+    `SELECT mv.id, mv.item_key, mv.category, mv.name, mv.description, mv.size, mv.price, mv.calories, mv.protein_g, mv.fiber_g,
+            mv.minutes, mv.capacity, mv.stock, mv.meal_role, mv.craft_base, mv.sort_order
+     FROM menu_variants mv
+     LEFT JOIN menu_categories mc ON mc.kind = 'menu_category' AND mc.key = mv.category
+     WHERE mv.active = true AND mv.deleted_at IS NULL
+     ORDER BY COALESCE(mc.sort_order, 999), mv.sort_order, mv.id`
   );
   res.json(rows);
 });
@@ -1475,7 +1530,7 @@ app.get('/api/cashier/history', requireRole('cashier'), async (_, res) => {
 /* ---------------- Admin Endpoints ---------------- */
 
 app.get('/api/admin/overview', requireRole('admin'), async (_, res) => {
-  const [menuRes, archivedMenuRes, tablesRes, staffRes, archivedStaffRes, addonsRes, archivedAddonsRes, orderCountsRes, customerConfig] = await Promise.all([
+  const [menuRes, archivedMenuRes, tablesRes, staffRes, archivedStaffRes, addonsRes, archivedAddonsRes, orderCountsRes, customerConfig, allTaxonomies] = await Promise.all([
     db.query('SELECT * FROM menu_variants WHERE deleted_at IS NULL ORDER BY category, meal_role, sort_order, id'),
     db.query('SELECT * FROM menu_variants WHERE deleted_at IS NOT NULL ORDER BY deleted_at DESC, id DESC'),
     db.query('SELECT id, label, qr_slug, current_qr_token, qr_rotated_at, active FROM dining_tables ORDER BY id'),
@@ -1489,7 +1544,8 @@ app.get('/api/admin/overview', requireRole('admin'), async (_, res) => {
        LEFT JOIN order_items oi ON oi.variant_id = mv.id
        GROUP BY mv.item_key`
     ),
-    getCustomerConfig()
+    getCustomerConfig(),
+    getTaxonomyRows({ includeArchived: true })
   ]);
   const orderCounts = Object.fromEntries(orderCountsRes.rows.map(r => [r.item_key, Number(r.qty)]));
   res.json({
@@ -1500,10 +1556,207 @@ app.get('/api/admin/overview', requireRole('admin'), async (_, res) => {
     archivedStaff: archivedStaffRes.rows.map(s => ({ ...s, id: String(s.id) })),
     addons: addonsRes.rows,
     archivedAddons: archivedAddonsRes.rows,
+    categories: allTaxonomies.filter(c => !c.deleted_at),
+    archivedCategories: allTaxonomies.filter(c => Boolean(c.deleted_at)),
     orderCounts,
     images: customerConfig.images,
     topDishKeys: customerConfig.topDishKeys
   });
+});
+
+app.post('/api/admin/categories', requireRole('admin'), async (req, res) => {
+  const { kind, label, blurb = '', defaultRole = 'main', defaultCategory } = req.body ?? {};
+  const cleanLabel = typeof label === 'string' ? label.trim().replace(/\s+/g, ' ') : '';
+  const cleanBlurb = typeof blurb === 'string' ? blurb.trim().replace(/\s+/g, ' ') : '';
+  const cleanRole = typeof defaultRole === 'string' && MEAL_ROLES.has(defaultRole) ? defaultRole : 'main';
+  if (!TAXONOMY_KINDS.has(kind) || cleanLabel.length < 2 || cleanLabel.length > 40 || cleanBlurb.length > 60) {
+    fail(400, 'Enter a valid category name (2-40 chars) and optional short blurb (max 60 chars).');
+  }
+  const activeMenuCats = await getActiveTaxonomySet('menu_category');
+  let cleanDefaultCategory = typeof defaultCategory === 'string' ? defaultCategory.trim() : '';
+  if (kind === 'menu_category') {
+    cleanDefaultCategory = cleanLabel;
+  } else if (!cleanDefaultCategory || !activeMenuCats.has(cleanDefaultCategory)) {
+    cleanDefaultCategory = [...activeMenuCats][0] ?? 'Sandwiches';
+  }
+  const slug = cleanLabel.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '') || `cat-${Date.now().toString(36)}`;
+  const key = kind === 'menu_category' ? cleanLabel : slug;
+
+  const { rows: [existing] } = await db.query(
+    `SELECT id, deleted_at FROM menu_categories
+     WHERE kind = $1 AND (LOWER(key) = LOWER($2) OR LOWER(slug) = LOWER($3) OR LOWER(label) = LOWER($4))`,
+    [kind, key, slug, cleanLabel]
+  );
+  if (existing) {
+    if (existing.deleted_at) {
+      fail(409, `"${cleanLabel}" is currently in Archived — restore it below instead.`);
+    }
+    fail(409, `"${cleanLabel}" already exists.`);
+  }
+
+  const { rows: [created] } = await db.query(
+    `INSERT INTO menu_categories (kind, key, label, slug, blurb, default_role, default_category, sort_order, active)
+     VALUES ($1, $2, $3, $4, $5, $6, $7, COALESCE((SELECT MAX(sort_order) FROM menu_categories WHERE kind = $1), 0) + 1, true)
+     RETURNING id, kind, key, label, slug, blurb, default_role, default_category, sort_order, active`,
+    [kind, key, cleanLabel, slug, cleanBlurb, cleanRole, cleanDefaultCategory]
+  );
+  io.emit('menu:changed');
+  emitStaff('admin');
+  res.status(201).json(created);
+});
+
+app.patch('/api/admin/categories/:id', requireRole('admin'), async (req, res) => {
+  if (!/^\d+$/.test(req.params.id)) fail(400, 'Invalid category id.');
+  const id = Number(req.params.id);
+  const { label, blurb = '', defaultRole = 'main', defaultCategory, active = true } = req.body ?? {};
+  const cleanLabel = typeof label === 'string' ? label.trim().replace(/\s+/g, ' ') : '';
+  const cleanBlurb = typeof blurb === 'string' ? blurb.trim().replace(/\s+/g, ' ') : '';
+  const cleanRole = typeof defaultRole === 'string' && MEAL_ROLES.has(defaultRole) ? defaultRole : 'main';
+  if (cleanLabel.length < 2 || cleanLabel.length > 40 || cleanBlurb.length > 60 || typeof active !== 'boolean') {
+    fail(400, 'Enter valid category details (2-40 char label).');
+  }
+
+  const activeMenuCats = await getActiveTaxonomySet('menu_category');
+  await transaction(async client => {
+    const { rows: [current] } = await client.query(
+      'SELECT * FROM menu_categories WHERE id = $1 AND deleted_at IS NULL FOR UPDATE',
+      [id]
+    );
+    if (!current) fail(404, 'Category not found.');
+    const nextSlug = cleanLabel.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '') || current.slug;
+    const dupCheck = await client.query(
+      `SELECT id FROM menu_categories
+       WHERE kind = $1 AND id <> $2 AND (LOWER(label) = LOWER($3) OR (kind = 'menu_category' AND LOWER(key) = LOWER($3)))`,
+      [current.kind, id, cleanLabel]
+    );
+    if (dupCheck.rowCount > 0) fail(409, `Another entry already uses "${cleanLabel}".`);
+
+    let cleanDefaultCat = typeof defaultCategory === 'string' ? defaultCategory.trim() : current.default_category;
+    if (current.kind === 'menu_category') {
+      cleanDefaultCat = cleanLabel;
+      if (cleanLabel !== current.key) {
+        await client.query('UPDATE menu_variants SET category = $2 WHERE category = $1', [current.key, cleanLabel]);
+        await client.query(
+          "UPDATE menu_categories SET default_category = $2 WHERE kind = 'craft_base' AND default_category = $1",
+          [current.key, cleanLabel]
+        );
+      }
+      await client.query(
+        `UPDATE menu_categories
+         SET key = $2, label = $2, slug = $3, blurb = $4, default_role = $5, default_category = $2, active = $6
+         WHERE id = $1`,
+        [id, cleanLabel, nextSlug, cleanBlurb, cleanRole, active]
+      );
+    } else {
+      if (!cleanDefaultCat || !activeMenuCats.has(cleanDefaultCat)) {
+        cleanDefaultCat = current.default_category;
+      }
+      await client.query(
+        `UPDATE menu_categories
+         SET label = $2, blurb = $3, default_role = $4, default_category = $5, active = $6
+         WHERE id = $1`,
+        [id, cleanLabel, cleanBlurb, cleanRole, cleanDefaultCat, active]
+      );
+    }
+  });
+
+  io.emit('menu:changed');
+  emitStaff('admin');
+  res.sendStatus(204);
+});
+
+app.post('/api/admin/categories/:id/move', requireRole('admin'), async (req, res) => {
+  if (!/^\d+$/.test(req.params.id)) fail(400, 'Invalid category id.');
+  const { direction } = req.body ?? {};
+  if (direction !== 'up' && direction !== 'down') fail(400, 'Direction must be up or down.');
+
+  await transaction(async client => {
+    const { rows: [current] } = await client.query(
+      'SELECT id, kind, sort_order FROM menu_categories WHERE id = $1 AND deleted_at IS NULL FOR UPDATE',
+      [Number(req.params.id)]
+    );
+    if (!current) fail(404, 'Category not found.');
+    const { rows: siblings } = await client.query(
+      'SELECT id, sort_order FROM menu_categories WHERE kind = $1 AND deleted_at IS NULL ORDER BY sort_order, id FOR UPDATE',
+      [current.kind]
+    );
+    const idx = siblings.findIndex(r => Number(r.id) === Number(current.id));
+    const swapIdx = direction === 'up' ? idx - 1 : idx + 1;
+    if (idx < 0 || swapIdx < 0 || swapIdx >= siblings.length) return;
+    const other = siblings[swapIdx];
+    await client.query('UPDATE menu_categories SET sort_order = $2 WHERE id = $1', [current.id, other.sort_order]);
+    await client.query('UPDATE menu_categories SET sort_order = $2 WHERE id = $1', [other.id, current.sort_order]);
+  });
+
+  io.emit('menu:changed');
+  emitStaff('admin');
+  res.sendStatus(204);
+});
+
+app.delete('/api/admin/categories/:id', requireRole('admin'), async (req, res) => {
+  if (!/^\d+$/.test(req.params.id)) fail(400, 'Invalid category id.');
+  const id = Number(req.params.id);
+  await transaction(async client => {
+    const { rows: [current] } = await client.query(
+      'SELECT * FROM menu_categories WHERE id = $1 AND deleted_at IS NULL FOR UPDATE',
+      [id]
+    );
+    if (!current) fail(404, 'Category not found.');
+    const { rows: [remain] } = await client.query(
+      'SELECT COUNT(*)::int AS cnt FROM menu_categories WHERE kind = $1 AND deleted_at IS NULL AND id <> $2',
+      [current.kind, id]
+    );
+    if (Number(remain?.cnt ?? 0) < 1) {
+      fail(409, 'Keep at least one active category in this section.');
+    }
+    if (current.kind === 'menu_category') {
+      const { rows: [used] } = await client.query(
+        'SELECT COUNT(*)::int AS cnt FROM menu_variants WHERE category = $1 AND deleted_at IS NULL',
+        [current.key]
+      );
+      if (Number(used?.cnt ?? 0) > 0) {
+        fail(409, `Move or delete the ${used.cnt} active dish(es) in "${current.label}" before removing this category.`);
+      }
+    } else if (current.kind === 'craft_base') {
+      const { rows: [usedVariants] } = await client.query(
+        'SELECT COUNT(*)::int AS cnt FROM menu_variants WHERE craft_base = $1 AND deleted_at IS NULL',
+        [current.key]
+      );
+      const { rows: [usedAddons] } = await client.query(
+        'SELECT COUNT(*)::int AS cnt FROM menu_addons WHERE $1 = ANY(craft_bases) AND deleted_at IS NULL',
+        [current.key]
+      );
+      const vCnt = Number(usedVariants?.cnt ?? 0);
+      const aCnt = Number(usedAddons?.cnt ?? 0);
+      if (vCnt > 0 || aCnt > 0) {
+        fail(409, `Remove or reassign the ${vCnt} active Craft base(s) and ${aCnt} ingredient(s) in "${current.label}" before removing this style.`);
+      }
+    } else if (current.kind === 'addon_section') {
+      const { rows: [used] } = await client.query(
+        'SELECT COUNT(*)::int AS cnt FROM menu_addons WHERE section = $1 AND deleted_at IS NULL',
+        [current.key]
+      );
+      if (Number(used?.cnt ?? 0) > 0) {
+        fail(409, `Move or delete the ${used.cnt} active ingredient(s) in "${current.label}" before removing this section.`);
+      }
+    }
+    await client.query('UPDATE menu_categories SET active = false, deleted_at = now() WHERE id = $1', [id]);
+  });
+  io.emit('menu:changed');
+  emitStaff('admin');
+  res.sendStatus(204);
+});
+
+app.post('/api/admin/categories/:id/restore', requireRole('admin'), async (req, res) => {
+  if (!/^\d+$/.test(req.params.id)) fail(400, 'Invalid category id.');
+  const { rowCount } = await db.query(
+    'UPDATE menu_categories SET deleted_at = NULL, active = true WHERE id = $1 AND deleted_at IS NOT NULL',
+    [Number(req.params.id)]
+  );
+  if (!rowCount) fail(404, 'Archived category not found.');
+  io.emit('menu:changed');
+  emitStaff('admin');
+  res.sendStatus(204);
 });
 
 app.post('/api/admin/menu', requireRole('admin'), async (req, res) => {
@@ -1512,9 +1765,13 @@ app.post('/api/admin/menu', requireRole('admin'), async (req, res) => {
     calories, proteinG, fiberG, minutes, capacity, stock, mealRole, craftBase, imageUrl, pinToTopDishes
   } = req.body ?? {};
   const cleanCraftBase = typeof craftBase === 'string' && craftBase.trim() ? craftBase.trim() : null;
+  const [validCategories, validCraftBases] = await Promise.all([
+    getActiveTaxonomySet('menu_category'),
+    getActiveTaxonomySet('craft_base')
+  ]);
   if (
-    !CATEGORIES.has(category) || !MEAL_ROLES.has(mealRole)
-    || (cleanCraftBase && !CRAFT_BASE_TYPES.has(cleanCraftBase))
+    !validCategories.has(category) || !MEAL_ROLES.has(mealRole)
+    || (cleanCraftBase && !validCraftBases.has(cleanCraftBase))
     || typeof name !== 'string' || name.trim().length < 2 || name.trim().length > 80
     || typeof size !== 'string' || !size.trim() || size.trim().length > 30
     || (description != null && String(description).trim().length > 240)
@@ -1578,9 +1835,13 @@ app.patch('/api/admin/menu/:id', requireRole('admin'), async (req, res) => {
     calories, proteinG, fiberG, minutes, capacity, active, mealRole, craftBase, imageUrl, pinToTopDishes
   } = req.body ?? {};
   const cleanCraftBase = typeof craftBase === 'string' && craftBase.trim() ? craftBase.trim() : null;
+  const [validCategories, validCraftBases] = await Promise.all([
+    getActiveTaxonomySet('menu_category'),
+    getActiveTaxonomySet('craft_base')
+  ]);
   if (
-    !CATEGORIES.has(category) || !MEAL_ROLES.has(mealRole)
-    || (cleanCraftBase && !CRAFT_BASE_TYPES.has(cleanCraftBase))
+    !validCategories.has(category) || !MEAL_ROLES.has(mealRole)
+    || (cleanCraftBase && !validCraftBases.has(cleanCraftBase))
     || typeof name !== 'string' || name.trim().length < 2 || name.trim().length > 80
     || typeof size !== 'string' || !size.trim() || size.trim().length > 30
     || (description != null && String(description).trim().length > 240)
@@ -1707,12 +1968,12 @@ app.post('/api/admin/menu/:id/restore', requireRole('admin'), async (req, res) =
   res.sendStatus(204);
 });
 
-function parseCraftBasesInput(raw) {
+function parseCraftBasesInput(raw, validCraftBases) {
   if (raw == null) return [];
   if (!Array.isArray(raw)) fail(400, 'craftBases must be a list of Craft styles.');
   const clean = [];
   for (const val of raw) {
-    if (typeof val !== 'string' || !CRAFT_BASE_TYPES.has(val)) {
+    if (typeof val !== 'string' || !validCraftBases.has(val)) {
       fail(400, `Invalid Craft base style: ${String(val)}`);
     }
     if (!clean.includes(val)) clean.push(val);
@@ -1723,10 +1984,14 @@ function parseCraftBasesInput(raw) {
 app.post('/api/admin/addons', requireRole('admin'), async (req, res) => {
   const { name, section, price, calories, proteinG, fiberG, minutes = 0, craftBases } = req.body ?? {};
   const cleanName = typeof name === 'string' ? name.trim().replace(/\s+/g, ' ') : '';
-  const cleanCraftBases = parseCraftBasesInput(craftBases);
+  const [validSections, validCraftBases] = await Promise.all([
+    getActiveTaxonomySet('addon_section'),
+    getActiveTaxonomySet('craft_base')
+  ]);
+  const cleanCraftBases = parseCraftBasesInput(craftBases, validCraftBases);
   if (
     cleanName.length < 2 || cleanName.length > 60
-    || !ADDON_SECTIONS.has(section)
+    || !validSections.has(section)
     || !Number.isInteger(price) || price < 0 || price > 1_000_000
     || !Number.isInteger(calories) || calories < 0 || calories > 5_000
     || !Number.isInteger(proteinG) || proteinG < 0 || proteinG > 300
@@ -1755,10 +2020,14 @@ app.patch('/api/admin/addons/:id', requireRole('admin'), async (req, res) => {
   if (!/^\d+$/.test(req.params.id)) fail(400, 'Invalid ingredient id.');
   const { name, section, price, calories, proteinG, fiberG, minutes = 0, craftBases, active } = req.body ?? {};
   const cleanName = typeof name === 'string' ? name.trim().replace(/\s+/g, ' ') : '';
-  const cleanCraftBases = craftBases !== undefined ? parseCraftBasesInput(craftBases) : undefined;
+  const [validSections, validCraftBases] = await Promise.all([
+    getActiveTaxonomySet('addon_section'),
+    getActiveTaxonomySet('craft_base')
+  ]);
+  const cleanCraftBases = craftBases !== undefined ? parseCraftBasesInput(craftBases, validCraftBases) : undefined;
   if (
     cleanName.length < 2 || cleanName.length > 60
-    || !ADDON_SECTIONS.has(section)
+    || !validSections.has(section)
     || !Number.isInteger(price) || price < 0 || price > 1_000_000
     || !Number.isInteger(calories) || calories < 0 || calories > 5_000
     || !Number.isInteger(proteinG) || proteinG < 0 || proteinG > 300
@@ -1906,8 +2175,9 @@ app.put('/api/admin/images', requireRole('admin'), async (req, res) => {
     if (body.defaultItem.trim()) next.defaultItem = body.defaultItem.trim();
   }
   if (body.categories && typeof body.categories === 'object') {
+    const validCategories = await getActiveTaxonomySet('menu_category');
     for (const [cat, url] of Object.entries(body.categories)) {
-      if (!CATEGORIES.has(cat)) continue;
+      if (!validCategories.has(cat)) continue;
       if (!isValidImageUrl(url)) fail(400, `Invalid image for category ${cat}.`);
       if (url.trim()) next.categories[cat] = url.trim();
     }

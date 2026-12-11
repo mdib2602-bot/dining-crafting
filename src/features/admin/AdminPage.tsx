@@ -8,13 +8,15 @@ import type {
   AddonSection,
   AdminOverview,
   Category,
+  CategoryConfig,
   CraftBaseType,
   MealRole,
   MenuAddon,
   MenuImages,
   MenuVariant,
   StaffRole,
-  StaffUser
+  StaffUser,
+  TaxonomyKind
 } from '../../shared/types';
 import { StaffLayout } from '../staff/StaffLayout';
 import type { AdminTab } from '../../main';
@@ -81,7 +83,13 @@ function TableQrCard({
   );
 }
 
-const CATEGORY_ORDER: Category[] = ['Pizza', 'Sandwiches', 'Appetizers', 'Sides', 'Drinks'];
+const DEFAULT_MENU_CATEGORIES: CategoryConfig[] = [
+  { id: -1, kind: 'menu_category', key: 'Pizza', label: 'Pizza', slug: 'pizza', blurb: 'Wood-fired sourdough', default_role: 'main', default_category: 'Pizza', sort_order: 1, active: true },
+  { id: -2, kind: 'menu_category', key: 'Sandwiches', label: 'Sandwiches', slug: 'sandwiches', blurb: 'Grilled and toasted', default_role: 'main', default_category: 'Sandwiches', sort_order: 2, active: true },
+  { id: -3, kind: 'menu_category', key: 'Appetizers', label: 'Appetizers', slug: 'appetizers', blurb: 'Shareable starters', default_role: 'extra', default_category: 'Appetizers', sort_order: 3, active: true },
+  { id: -4, kind: 'menu_category', key: 'Sides', label: 'Sides', slug: 'sides', blurb: 'Crisp and fresh', default_role: 'side', default_category: 'Sides', sort_order: 4, active: true },
+  { id: -5, kind: 'menu_category', key: 'Drinks', label: 'Drinks', slug: 'drinks', blurb: 'Chilled and crafted', default_role: 'drink', default_category: 'Drinks', sort_order: 5, active: true }
+];
 
 const SECTION_ORDER: { role: MealRole; label: string }[] = [
   { role: 'main', label: 'Main Dishes' },
@@ -90,29 +98,21 @@ const SECTION_ORDER: { role: MealRole; label: string }[] = [
   { role: 'drink', label: 'Drinks' }
 ];
 
-const DEFAULT_SLOT_FOR_CATEGORY: Record<Category, MealRole> = {
-  Pizza: 'main',
-  Sandwiches: 'main',
-  Appetizers: 'extra',
-  Sides: 'side',
-  Drinks: 'drink'
-};
-
-const CRAFT_STYLE_OPTIONS: { type: CraftBaseType; label: string; defaultCategory: Category }[] = [
-  { type: 'wrap-sandwich', label: 'Wrap & Sandwich', defaultCategory: 'Sandwiches' },
-  { type: 'burger', label: 'Burger', defaultCategory: 'Sandwiches' },
-  { type: 'shawarma', label: 'Shawarma', defaultCategory: 'Sandwiches' },
-  { type: 'noodles-pasta', label: 'Noodles & Pasta', defaultCategory: 'Sandwiches' },
-  { type: 'pizza', label: 'Pizza', defaultCategory: 'Pizza' },
-  { type: 'plate', label: 'Plate', defaultCategory: 'Sandwiches' }
+const DEFAULT_CRAFT_STYLE_ITEMS: CategoryConfig[] = [
+  { id: -11, kind: 'craft_base', key: 'wrap-sandwich', label: 'Wrap & Sandwich', slug: 'wrap-sandwich', blurb: '', default_role: 'main', default_category: 'Sandwiches', sort_order: 1, active: true },
+  { id: -12, kind: 'craft_base', key: 'burger', label: 'Burger', slug: 'burger', blurb: '', default_role: 'main', default_category: 'Sandwiches', sort_order: 2, active: true },
+  { id: -13, kind: 'craft_base', key: 'shawarma', label: 'Shawarma', slug: 'shawarma', blurb: '', default_role: 'main', default_category: 'Sandwiches', sort_order: 3, active: true },
+  { id: -14, kind: 'craft_base', key: 'noodles-pasta', label: 'Noodles & Pasta', slug: 'noodles-pasta', blurb: '', default_role: 'main', default_category: 'Sandwiches', sort_order: 4, active: true },
+  { id: -15, kind: 'craft_base', key: 'pizza', label: 'Pizza', slug: 'pizza', blurb: '', default_role: 'main', default_category: 'Pizza', sort_order: 5, active: true },
+  { id: -16, kind: 'craft_base', key: 'plate', label: 'Plate', slug: 'plate', blurb: '', default_role: 'main', default_category: 'Sandwiches', sort_order: 6, active: true }
 ];
 
-const ADDON_SECTION_OPTIONS: { section: AddonSection; label: string }[] = [
-  { section: 'protein', label: 'Proteins' },
-  { section: 'cheese', label: 'Cheeses' },
-  { section: 'veggie', label: 'Veggies & Toppings' },
-  { section: 'sauce', label: 'Sauces & Glazes' },
-  { section: 'extra', label: 'More Extras' }
+const DEFAULT_ADDON_SECTION_ITEMS: CategoryConfig[] = [
+  { id: -21, kind: 'addon_section', key: 'protein', label: 'Proteins', slug: 'protein', blurb: '', default_role: 'main', default_category: 'Sandwiches', sort_order: 1, active: true },
+  { id: -22, kind: 'addon_section', key: 'cheese', label: 'Cheeses', slug: 'cheese', blurb: '', default_role: 'main', default_category: 'Sandwiches', sort_order: 2, active: true },
+  { id: -23, kind: 'addon_section', key: 'veggie', label: 'Veggies & Toppings', slug: 'veggie', blurb: '', default_role: 'main', default_category: 'Sandwiches', sort_order: 3, active: true },
+  { id: -24, kind: 'addon_section', key: 'sauce', label: 'Sauces & Glazes', slug: 'sauce', blurb: '', default_role: 'main', default_category: 'Sandwiches', sort_order: 4, active: true },
+  { id: -25, kind: 'addon_section', key: 'extra', label: 'More Extras', slug: 'extra', blurb: '', default_role: 'main', default_category: 'Sandwiches', sort_order: 5, active: true }
 ];
 
 const BUILTIN_GALLERY: { label: string; url: string }[] = [
@@ -242,6 +242,318 @@ function validatePasscodeClient(passcode: string, username = ''): string | null 
     return 'Passcode cannot be the same as the username.';
   }
   return null;
+}
+
+function TaxonomyManager({
+  kind,
+  eyebrow,
+  title,
+  items,
+  archivedItems,
+  menuCategoryKeys = [],
+  busy,
+  onCreate,
+  onUpdate,
+  onMove,
+  onDelete,
+  onRestore
+}: {
+  kind: TaxonomyKind;
+  eyebrow: string;
+  title: string;
+  items: CategoryConfig[];
+  archivedItems: CategoryConfig[];
+  menuCategoryKeys?: string[];
+  busy: boolean;
+  onCreate: (payload: { kind: TaxonomyKind; label: string; blurb: string; defaultRole: MealRole; defaultCategory: string }) => Promise<boolean>;
+  onUpdate: (id: number, payload: { label: string; blurb: string; defaultRole: MealRole; defaultCategory: string; active: boolean }) => Promise<boolean>;
+  onMove: (id: number, label: string, direction: 'up' | 'down') => Promise<void>;
+  onDelete: (id: number, label: string) => Promise<void>;
+  onRestore: (id: number, label: string) => Promise<void>;
+}) {
+  const [newLabel, setNewLabel] = useState('');
+  const [newBlurb, setNewBlurb] = useState('');
+  const [newRole, setNewRole] = useState<MealRole>('main');
+  const [newDefaultCat, setNewDefaultCat] = useState<string>(menuCategoryKeys[0] ?? 'Sandwiches');
+  const [editingRow, setEditingRow] = useState<CategoryConfig | null>(null);
+  const [confirmId, setConfirmId] = useState<number | null>(null);
+  const [showArchived, setShowArchived] = useState(false);
+
+  useEffect(() => {
+    if (menuCategoryKeys.length > 0 && !menuCategoryKeys.includes(newDefaultCat)) {
+      setNewDefaultCat(menuCategoryKeys[0]);
+    }
+  }, [menuCategoryKeys, newDefaultCat]);
+
+  async function handleAdd(e: FormEvent) {
+    e.preventDefault();
+    const ok = await onCreate({
+      kind,
+      label: newLabel,
+      blurb: newBlurb,
+      defaultRole: newRole,
+      defaultCategory: newDefaultCat
+    });
+    if (ok) {
+      setNewLabel('');
+      setNewBlurb('');
+    }
+  }
+
+  async function handleSaveEdit(e: FormEvent) {
+    e.preventDefault();
+    if (!editingRow) return;
+    const ok = await onUpdate(editingRow.id, {
+      label: editingRow.label,
+      blurb: editingRow.blurb,
+      defaultRole: editingRow.default_role,
+      defaultCategory: editingRow.default_category,
+      active: editingRow.active
+    });
+    if (ok) setEditingRow(null);
+  }
+
+  const addPlaceholder =
+    kind === 'menu_category'
+      ? 'Desserts, Bowls, Breakfast...'
+      : kind === 'craft_base'
+        ? 'Salad Bowl, Tacos, Calzone...'
+        : 'Breads, Crunch, Spices...';
+
+  return (
+    <article className="panel-card">
+      <div className="catalog-head">
+        <div>
+          <p className="eyebrow">{eyebrow}</p>
+          <h2>
+            {title} ({items.length})
+          </h2>
+        </div>
+        {archivedItems.length > 0 && (
+          <button type="button" className="ghost-btn" onClick={() => setShowArchived(prev => !prev)}>
+            {showArchived ? 'Hide archived' : `Show archived (${archivedItems.length})`}
+          </button>
+        )}
+      </div>
+
+      <form className="form-inline" style={{ marginBottom: 14, flexWrap: 'wrap' }} onSubmit={e => void handleAdd(e)}>
+        <input
+          value={newLabel}
+          minLength={2}
+          maxLength={40}
+          required
+          placeholder={addPlaceholder}
+          onChange={e => setNewLabel(e.target.value)}
+        />
+        {kind === 'menu_category' && (
+          <>
+            <input
+              value={newBlurb}
+              maxLength={60}
+              placeholder="Short blurb (optional)"
+              onChange={e => setNewBlurb(e.target.value)}
+            />
+            <select aria-label="Default menu section" value={newRole} onChange={e => setNewRole(e.target.value as MealRole)}>
+              {SECTION_ORDER.map(sec => (
+                <option key={sec.role} value={sec.role}>
+                  {sec.label}
+                </option>
+              ))}
+            </select>
+          </>
+        )}
+        {kind === 'craft_base' && menuCategoryKeys.length > 0 && (
+          <select aria-label="Default menu category" value={newDefaultCat} onChange={e => setNewDefaultCat(e.target.value)}>
+            {menuCategoryKeys.map(cat => (
+              <option key={cat} value={cat}>
+                {cat}
+              </option>
+            ))}
+          </select>
+        )}
+        <button type="submit" disabled={busy}>
+          Add
+        </button>
+      </form>
+
+      <div className="table-wrap">
+        <table>
+          <thead>
+            <tr>
+              <th>Name</th>
+              {kind === 'menu_category' && (
+                <>
+                  <th>Blurb</th>
+                  <th>Default Section</th>
+                </>
+              )}
+              {kind === 'craft_base' && <th>Menu Category</th>}
+              <th>Action</th>
+            </tr>
+          </thead>
+          <tbody>
+            {items.map((row, idx) => {
+              const isEditing = editingRow?.id === row.id;
+              return (
+                <tr key={row.id}>
+                  <td>
+                    {isEditing ? (
+                      <input
+                        value={editingRow.label}
+                        minLength={2}
+                        maxLength={40}
+                        required
+                        onChange={e => setEditingRow({ ...editingRow, label: e.target.value })}
+                      />
+                    ) : (
+                      row.label
+                    )}
+                  </td>
+                  {kind === 'menu_category' && (
+                    <>
+                      <td>
+                        {isEditing ? (
+                          <input
+                            value={editingRow.blurb}
+                            maxLength={60}
+                            onChange={e => setEditingRow({ ...editingRow, blurb: e.target.value })}
+                          />
+                        ) : (
+                          row.blurb || '—'
+                        )}
+                      </td>
+                      <td>
+                        {isEditing ? (
+                          <select
+                            value={editingRow.default_role}
+                            onChange={e => setEditingRow({ ...editingRow, default_role: e.target.value as MealRole })}
+                          >
+                            {SECTION_ORDER.map(sec => (
+                              <option key={sec.role} value={sec.role}>
+                                {sec.label}
+                              </option>
+                            ))}
+                          </select>
+                        ) : (
+                          SECTION_ORDER.find(s => s.role === row.default_role)?.label ?? row.default_role
+                        )}
+                      </td>
+                    </>
+                  )}
+                  {kind === 'craft_base' && (
+                    <td>
+                      {isEditing ? (
+                        <select
+                          value={editingRow.default_category}
+                          onChange={e => setEditingRow({ ...editingRow, default_category: e.target.value })}
+                        >
+                          {menuCategoryKeys.map(cat => (
+                            <option key={cat} value={cat}>
+                              {cat}
+                            </option>
+                          ))}
+                        </select>
+                      ) : (
+                        row.default_category
+                      )}
+                    </td>
+                  )}
+                  <td>
+                    <div className="inline-actions">
+                      {isEditing ? (
+                        <>
+                          <button type="button" disabled={busy} onClick={e => void handleSaveEdit(e)}>
+                            Save
+                          </button>
+                          <button type="button" className="ghost-btn" disabled={busy} onClick={() => setEditingRow(null)}>
+                            Cancel
+                          </button>
+                        </>
+                      ) : (
+                        <>
+                          <button
+                            type="button"
+                            className="ghost-btn"
+                            disabled={idx === 0 || busy}
+                            onClick={() => void onMove(row.id, row.label, 'up')}
+                          >
+                            Move Up
+                          </button>
+                          <button
+                            type="button"
+                            className="ghost-btn"
+                            disabled={idx === items.length - 1 || busy}
+                            onClick={() => void onMove(row.id, row.label, 'down')}
+                          >
+                            Move Down
+                          </button>
+                          <button type="button" className="ghost-btn" disabled={busy} onClick={() => setEditingRow({ ...row })}>
+                            Edit
+                          </button>
+                          {confirmId === row.id ? (
+                            <>
+                              <button
+                                type="button"
+                                className="danger-btn"
+                                disabled={busy}
+                                onClick={() => {
+                                  setConfirmId(null);
+                                  void onDelete(row.id, row.label);
+                                }}
+                              >
+                                Confirm delete
+                              </button>
+                              <button type="button" className="ghost-btn" disabled={busy} onClick={() => setConfirmId(null)}>
+                                Cancel
+                              </button>
+                            </>
+                          ) : (
+                            <button
+                              type="button"
+                              className="danger-btn"
+                              disabled={items.length <= 1 || busy}
+                              onClick={() => setConfirmId(row.id)}
+                            >
+                              Delete
+                            </button>
+                          )}
+                        </>
+                      )}
+                    </div>
+                  </td>
+                </tr>
+              );
+            })}
+          </tbody>
+        </table>
+      </div>
+
+      {showArchived && archivedItems.length > 0 && (
+        <div className="table-wrap" style={{ marginTop: 12 }}>
+          <table>
+            <thead>
+              <tr>
+                <th>Archived</th>
+                <th>Action</th>
+              </tr>
+            </thead>
+            <tbody>
+              {archivedItems.map(row => (
+                <tr key={row.id}>
+                  <td>{row.label}</td>
+                  <td>
+                    <button type="button" className="ghost-btn" disabled={busy} onClick={() => void onRestore(row.id, row.label)}>
+                      Restore
+                    </button>
+                  </td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      )}
+    </article>
+  );
 }
 
 function AdminConsole({
@@ -457,7 +769,7 @@ function AdminConsole({
 
   async function createCraftBase(e: FormEvent) {
     e.preventDefault();
-    const styleMeta = CRAFT_STYLE_OPTIONS.find(s => s.type === craftStyle) ?? CRAFT_STYLE_OPTIONS[0];
+    const styleMeta = craftStyleItems.find(s => s.key === craftStyle) ?? craftStyleItems[0];
     setBusy(true);
     setError('');
     setNotice('');
@@ -466,7 +778,7 @@ function AdminConsole({
         method: 'POST',
         token,
         body: {
-          category: styleMeta.defaultCategory,
+          category: styleMeta?.default_category ?? categoryOrder[0] ?? 'Sandwiches',
           mealRole: 'main',
           craftBase: craftStyle,
           name: craftName,
@@ -483,7 +795,7 @@ function AdminConsole({
           pinToTopDishes: craftPinTop
         }
       });
-      setNotice(`Added Craft base "${craftName.trim()}" (${styleMeta.label}).`);
+      setNotice(`Added Craft base "${craftName.trim()}" (${styleMeta?.label ?? craftStyle}).`);
       setCraftName('');
       setCraftDesc('');
       setCraftImageUrl('');
@@ -647,6 +959,94 @@ function AdminConsole({
       await loadOverview();
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Could not restore ingredient.');
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function createCategory(payload: {
+    kind: TaxonomyKind;
+    label: string;
+    blurb: string;
+    defaultRole: MealRole;
+    defaultCategory: string;
+  }): Promise<boolean> {
+    setBusy(true);
+    setError('');
+    setNotice('');
+    try {
+      await apiFetch('/api/admin/categories', { method: 'POST', token, body: payload });
+      setNotice(`Added "${payload.label.trim()}".`);
+      await loadOverview();
+      return true;
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Could not add category.');
+      return false;
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function updateCategory(
+    id: number,
+    payload: { label: string; blurb: string; defaultRole: MealRole; defaultCategory: string; active: boolean }
+  ): Promise<boolean> {
+    setBusy(true);
+    setError('');
+    setNotice('');
+    try {
+      await apiFetch<void>(`/api/admin/categories/${id}`, { method: 'PATCH', token, body: payload });
+      setNotice(`Updated "${payload.label.trim()}".`);
+      await loadOverview();
+      return true;
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Could not update category.');
+      return false;
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function moveCategory(id: number, label: string, direction: 'up' | 'down') {
+    setBusy(true);
+    setError('');
+    setNotice('');
+    try {
+      await apiFetch<void>(`/api/admin/categories/${id}/move`, { method: 'POST', token, body: { direction } });
+      setNotice(`Moved "${label}" ${direction}.`);
+      await loadOverview();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Move failed.');
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function softDeleteCategory(id: number, label: string) {
+    setBusy(true);
+    setError('');
+    setNotice('');
+    try {
+      await apiFetch<void>(`/api/admin/categories/${id}`, { method: 'DELETE', token });
+      setNotice(`Removed "${label}" (kept in database).`);
+      await loadOverview();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Could not remove category.');
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function restoreCategory(id: number, label: string) {
+    setBusy(true);
+    setError('');
+    setNotice('');
+    try {
+      await apiFetch<void>(`/api/admin/categories/${id}/restore`, { method: 'POST', token });
+      setNotice(`Restored "${label}".`);
+      await loadOverview();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Could not restore category.');
     } finally {
       setBusy(false);
     }
@@ -852,6 +1252,40 @@ function AdminConsole({
   const regularMenu = useMemo(() => (data?.menu ?? []).filter(m => !m.craft_base), [data]);
   const matchesCraftStyle = useCallback((style: CraftBaseType, m: MenuVariant) => m.craft_base === style, []);
   const craftBases = useMemo(() => (data?.menu ?? []).filter(m => Boolean(m.craft_base)), [data]);
+  const menuCategoryItems = useMemo(() => {
+    const dynamic = (data?.categories ?? []).filter(c => c.kind === 'menu_category');
+    return dynamic.length > 0 ? dynamic : DEFAULT_MENU_CATEGORIES;
+  }, [data?.categories]);
+  const categoryOrder = useMemo(() => menuCategoryItems.map(c => c.key), [menuCategoryItems]);
+  const defaultSlotForCategory = useMemo(
+    () => Object.fromEntries(menuCategoryItems.map(c => [c.key, c.default_role])) as Record<string, MealRole>,
+    [menuCategoryItems]
+  );
+  const craftStyleItems = useMemo(() => {
+    const dynamic = (data?.categories ?? []).filter(c => c.kind === 'craft_base');
+    return dynamic.length > 0 ? dynamic : DEFAULT_CRAFT_STYLE_ITEMS;
+  }, [data?.categories]);
+  const addonSectionItems = useMemo(() => {
+    const dynamic = (data?.categories ?? []).filter(c => c.kind === 'addon_section');
+    return dynamic.length > 0 ? dynamic : DEFAULT_ADDON_SECTION_ITEMS;
+  }, [data?.categories]);
+
+  useEffect(() => {
+    if (categoryOrder.length > 0 && !categoryOrder.includes(newCategory)) {
+      setNewCategory(categoryOrder[0]);
+      setNewMealRole(defaultSlotForCategory[categoryOrder[0]] ?? 'main');
+    }
+    if (craftStyleItems.length > 0 && !craftStyleItems.some(s => s.key === craftStyle)) {
+      setCraftStyle(craftStyleItems[0].key);
+    }
+    if (addonSectionItems.length > 0 && !addonSectionItems.some(s => s.key === addonSection)) {
+      setAddonSection(addonSectionItems[0].key);
+    }
+    if (addonBaseFilter !== 'all' && craftStyleItems.length > 0 && !craftStyleItems.some(s => s.key === addonBaseFilter)) {
+      setAddonBaseFilter(craftStyleItems[0].key);
+      setAddonCraftBases([craftStyleItems[0].key]);
+    }
+  }, [categoryOrder, defaultSlotForCategory, newCategory, craftStyleItems, craftStyle, addonSectionItems, addonSection, addonBaseFilter]);
   const dishCatalogGroups = useMemo(() => {
     const map = new Map<string, { itemKey: string; name: string; category: Category; craftBase?: CraftBaseType | null; variants: MenuVariant[] }>();
     for (const v of data?.menu ?? []) {
@@ -914,6 +1348,20 @@ function AdminConsole({
         </article>
       ) : tab === 'menu' ? (
         <div className="stack">
+          <TaxonomyManager
+            kind="menu_category"
+            eyebrow="MAIN MENU CATEGORIES"
+            title="Categories"
+            items={menuCategoryItems}
+            archivedItems={(data.archivedCategories ?? []).filter(c => c.kind === 'menu_category')}
+            busy={busy}
+            onCreate={createCategory}
+            onUpdate={updateCategory}
+            onMove={moveCategory}
+            onDelete={softDeleteCategory}
+            onRestore={restoreCategory}
+          />
+
           <article className="panel-card">
             <p className="eyebrow">ADD MAIN MENU ITEM</p>
             <h2>New dish or portion size</h2>
@@ -944,14 +1392,14 @@ function AdminConsole({
                       onChange={e => {
                         const cat = e.target.value as Category;
                         setNewCategory(cat);
-                        setNewMealRole(DEFAULT_SLOT_FOR_CATEGORY[cat]);
+                        setNewMealRole(defaultSlotForCategory[cat] ?? 'main');
                       }}
                     >
-                      <option value="Pizza">Pizza</option>
-                      <option value="Sandwiches">Sandwiches</option>
-                      <option value="Appetizers">Appetizers</option>
-                      <option value="Sides">Sides</option>
-                      <option value="Drinks">Drinks</option>
+                      {categoryOrder.map(cat => (
+                        <option key={cat} value={cat}>
+                          {cat}
+                        </option>
+                      ))}
                     </select>
                   </label>
                   <label>
@@ -1086,11 +1534,11 @@ function AdminConsole({
                     <label>
                       Category
                       <select value={editing.category} onChange={e => setEditing({ ...editing, category: e.target.value as Category })}>
-                        <option value="Pizza">Pizza</option>
-                        <option value="Sandwiches">Sandwiches</option>
-                        <option value="Appetizers">Appetizers</option>
-                        <option value="Sides">Sides</option>
-                        <option value="Drinks">Drinks</option>
+                        {categoryOrder.map(cat => (
+                          <option key={cat} value={cat}>
+                            {cat}
+                          </option>
+                        ))}
                       </select>
                     </label>
                     <label>
@@ -1248,7 +1696,7 @@ function AdminConsole({
               <button type="button" aria-pressed={catalogCategory === 'all'} onClick={() => setCatalogCategory('all')}>
                 All Categories ({regularMenu.length})
               </button>
-              {CATEGORY_ORDER.map(cat => {
+              {categoryOrder.map(cat => {
                 const count = regularMenu.filter(m => m.category === cat).length;
                 return (
                   <button key={cat} type="button" aria-pressed={catalogCategory === cat} onClick={() => setCatalogCategory(cat)}>
@@ -1259,7 +1707,7 @@ function AdminConsole({
             </div>
 
             <div className="catalog-category-list">
-              {CATEGORY_ORDER.filter(cat => catalogCategory === 'all' || catalogCategory === cat).map(cat => {
+              {categoryOrder.filter(cat => catalogCategory === 'all' || catalogCategory === cat).map(cat => {
                 const catItems = regularMenu.filter(
                   m => m.category === cat && (catalogSection === 'all' || m.meal_role === catalogSection)
                 );
@@ -1479,16 +1927,16 @@ function AdminConsole({
                         value={editing.craft_base ?? (editing.category === 'Pizza' ? 'pizza' : 'wrap-sandwich')}
                         onChange={e => {
                           const nextStyle = e.target.value as CraftBaseType;
-                          const styleMeta = CRAFT_STYLE_OPTIONS.find(s => s.type === nextStyle);
+                          const styleMeta = craftStyleItems.find(s => s.key === nextStyle);
                           setEditing({
                             ...editing,
                             craft_base: nextStyle,
-                            category: styleMeta?.defaultCategory ?? editing.category
+                            category: styleMeta?.default_category ?? editing.category
                           });
                         }}
                       >
-                        {CRAFT_STYLE_OPTIONS.map(opt => (
-                          <option key={opt.type} value={opt.type}>
+                        {craftStyleItems.map(opt => (
+                          <option key={opt.key} value={opt.key}>
                             {opt.label}
                           </option>
                         ))}
@@ -1574,9 +2022,24 @@ function AdminConsole({
             </article>
           )}
 
+          <TaxonomyManager
+            kind="craft_base"
+            eyebrow="CRAFT BASE STYLES"
+            title="Craft Styles"
+            items={craftStyleItems}
+            archivedItems={(data.archivedCategories ?? []).filter(c => c.kind === 'craft_base')}
+            menuCategoryKeys={categoryOrder}
+            busy={busy}
+            onCreate={createCategory}
+            onUpdate={updateCategory}
+            onMove={moveCategory}
+            onDelete={softDeleteCategory}
+            onRestore={restoreCategory}
+          />
+
           <article className="panel-card">
             <p className="eyebrow">CRAFT SECTION · STEP 1 BASES</p>
-            <h2>Add Craft Base (Wrap, Burger, Shawarma, Pasta, Pizza, Plate)</h2>
+            <h2>Add Craft Base</h2>
             <form className="form-sections" onSubmit={e => void createCraftBase(e)}>
               <div className="form-section">
                 <div className="form-section-head">
@@ -1589,8 +2052,8 @@ function AdminConsole({
                   <label>
                     Craft style section
                     <select value={craftStyle} onChange={e => setCraftStyle(e.target.value as CraftBaseType)}>
-                      {CRAFT_STYLE_OPTIONS.map(opt => (
-                        <option key={opt.type} value={opt.type}>
+                      {craftStyleItems.map(opt => (
+                        <option key={opt.key} value={opt.key}>
                           {opt.label}
                         </option>
                       ))}
@@ -1636,7 +2099,7 @@ function AdminConsole({
                     Base photo
                     <PhotoField
                       value={craftImageUrl}
-                      fallbackUrl={imagesDraft.categories?.[CRAFT_STYLE_OPTIONS.find(s => s.type === craftStyle)?.defaultCategory ?? 'Sandwiches']}
+                      fallbackUrl={imagesDraft.categories?.[craftStyleItems.find(s => s.key === craftStyle)?.default_category ?? 'Sandwiches']}
                       onChange={setCraftImageUrl}
                       onError={setError}
                     />
@@ -1695,11 +2158,11 @@ function AdminConsole({
             <p className="eyebrow">CRAFT BASES BY STYLE</p>
             <h2>Existing Craft Meal Bases ({craftBases.length})</h2>
             <div className="catalog-category-list">
-              {CRAFT_STYLE_OPTIONS.map(styleOpt => {
-                const items = craftBases.filter(m => matchesCraftStyle(styleOpt.type, m));
+              {craftStyleItems.map(styleOpt => {
+                const items = craftBases.filter(m => matchesCraftStyle(styleOpt.key, m));
                 if (items.length === 0) return null;
                 return (
-                  <section key={styleOpt.type} className="catalog-category-block">
+                  <section key={styleOpt.key} className="catalog-category-block">
                     <header className="catalog-category-head">
                       <h3>{styleOpt.label}</h3>
                       <span className="muted small">{items.length} option{items.length === 1 ? '' : 's'}</span>
@@ -1761,7 +2224,7 @@ function AdminConsole({
                                       onClick={() => {
                                         setEditing({
                                           ...item,
-                                          craft_base: item.craft_base ?? styleOpt.type,
+                                          craft_base: item.craft_base ?? styleOpt.key,
                                           imageUrl: resolveItemImage(data.images ?? {}, item) ?? ''
                                         });
                                         window.scrollTo({ top: 0, behavior: 'smooth' });
@@ -1873,7 +2336,7 @@ function AdminConsole({
                         .map(item => (
                           <tr key={item.id}>
                             <td>{item.name}</td>
-                            <td>{CRAFT_STYLE_OPTIONS.find(s => s.type === item.craft_base)?.label ?? item.craft_base}</td>
+                            <td>{craftStyleItems.find(s => s.key === item.craft_base)?.label ?? item.craft_base}</td>
                             <td>{item.size}</td>
                             <td>
                               <button type="button" className="ghost-btn" disabled={busy} onClick={() => void restoreMenuItem(item.id, item.name)}>
@@ -1891,22 +2354,36 @@ function AdminConsole({
             </>
           ) : (
             <>
+              <TaxonomyManager
+                kind="addon_section"
+                eyebrow="CRAFT INGREDIENT SECTIONS"
+                title="Ingredient Sections"
+                items={addonSectionItems}
+                archivedItems={(data.archivedCategories ?? []).filter(c => c.kind === 'addon_section')}
+                busy={busy}
+                onCreate={createCategory}
+                onUpdate={updateCategory}
+                onMove={moveCategory}
+                onDelete={softDeleteCategory}
+                onRestore={restoreCategory}
+              />
+
               <article className="panel-card">
                 <p className="eyebrow">CRAFT BASE INGREDIENTS</p>
                 <h2>Select Craft Base</h2>
                 <div className="catalog-filters" style={{ marginBottom: 0 }}>
-                  {CRAFT_STYLE_OPTIONS.map(opt => {
+                  {craftStyleItems.map(opt => {
                     const count = (data.addons ?? []).filter(
-                      a => !a.craft_bases || a.craft_bases.length === 0 || a.craft_bases.includes(opt.type)
+                      a => !a.craft_bases || a.craft_bases.length === 0 || a.craft_bases.includes(opt.key)
                     ).length;
                     return (
                       <button
-                        key={opt.type}
+                        key={opt.key}
                         type="button"
-                        aria-pressed={addonBaseFilter === opt.type}
+                        aria-pressed={addonBaseFilter === opt.key}
                         onClick={() => {
-                          setAddonBaseFilter(opt.type);
-                          setAddonCraftBases([opt.type]);
+                          setAddonBaseFilter(opt.key);
+                          setAddonCraftBases([opt.key]);
                         }}
                       >
                         {opt.label} ({count})
@@ -1931,7 +2408,7 @@ function AdminConsole({
             <h2>
               Add Protein, Cheese, Veggie or Sauce
               {addonBaseFilter !== 'all'
-                ? ` — ${CRAFT_STYLE_OPTIONS.find(s => s.type === addonBaseFilter)?.label ?? addonBaseFilter}`
+                ? ` — ${craftStyleItems.find(s => s.key === addonBaseFilter)?.label ?? addonBaseFilter}`
                 : ''}
             </h2>
             <form className="form-grid" onSubmit={e => void createAddon(e)}>
@@ -1949,8 +2426,8 @@ function AdminConsole({
               <label>
                 Craft section
                 <select value={addonSection} onChange={e => setAddonSection(e.target.value as AddonSection)}>
-                  {ADDON_SECTION_OPTIONS.map(opt => (
-                    <option key={opt.section} value={opt.section}>
+                  {addonSectionItems.map(opt => (
+                    <option key={opt.key} value={opt.key}>
                       {opt.label}
                     </option>
                   ))}
@@ -1996,16 +2473,16 @@ function AdminConsole({
                   >
                     All Craft Bases
                   </button>
-                  {CRAFT_STYLE_OPTIONS.map(opt => {
-                    const checked = addonCraftBases.includes(opt.type);
+                  {craftStyleItems.map(opt => {
+                    const checked = addonCraftBases.includes(opt.key);
                     return (
                       <button
-                        key={opt.type}
+                        key={opt.key}
                         type="button"
                         aria-pressed={checked}
                         onClick={() =>
                           setAddonCraftBases(prev =>
-                            prev.includes(opt.type) ? prev.filter(x => x !== opt.type) : [...prev, opt.type]
+                            prev.includes(opt.key) ? prev.filter(x => x !== opt.key) : [...prev, opt.key]
                           )
                         }
                       >
@@ -2042,8 +2519,8 @@ function AdminConsole({
                     value={editingAddon.section ?? 'extra'}
                     onChange={e => setEditingAddon({ ...editingAddon, section: e.target.value as AddonSection })}
                   >
-                    {ADDON_SECTION_OPTIONS.map(opt => (
-                      <option key={opt.section} value={opt.section}>
+                    {addonSectionItems.map(opt => (
+                      <option key={opt.key} value={opt.key}>
                         {opt.label}
                       </option>
                     ))}
@@ -2123,18 +2600,18 @@ function AdminConsole({
                     >
                       All Craft Bases
                     </button>
-                    {CRAFT_STYLE_OPTIONS.map(opt => {
+                    {craftStyleItems.map(opt => {
                       const current = editingAddon.craft_bases ?? [];
-                      const checked = current.includes(opt.type);
+                      const checked = current.includes(opt.key);
                       return (
                         <button
-                          key={opt.type}
+                          key={opt.key}
                           type="button"
                           aria-pressed={checked}
                           onClick={() =>
                             setEditingAddon({
                               ...editingAddon,
-                              craft_bases: checked ? current.filter(x => x !== opt.type) : [...current, opt.type]
+                              craft_bases: checked ? current.filter(x => x !== opt.key) : [...current, opt.key]
                             })
                           }
                         >
@@ -2161,7 +2638,7 @@ function AdminConsole({
             <h2>
               Proteins &amp; Add-ons{' '}
               {addonBaseFilter !== 'all'
-                ? `— ${CRAFT_STYLE_OPTIONS.find(s => s.type === addonBaseFilter)?.label ?? addonBaseFilter} `
+                ? `— ${craftStyleItems.find(s => s.key === addonBaseFilter)?.label ?? addonBaseFilter} `
                 : ''}
               (
               {(data.addons ?? []).filter(
@@ -2174,10 +2651,10 @@ function AdminConsole({
               )
             </h2>
             <div className="catalog-category-list">
-              {ADDON_SECTION_OPTIONS.map(group => {
+              {addonSectionItems.map(group => {
                 const items = (data.addons ?? []).filter(
                   a =>
-                    (a.section ?? 'extra') === group.section &&
+                    (a.section ?? 'extra') === group.key &&
                     (addonBaseFilter === 'all' ||
                       !a.craft_bases ||
                       a.craft_bases.length === 0 ||
@@ -2185,7 +2662,7 @@ function AdminConsole({
                 );
                 if (items.length === 0) return null;
                 return (
-                  <section key={group.section} className="catalog-category-block">
+                  <section key={group.key} className="catalog-category-block">
                     <header className="catalog-category-head">
                       <h3>{group.label}</h3>
                       <span className="muted small">{items.length} item{items.length === 1 ? '' : 's'}</span>
@@ -2209,7 +2686,7 @@ function AdminConsole({
                               const baseLabel =
                                 addon.craft_bases && addon.craft_bases.length > 0
                                   ? addon.craft_bases
-                                      .map(b => CRAFT_STYLE_OPTIONS.find(s => s.type === b)?.label ?? b)
+                                      .map(b => craftStyleItems.find(s => s.key === b)?.label ?? b)
                                       .join(', ')
                                   : 'All Craft Bases';
                               return (
@@ -2313,7 +2790,7 @@ function AdminConsole({
                       {(data.archivedAddons ?? []).map(addon => (
                         <tr key={addon.id}>
                           <td>{addon.name}</td>
-                          <td>{ADDON_SECTION_OPTIONS.find(s => s.section === addon.section)?.label ?? addon.section}</td>
+                          <td>{addonSectionItems.find(s => s.key === addon.section)?.label ?? addon.section}</td>
                           <td>+{money(addon.price)}</td>
                           <td>
                             <button type="button" className="ghost-btn" disabled={busy} onClick={() => void restoreAddon(addon.id, addon.name)}>
@@ -2430,7 +2907,7 @@ function AdminConsole({
                   onChange={e => setTopDishFilterCat(e.target.value as 'all' | Category)}
                 >
                   <option value="all">All Categories</option>
-                  {CATEGORY_ORDER.map(cat => (
+                  {categoryOrder.map(cat => (
                     <option key={cat} value={cat}>
                       {cat}
                     </option>
@@ -2496,7 +2973,7 @@ function AdminConsole({
                   onError={setError}
                 />
               </div>
-              {CATEGORY_ORDER.map(cat => (
+              {categoryOrder.map(cat => (
                 <div key={cat} className="picture-card">
                   <h4>Category Cover: {cat}</h4>
                   <PhotoField

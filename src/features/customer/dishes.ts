@@ -1,4 +1,4 @@
-import type { Category, MenuVariant } from '../../shared/types';
+import type { Category, CategoryConfig, MenuVariant } from '../../shared/types';
 
 export type CategoryMeta = { slug: string; category: Category; label: string; blurb: string };
 
@@ -10,10 +10,38 @@ export const CATEGORY_META: CategoryMeta[] = [
   { slug: 'drinks', category: 'Drinks', label: 'Drinks', blurb: 'Chilled and crafted' }
 ];
 
-export function categoryFromSlug(slug?: string): CategoryMeta | undefined {
+export function buildCategoryMeta(categories?: CategoryConfig[], dishes?: Dish[]): CategoryMeta[] {
+  const base: CategoryMeta[] =
+    categories && categories.length > 0
+      ? categories.map(c => ({
+          slug: c.slug,
+          category: c.key,
+          label: c.label,
+          blurb: c.blurb || ''
+        }))
+      : CATEGORY_META;
+  if (!dishes?.length) return base;
+  const known = new Set(base.map(c => c.category.toLowerCase()));
+  const extra: CategoryMeta[] = [];
+  for (const d of dishes) {
+    const key = d.category.trim();
+    if (key && !known.has(key.toLowerCase())) {
+      known.add(key.toLowerCase());
+      extra.push({
+        slug: key.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '') || key.toLowerCase(),
+        category: key,
+        label: key,
+        blurb: ''
+      });
+    }
+  }
+  return extra.length > 0 ? [...base, ...extra] : base;
+}
+
+export function categoryFromSlug(slug?: string, meta: CategoryMeta[] = CATEGORY_META): CategoryMeta | undefined {
   if (!slug) return undefined;
   const wanted = slug.toLowerCase();
-  return CATEGORY_META.find(c => c.slug === wanted);
+  return meta.find(c => c.slug.toLowerCase() === wanted || c.category.toLowerCase() === wanted);
 }
 
 export type Dish = {

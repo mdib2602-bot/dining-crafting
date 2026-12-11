@@ -700,4 +700,96 @@ describe('DineCraft Approved QR & Dining Session Acceptance Tests', () => {
     assert.equal(syncedRes.status, 200);
     assert.ok(syncedRes.data.topDishKeys.length >= desiredTop.length);
   });
+
+  test('AT-15: Dynamic Main Menu categories, Craft styles, and Ingredient sections CRUD + soft-archive', async () => {
+    const adminToken = await login('admin', 'admin123');
+
+    // Add new Main Menu category, Craft style, and Ingredient section
+    const catRes = await api('/api/admin/categories', {
+      method: 'POST', token: adminToken,
+      body: { kind: 'menu_category', label: 'Desserts', blurb: 'Sweet finishes', defaultRole: 'extra' }
+    });
+    assert.equal(catRes.status, 201);
+    const dessertsCat = catRes.data;
+
+    const styleRes = await api('/api/admin/categories', {
+      method: 'POST', token: adminToken,
+      body: { kind: 'craft_base', label: 'Taco Shells', defaultCategory: 'Sandwiches' }
+    });
+    assert.equal(styleRes.status, 201);
+    const tacoStyle = styleRes.data;
+
+    const secRes = await api('/api/admin/categories', {
+      method: 'POST', token: adminToken,
+      body: { kind: 'addon_section', label: 'Salsas' }
+    });
+    assert.equal(secRes.status, 201);
+    const salsaSec = secRes.data;
+
+    // Customer config exposes all three live
+    const cfg1 = (await api('/api/customer-config')).data;
+    assert.ok(cfg1.categories.some(c => c.key === 'Desserts'));
+    assert.ok(cfg1.craftStyles.some(s => s.key === tacoStyle.key));
+    assert.ok(cfg1.addonSections.some(s => s.key === salsaSec.key));
+
+    // Create dish in new Desserts category (verifies DB CHECK drop) + Craft base & addon in new style/section
+    assert.equal((await api('/api/admin/menu', {
+      method: 'POST', token: adminToken,
+      body: {
+        category: 'Desserts', mealRole: 'extra', name: 'Pistachio Baklava',
+        description: 'Crisp filo with roasted pistachio', size: 'Regular',
+        price: 14500, calories: 410, proteinG: 8, fiberG: 3, minutes: 3, capacity: 6, stock: 20
+      }
+    })).status, 201);
+
+    assert.equal((await api('/api/admin/menu', {
+      method: 'POST', token: adminToken,
+      body: {
+        category: 'Sandwiches', mealRole: 'main', craftBase: tacoStyle.key, name: 'Warm Corn Tacos',
+        description: 'Three warm corn shells', size: 'Regular',
+        price: 16000, calories: 380, proteinG: 10, fiberG: 5, minutes: 6, capacity: 5, stock: 25
+      }
+    })).status, 201);
+
+    assert.equal((await api('/api/admin/addons', {
+      method: 'POST', token: adminToken,
+      body: {
+        name: 'Roasted Tomatillo Salsa', section: salsaSec.key, price: 2000,
+        calories: 30, proteinG: 1, fiberG: 2, minutes: 0, craftBases: [tacoStyle.key]
+      }
+    })).status, 201);
+
+    // Deleting category/style/section while active items exist returns 409
+    assert.equal((await api(`/api/admin/categories/${dessertsCat.id}`, { method: 'DELETE', token: adminToken })).status, 409);
+    assert.equal((await api(`/api/admin/categories/${tacoStyle.id}`, { method: 'DELETE', token: adminToken })).status, 409);
+    assert.equal((await api(`/api/admin/categories/${salsaSec.id}`, { method: 'DELETE', token: adminToken })).status, 409);
+
+    // Move category up works cleanly
+    assert.equal((await api(`/api/admin/categories/${dessertsCat.id}/move`, {
+      method: 'POST', token: adminToken, body: { direction: 'up' }
+    })).status, 204);
+
+    // Delete active items using Desserts / Taco Shells / Salsas, then soft-delete categories & verify restore
+    const menuNow = (await api('/api/menu')).data;
+    const baklava = menuNow.find(m => m.name === 'Pistachio Baklava');
+    const tacos = menuNow.find(m => m.name === 'Warm Corn Tacos');
+    const salsa = (await api('/api/addons')).data.find(a => a.name === 'Roasted Tomatillo Salsa');
+    assert.equal((await api(`/api/admin/menu/${baklava.id}`, { method: 'DELETE', token: adminToken })).status, 204);
+    assert.equal((await api(`/api/admin/menu/${tacos.id}`, { method: 'DELETE', token: adminToken })).status, 204);
+    assert.equal((await api(`/api/admin/addons/${salsa.id}`, { method: 'DELETE', token: adminToken })).status, 204);
+
+    assert.equal((await api(`/api/admin/categories/${dessertsCat.id}`, { method: 'DELETE', token: adminToken })).status, 204);
+    assert.equal((await api(`/api/admin/categories/${tacoStyle.id}`, { method: 'DELETE', token: adminToken })).status, 204);
+    assert.equal((await api(`/api/admin/categories/${salsaSec.id}`, { method: 'DELETE', token: adminToken })).status, 204);
+
+    const cfgAfterDel = (await api('/api/customer-config')).data;
+    assert.equal(cfgAfterDel.categories.some(c => c.id === dessertsCat.id), false);
+
+    const ovAfterDel = (await api('/api/admin/overview', { token: adminToken })).data;
+    assert.ok(ovAfterDel.archivedCategories.some(c => c.id === dessertsCat.id));
+
+    assert.equal((await api(`/api/admin/categories/${dessertsCat.id}/restore`, { method: 'POST', token: adminToken })).status, 204);
+    const cfgAfterRestore = (await api('/api/customer-config')).data;
+    assert.ok(cfgAfterRestore.categories.some(c => c.id === dessertsCat.id));
+  });
 });

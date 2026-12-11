@@ -3,7 +3,7 @@ import { io } from 'socket.io-client';
 import type { CustomerSubView } from '../../main';
 import { ApiError, apiFetch } from '../../shared/api';
 import { generateRequestId, money } from '../../shared/format';
-import type { CartLine, MenuAddon, MenuImages, MenuVariant, TableState } from '../../shared/types';
+import type { CartLine, CategoryConfig, MenuAddon, MenuImages, MenuVariant, TableState } from '../../shared/types';
 import { CartView } from './CartView';
 import { CustomerLayout, type CxTab } from './CustomerLayout';
 import { DishView } from './DishView';
@@ -11,7 +11,7 @@ import { HomeView } from './HomeView';
 import { MealBuilder } from './MealBuilder';
 import { MenuView } from './MenuView';
 import { OrdersView } from './OrdersView';
-import { categoryFromSlug, groupDishes } from './dishes';
+import { buildCategoryMeta, categoryFromSlug, groupDishes } from './dishes';
 
 function getOrCreateDeviceId(): string {
   const key = 'dinecraft.device.id';
@@ -47,6 +47,9 @@ export function CustomerPage({ tableCode, subView, onNavigate }: Props) {
   const [deviceId] = useState<string>(() => getOrCreateDeviceId());
   const [images, setImages] = useState<MenuImages>({});
   const [topDishKeys, setTopDishKeys] = useState<string[]>([]);
+  const [categoriesCfg, setCategoriesCfg] = useState<CategoryConfig[]>([]);
+  const [craftStylesCfg, setCraftStylesCfg] = useState<CategoryConfig[]>([]);
+  const [addonSectionsCfg, setAddonSectionsCfg] = useState<CategoryConfig[]>([]);
   const [table, setTable] = useState<TableState | null>(null);
   const [qrExpired, setQrExpired] = useState(false);
   const [menu, setMenu] = useState<MenuVariant[]>([]);
@@ -74,7 +77,13 @@ export function CustomerPage({ tableCode, subView, onNavigate }: Props) {
         apiFetch<TableState>(`/api/table/${encodeURIComponent(tableCode)}`),
         apiFetch<MenuVariant[]>('/api/menu'),
         apiFetch<MenuAddon[]>('/api/addons'),
-        apiFetch<{ images?: MenuImages; topDishKeys?: string[] }>('/api/customer-config').catch(() => null)
+        apiFetch<{
+          images?: MenuImages;
+          topDishKeys?: string[];
+          categories?: CategoryConfig[];
+          craftStyles?: CategoryConfig[];
+          addonSections?: CategoryConfig[];
+        }>('/api/customer-config').catch(() => null)
       ]);
       setTable(tableData);
       setQrExpired(false);
@@ -82,6 +91,9 @@ export function CustomerPage({ tableCode, subView, onNavigate }: Props) {
       setAddons(addonData);
       if (cfgData?.images) setImages(cfgData.images);
       if (Array.isArray(cfgData?.topDishKeys)) setTopDishKeys(cfgData.topDishKeys);
+      if (Array.isArray(cfgData?.categories)) setCategoriesCfg(cfgData.categories);
+      if (Array.isArray(cfgData?.craftStyles)) setCraftStylesCfg(cfgData.craftStyles);
+      if (Array.isArray(cfgData?.addonSections)) setAddonSectionsCfg(cfgData.addonSections);
       retryFnRef.current = null;
     } catch (err) {
       if (err instanceof ApiError && err.status === 410) {
@@ -181,6 +193,7 @@ export function CustomerPage({ tableCode, subView, onNavigate }: Props) {
   const allOrdersReady = Boolean(table && table.orders.length > 0 && table.orders.every(o => Boolean(o.ready_at)));
   const mainDishes = useMemo(() => groupDishes(menu.filter(m => !m.craft_base)), [menu]);
   const dishes = useMemo(() => groupDishes(menu), [menu]);
+  const categoryMeta = useMemo(() => buildCategoryMeta(categoriesCfg, mainDishes), [categoriesCfg, mainDishes]);
 
   const cartTotals = useMemo(
     () =>
@@ -437,6 +450,7 @@ export function CustomerPage({ tableCode, subView, onNavigate }: Props) {
             tableLabel={table.label}
             images={images}
             dishes={dishes}
+            categoryMeta={categoryMeta}
             topDishKeys={topDishKeys}
             hasSession={Boolean(table.session)}
             billTotalMinor={table.totalMinor}
@@ -448,6 +462,7 @@ export function CustomerPage({ tableCode, subView, onNavigate }: Props) {
           <MenuView
             dishes={mainDishes}
             images={images}
+            categoryMeta={categoryMeta}
             topDishKeys={topDishKeys}
             categorySlug={subView.category}
             cart={cart}
@@ -469,7 +484,7 @@ export function CustomerPage({ tableCode, subView, onNavigate }: Props) {
             </div>
           );
         }
-        const slug = categoryFromSlug(dish.category.toLowerCase())?.slug ?? '';
+        const slug = categoryFromSlug(dish.category.toLowerCase(), categoryMeta)?.slug ?? '';
         return (
           <DishView
             key={dish.itemKey}
@@ -491,6 +506,8 @@ export function CustomerPage({ tableCode, subView, onNavigate }: Props) {
           <MealBuilder
             menu={menu}
             addons={addons}
+            craftStyles={craftStylesCfg}
+            addonSections={addonSectionsCfg}
             images={images}
             busy={busy || orderingLocked}
             onAddMeal={addMealToCart}
