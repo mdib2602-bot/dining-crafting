@@ -1470,12 +1470,36 @@ button:disabled {
 }
 
 .login-form label,
-.form-grid label {
+.form-grid label,
+.field-stack {
   display: flex;
   flex-direction: column;
   gap: 5px;
   font-size: 13px;
   font-weight: 700;
+}
+
+.inline-select-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.inline-select-row select {
+  flex: 1;
+  min-width: 0;
+}
+
+.inline-select-add {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.inline-select-add input {
+  flex: 1;
+  min-width: 120px;
 }
 
 .span-2 {

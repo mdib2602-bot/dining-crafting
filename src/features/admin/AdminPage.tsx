@@ -265,7 +265,7 @@ function TaxonomyManager({
   archivedItems: CategoryConfig[];
   menuCategoryKeys?: string[];
   busy: boolean;
-  onCreate: (payload: { kind: TaxonomyKind; label: string; blurb: string; defaultRole: MealRole; defaultCategory: string }) => Promise<boolean>;
+  onCreate: (payload: { kind: TaxonomyKind; label: string; blurb: string; defaultRole: MealRole; defaultCategory: string }) => Promise<CategoryConfig | null>;
   onUpdate: (id: number, payload: { label: string; blurb: string; defaultRole: MealRole; defaultCategory: string; active: boolean }) => Promise<boolean>;
   onMove: (id: number, label: string, direction: 'up' | 'down') => Promise<void>;
   onDelete: (id: number, label: string) => Promise<void>;
@@ -553,6 +553,148 @@ function TaxonomyManager({
         </div>
       )}
     </article>
+  );
+}
+
+function InlineCategorySelect({
+  label,
+  value,
+  items,
+  kind,
+  defaultRoleForCreate = 'main',
+  defaultCategoryForCreate = 'Sandwiches',
+  placeholder,
+  busy,
+  onSelect,
+  onCreate,
+  onDelete
+}: {
+  label: string;
+  value: string;
+  items: CategoryConfig[];
+  kind: TaxonomyKind;
+  defaultRoleForCreate?: MealRole;
+  defaultCategoryForCreate?: string;
+  placeholder: string;
+  busy: boolean;
+  onSelect: (nextKey: string, item?: CategoryConfig) => void;
+  onCreate: (payload: { kind: TaxonomyKind; label: string; blurb: string; defaultRole: MealRole; defaultCategory: string }) => Promise<CategoryConfig | null>;
+  onDelete: (id: number, label: string) => Promise<void>;
+}) {
+  const [adding, setAdding] = useState(false);
+  const [confirmRemove, setConfirmRemove] = useState(false);
+  const [draftName, setDraftName] = useState('');
+  const selectedItem = items.find(i => i.key === value);
+
+  async function submitNew() {
+    const clean = draftName.trim();
+    if (clean.length < 2) return;
+    const created = await onCreate({
+      kind,
+      label: clean,
+      blurb: '',
+      defaultRole: defaultRoleForCreate,
+      defaultCategory: defaultCategoryForCreate
+    });
+    if (created) {
+      setDraftName('');
+      setAdding(false);
+      onSelect(created.key, created);
+    }
+  }
+
+  return (
+    <div className="field-stack">
+      <span>{label}</span>
+      <div className="inline-select-row">
+        <select
+          aria-label={label}
+          value={value}
+          onChange={e => {
+            setConfirmRemove(false);
+            const nextKey = e.target.value;
+            onSelect(nextKey, items.find(i => i.key === nextKey));
+          }}
+        >
+          {items.map(item => (
+            <option key={item.key} value={item.key}>
+              {item.label}
+            </option>
+          ))}
+        </select>
+        <button
+          type="button"
+          className="ghost-btn"
+          disabled={busy}
+          onClick={() => {
+            setConfirmRemove(false);
+            setAdding(prev => !prev);
+          }}
+        >
+          {adding ? 'Close' : '+ Add'}
+        </button>
+        <button
+          type="button"
+          className="danger-btn"
+          disabled={busy || items.length <= 1 || !selectedItem || selectedItem.id < 0}
+          onClick={() => {
+            setAdding(false);
+            setConfirmRemove(prev => !prev);
+          }}
+        >
+          Remove
+        </button>
+      </div>
+      {adding && (
+        <div className="inline-select-add">
+          <input
+            value={draftName}
+            minLength={2}
+            maxLength={40}
+            placeholder={placeholder}
+            onChange={e => setDraftName(e.target.value)}
+            onKeyDown={e => {
+              if (e.key === 'Enter') {
+                e.preventDefault();
+                void submitNew();
+              }
+            }}
+          />
+          <button type="button" disabled={busy || draftName.trim().length < 2} onClick={() => void submitNew()}>
+            Save
+          </button>
+          <button
+            type="button"
+            className="ghost-btn"
+            disabled={busy}
+            onClick={() => {
+              setAdding(false);
+              setDraftName('');
+            }}
+          >
+            Cancel
+          </button>
+        </div>
+      )}
+      {confirmRemove && selectedItem && (
+        <div className="inline-select-add">
+          <button
+            type="button"
+            className="danger-btn"
+            disabled={busy}
+            onClick={() => {
+              setConfirmRemove(false);
+              void onDelete(selectedItem.id, selectedItem.label);
+            }}
+          >
+            Confirm remove {selectedItem.label}
+          </button>
+          <button type="button" className="ghost-btn" disabled={busy} onClick={() => setConfirmRemove(false)}>
+            Cancel
+          </button>
+        </div>
+      )}
+    </div>
   );
 }
 
@@ -970,18 +1112,18 @@ function AdminConsole({
     blurb: string;
     defaultRole: MealRole;
     defaultCategory: string;
-  }): Promise<boolean> {
+  }): Promise<CategoryConfig | null> {
     setBusy(true);
     setError('');
     setNotice('');
     try {
-      await apiFetch('/api/admin/categories', { method: 'POST', token, body: payload });
+      const created = await apiFetch<CategoryConfig>('/api/admin/categories', { method: 'POST', token, body: payload });
       setNotice(`Added "${payload.label.trim()}".`);
       await loadOverview();
-      return true;
+      return created;
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Could not add category.');
-      return false;
+      return null;
     } finally {
       setBusy(false);
     }
@@ -1385,23 +1527,21 @@ function AdminConsole({
                       placeholder="Truffle Mushroom Pizza"
                     />
                   </label>
-                  <label>
-                    Category
-                    <select
-                      value={newCategory}
-                      onChange={e => {
-                        const cat = e.target.value as Category;
-                        setNewCategory(cat);
-                        setNewMealRole(defaultSlotForCategory[cat] ?? 'main');
-                      }}
-                    >
-                      {categoryOrder.map(cat => (
-                        <option key={cat} value={cat}>
-                          {cat}
-                        </option>
-                      ))}
-                    </select>
-                  </label>
+                  <InlineCategorySelect
+                    label="Category"
+                    value={newCategory}
+                    items={menuCategoryItems}
+                    kind="menu_category"
+                    defaultRoleForCreate={newMealRole}
+                    placeholder="Plates, Shawarma, Desserts..."
+                    busy={busy}
+                    onSelect={(cat, item) => {
+                      setNewCategory(cat as Category);
+                      setNewMealRole(item?.default_role ?? defaultSlotForCategory[cat] ?? 'main');
+                    }}
+                    onCreate={createCategory}
+                    onDelete={softDeleteCategory}
+                  />
                   <label>
                     Menu section
                     <select value={newMealRole} onChange={e => setNewMealRole(e.target.value as MealRole)}>
@@ -2049,16 +2189,18 @@ function AdminConsole({
                   </div>
                 </div>
                 <div className="form-grid">
-                  <label>
-                    Craft style section
-                    <select value={craftStyle} onChange={e => setCraftStyle(e.target.value as CraftBaseType)}>
-                      {craftStyleItems.map(opt => (
-                        <option key={opt.key} value={opt.key}>
-                          {opt.label}
-                        </option>
-                      ))}
-                    </select>
-                  </label>
+                  <InlineCategorySelect
+                    label="Craft style section"
+                    value={craftStyle}
+                    items={craftStyleItems}
+                    kind="craft_base"
+                    defaultCategoryForCreate={categoryOrder[0] ?? 'Sandwiches'}
+                    placeholder="Shawarma, Plates, Bowls..."
+                    busy={busy}
+                    onSelect={next => setCraftStyle(next as CraftBaseType)}
+                    onCreate={createCategory}
+                    onDelete={softDeleteCategory}
+                  />
                   <label>
                     Base name
                     <input
@@ -2423,16 +2565,17 @@ function AdminConsole({
                   onChange={e => setAddonName(e.target.value)}
                 />
               </label>
-              <label>
-                Craft section
-                <select value={addonSection} onChange={e => setAddonSection(e.target.value as AddonSection)}>
-                  {addonSectionItems.map(opt => (
-                    <option key={opt.key} value={opt.key}>
-                      {opt.label}
-                    </option>
-                  ))}
-                </select>
-              </label>
+              <InlineCategorySelect
+                label="Craft section"
+                value={addonSection}
+                items={addonSectionItems}
+                kind="addon_section"
+                placeholder="Breads, Toppings, Spices..."
+                busy={busy}
+                onSelect={next => setAddonSection(next as AddonSection)}
+                onCreate={createCategory}
+                onDelete={softDeleteCategory}
+              />
               <label>
                 Price per serving (TRY)
                 <input
