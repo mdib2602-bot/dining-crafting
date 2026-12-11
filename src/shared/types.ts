@@ -2,6 +2,8 @@ export type Category = 'Pizza' | 'Sandwiches' | 'Appetizers' | 'Sides' | 'Drinks
 export type MealRole = 'main' | 'side' | 'drink' | 'extra';
 export type StaffRole = 'kitchen' | 'cashier' | 'admin' | 'administration';
 export type PaymentMethod = 'cash' | 'card' | 'mobile' | 'apple_pay';
+export type AddonSection = 'protein' | 'cheese' | 'veggie' | 'sauce' | 'extra';
+export type CraftBaseType = 'wrap-sandwich' | 'burger' | 'shawarma' | 'noodles-pasta' | 'pizza' | 'plate';
 
 export type MenuAddon = {
   id: number;
@@ -10,6 +12,8 @@ export type MenuAddon = {
   calories: number;
   protein_g: number;
   fiber_g: number;
+  section?: AddonSection;
+  active?: boolean;
 };
 export type CompletionStatus = 'early' | 'on_time' | 'late';
 
@@ -35,6 +39,7 @@ export type MenuVariant = {
   capacity: number;
   stock: number;
   meal_role: MealRole;
+  craft_base?: CraftBaseType | null;
   active?: boolean;
 };
 
@@ -209,6 +214,9 @@ export type AdminOverview = {
   tables: AdminTable[];
   staff: AdminStaffAccount[];
   archivedStaff?: ArchivedStaffAccount[];
+  addons?: MenuAddon[];
+  images?: MenuImages;
+  topDishKeys?: string[];
 };
 
 export type InventoryItem = {

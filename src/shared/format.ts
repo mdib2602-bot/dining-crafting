@@ -11,8 +11,16 @@ export function backgroundStyle(url?: string) {
   return url ? { backgroundImage: `url(${JSON.stringify(url)})` } : undefined;
 }
 
-export function resolveItemImage(images: MenuImages, variant: Pick<MenuVariant, 'id' | 'category'>): string | undefined {
-  return images.items?.[String(variant.id)] ?? images.categories?.[variant.category] ?? images.defaultItem;
+export function resolveItemImage(
+  images: MenuImages,
+  variant: Pick<MenuVariant, 'id' | 'category'> & { item_key?: string }
+): string | undefined {
+  return (
+    images.items?.[String(variant.id)]
+    ?? (variant.item_key ? images.items?.[variant.item_key] : undefined)
+    ?? images.categories?.[variant.category]
+    ?? images.defaultItem
+  );
 }
 
 export function generateRequestId(): string {

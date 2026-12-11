@@ -22,9 +22,32 @@ const RESERVED_USERNAMES = new Set(['system', 'root', 'guest', 'customer', 'tabl
 const RESERVED_TABLE_SLUGS = new Set(['admin', 'administration', 'cashier', 'kitchen', 'api', 'ipad', 'table', 'assets']);
 const CATEGORIES = new Set(['Pizza', 'Sandwiches', 'Appetizers', 'Sides', 'Drinks']);
 const MEAL_ROLES = new Set(['main', 'side', 'drink', 'extra']);
+const ADDON_SECTIONS = new Set(['protein', 'cheese', 'veggie', 'sauce', 'extra']);
+const CRAFT_BASE_TYPES = new Set(['wrap-sandwich', 'burger', 'shawarma', 'noodles-pasta', 'pizza', 'plate']);
+const DEFAULT_TOP_DISH_KEYS = ['margherita-pizza', 'chicken-sandwich', 'crispy-fries', 'mint-lemonade', 'halloumi-bites'];
 const PAYMENT_METHODS = new Set(['cash', 'card', 'mobile', 'apple_pay']);
 const APPLE_PAY_ENABLED = process.env.ENABLE_APPLE_PAY !== 'false';
 const APPLE_PAY_DEMO = process.env.APPLE_PAY_DEMO !== 'false';
+
+const SCHEMA_EXTRAS_SQL = `
+  ALTER TABLE staff_accounts ADD COLUMN IF NOT EXISTS deleted_at timestamptz;
+  ALTER TABLE menu_addons ADD COLUMN IF NOT EXISTS section text NOT NULL DEFAULT 'extra';
+  ALTER TABLE menu_variants ADD COLUMN IF NOT EXISTS craft_base text;
+  CREATE TABLE IF NOT EXISTS app_settings (
+    key text PRIMARY KEY,
+    value jsonb NOT NULL,
+    updated_at timestamptz NOT NULL DEFAULT now()
+  );
+  UPDATE menu_variants SET craft_base = 'wrap-sandwich' WHERE item_key = 'artisan-wrap' AND craft_base IS NULL;
+  UPDATE menu_variants SET craft_base = 'burger' WHERE item_key = 'craft-burger' AND craft_base IS NULL;
+  UPDATE menu_variants SET craft_base = 'shawarma' WHERE item_key = 'craft-shawarma' AND craft_base IS NULL;
+  UPDATE menu_variants SET craft_base = 'noodles-pasta' WHERE item_key = 'craft-pasta' AND craft_base IS NULL;
+  UPDATE menu_variants SET craft_base = 'plate' WHERE item_key = 'craft-plate' AND craft_base IS NULL;
+  UPDATE menu_addons SET section = 'protein' WHERE section = 'extra' AND name ~* 'chicken|shawarma|brisket|beef|tender';
+  UPDATE menu_addons SET section = 'cheese' WHERE section = 'extra' AND name ~* 'mozzarella|cheddar|cheese';
+  UPDATE menu_addons SET section = 'veggie' WHERE section = 'extra' AND name ~* 'avocado|chickpea|onion|pickle|arugula|tomato';
+  UPDATE menu_addons SET section = 'sauce' WHERE section = 'extra' AND name ~* 'aioli|mayo|sauce|glaze|harissa';
+`;
 
 const CRAFT_ADDONS_SQL = `
   INSERT INTO menu_addons (name, price, calories, protein_g, fiber_g) VALUES
@@ -80,9 +103,9 @@ function createDatabase(connectionString) {
           await pool.query(readFileSync(new URL('./kitchen.sql', import.meta.url), 'utf8'));
           console.log('Initialized PostgreSQL database from schema.sql and kitchen.sql');
         }
-        await pool.query('ALTER TABLE staff_accounts ADD COLUMN IF NOT EXISTS deleted_at timestamptz');
         await pool.query(CRAFT_ADDONS_SQL);
         await pool.query(CRAFT_BASES_SQL);
+        await pool.query(SCHEMA_EXTRAS_SQL);
       },
       query: (sql, params) => pool.query(sql, params),
       connect: () => pool.connect()
@@ -121,8 +144,12 @@ function createDatabase(connectionString) {
     if (!existing?.tbl) {
       await pglite.exec(readFileSync(new URL('./schema.sql', import.meta.url), 'utf8'));
       await pglite.exec(readFileSync(new URL('./kitchen.sql', import.meta.url), 'utf8'));
+      await pglite.exec(CRAFT_ADDONS_SQL);
+      await pglite.exec(CRAFT_BASES_SQL);
+      await pglite.exec(SCHEMA_EXTRAS_SQL);
       console.log(`Initialized embedded PostgreSQL database at ${dataDir}`);
     } else {
+      await pglite.exec(SCHEMA_EXTRAS_SQL);
       await pglite.exec(`
         ALTER TABLE dining_tables ADD COLUMN IF NOT EXISTS current_qr_token text;
         UPDATE dining_tables SET current_qr_token = qr_slug WHERE current_qr_token IS NULL;
@@ -195,9 +222,74 @@ app.set('trust proxy', 1);
 const server = createServer(app);
 const io = new Server(server);
 
+app.use('/api/admin', express.json({ limit: '2mb' }));
 app.use(express.json({ limit: '32kb' }));
 
 const loginFailures = new Map();
+
+function readBaseMenuImages() {
+  try {
+    const fileUrl = new URL('./public/menu-images.json', import.meta.url);
+    return JSON.parse(readFileSync(fileUrl, 'utf8'));
+  } catch {
+    return {};
+  }
+}
+
+function isValidImageUrl(value) {
+  if (typeof value !== 'string') return false;
+  const v = value.trim();
+  if (!v) return true;
+  if (v.length > 800_000) return false;
+  if (/^\/[a-zA-Z0-9._\/-]+$/.test(v)) return true;
+  if (/^https?:\/\/[^\s"'<>]+$/i.test(v) && v.length <= 1000) return true;
+  if (/^data:image\/(jpeg|jpg|png|webp|gif);base64,[A-Za-z0-9+/=]+$/i.test(v)) return true;
+  return false;
+}
+
+function mergeMenuImages(base, override) {
+  return {
+    hero: override?.hero || base?.hero || '/hero-craft.jpg',
+    defaultItem: override?.defaultItem || base?.defaultItem || '/hero-craft.jpg',
+    categories: { ...(base?.categories ?? {}), ...(override?.categories ?? {}) },
+    items: { ...(base?.items ?? {}), ...(override?.items ?? {}) }
+  };
+}
+
+async function getCustomerConfig() {
+  const { rows } = await db.query(
+    "SELECT key, value FROM app_settings WHERE key IN ('menu_images', 'top_dishes')"
+  );
+  const byKey = Object.fromEntries(rows.map(r => [r.key, r.value]));
+  const images = mergeMenuImages(readBaseMenuImages(), byKey.menu_images);
+  const topDishKeys = Array.isArray(byKey.top_dishes) && byKey.top_dishes.length > 0
+    ? byKey.top_dishes.filter(x => typeof x === 'string')
+    : DEFAULT_TOP_DISH_KEYS;
+  return { images, topDishKeys };
+}
+
+async function setItemImageOverride(itemKey, variantId, rawUrl) {
+  if (typeof rawUrl !== 'string') return;
+  const cleanUrl = rawUrl.trim();
+  if (!isValidImageUrl(cleanUrl)) {
+    fail(400, 'Image must be a valid /path, https:// URL, or uploaded JPG/PNG/WebP image (max ~600 KB).');
+  }
+  const { rows: [row] } = await db.query("SELECT value FROM app_settings WHERE key = 'menu_images'");
+  const current = row?.value && typeof row.value === 'object' ? row.value : {};
+  const nextItems = { ...(current.items ?? {}) };
+  if (cleanUrl) {
+    if (itemKey) nextItems[itemKey] = cleanUrl;
+    if (variantId) nextItems[String(variantId)] = cleanUrl;
+  } else {
+    if (variantId) delete nextItems[String(variantId)];
+  }
+  const next = { ...current, items: nextItems };
+  await db.query(
+    `INSERT INTO app_settings(key, value, updated_at) VALUES ('menu_images', $1::jsonb, now())
+     ON CONFLICT (key) DO UPDATE SET value = $1::jsonb, updated_at = now()`,
+    [JSON.stringify(next)]
+  );
+}
 
 function fail(status, message) {
   throw Object.assign(new Error(message), { status });
@@ -513,7 +605,7 @@ app.get('/api/staff/me', async (req, res) => {
 app.get('/api/menu', async (_, res) => {
   const { rows } = await db.query(
     `SELECT id, item_key, category, name, description, size, price, calories, protein_g, fiber_g,
-            minutes, capacity, stock, meal_role
+            minutes, capacity, stock, meal_role, craft_base
      FROM menu_variants
      WHERE active = true
      ORDER BY CASE category
@@ -529,9 +621,13 @@ app.get('/api/menu', async (_, res) => {
 
 app.get('/api/addons', async (_, res) => {
   const { rows } = await db.query(
-    'SELECT id, name, price, calories, protein_g, fiber_g FROM menu_addons WHERE active = true ORDER BY id'
+    'SELECT id, name, price, calories, protein_g, fiber_g, section FROM menu_addons WHERE active = true ORDER BY id'
   );
   res.json(rows);
+});
+
+app.get('/api/customer-config', async (_, res) => {
+  res.json(await getCustomerConfig());
 });
 
 app.get('/api/ipad/:tableSlug', async (req, res) => {
@@ -1273,27 +1369,34 @@ app.get('/api/cashier/history', requireRole('cashier'), async (_, res) => {
 /* ---------------- Admin Endpoints ---------------- */
 
 app.get('/api/admin/overview', requireRole('admin'), async (_, res) => {
-  const [menuRes, tablesRes, staffRes, archivedStaffRes] = await Promise.all([
+  const [menuRes, tablesRes, staffRes, archivedStaffRes, addonsRes, customerConfig] = await Promise.all([
     db.query('SELECT * FROM menu_variants ORDER BY category, meal_role, name, price, id'),
     db.query('SELECT id, label, qr_slug, current_qr_token, qr_rotated_at, active FROM dining_tables ORDER BY id'),
     db.query('SELECT id, name, username, role, active, created_at FROM staff_accounts WHERE deleted_at IS NULL ORDER BY id'),
-    db.query('SELECT id, name, username, role, deleted_at, created_at FROM staff_accounts WHERE deleted_at IS NOT NULL ORDER BY deleted_at DESC, id DESC')
+    db.query('SELECT id, name, username, role, deleted_at, created_at FROM staff_accounts WHERE deleted_at IS NOT NULL ORDER BY deleted_at DESC, id DESC'),
+    db.query('SELECT id, name, price, calories, protein_g, fiber_g, section, active FROM menu_addons ORDER BY section, id'),
+    getCustomerConfig()
   ]);
   res.json({
     menu: menuRes.rows,
     tables: tablesRes.rows.map(t => ({ ...t, id: String(t.id) })),
     staff: staffRes.rows.map(s => ({ ...s, id: String(s.id) })),
-    archivedStaff: archivedStaffRes.rows.map(s => ({ ...s, id: String(s.id) }))
+    archivedStaff: archivedStaffRes.rows.map(s => ({ ...s, id: String(s.id) })),
+    addons: addonsRes.rows,
+    images: customerConfig.images,
+    topDishKeys: customerConfig.topDishKeys
   });
 });
 
 app.post('/api/admin/menu', requireRole('admin'), async (req, res) => {
   const {
     itemKey, category, name, description, size, price,
-    calories, proteinG, fiberG, minutes, capacity, stock, mealRole
+    calories, proteinG, fiberG, minutes, capacity, stock, mealRole, craftBase, imageUrl
   } = req.body ?? {};
+  const cleanCraftBase = typeof craftBase === 'string' && craftBase.trim() ? craftBase.trim() : null;
   if (
     !CATEGORIES.has(category) || !MEAL_ROLES.has(mealRole)
+    || (cleanCraftBase && !CRAFT_BASE_TYPES.has(cleanCraftBase))
     || typeof name !== 'string' || name.trim().length < 2 || name.trim().length > 80
     || typeof size !== 'string' || !size.trim() || size.trim().length > 30
     || (description != null && String(description).trim().length > 240)
@@ -1307,17 +1410,22 @@ app.post('/api/admin/menu', requireRole('admin'), async (req, res) => {
   ) {
     fail(400, 'Enter valid menu item (2-80 chars), size (1-30 chars), nutrition, and prep settings (1-180 min).');
   }
+  if (imageUrl !== undefined && !isValidImageUrl(imageUrl)) {
+    fail(400, 'Image must be a valid /path, https:// URL, or uploaded JPG/PNG/WebP image (max ~600 KB).');
+  }
   const slugKey = (typeof itemKey === 'string' && itemKey.trim())
     ? itemKey.trim().toLowerCase().replace(/[^a-z0-9-]+/g, '-')
     : name.trim().toLowerCase().replace(/[^a-z0-9]+/g, '-');
 
+  let createdVariant = null;
   await transaction(async client => {
     const { rows: [variant] } = await client.query(
-      `INSERT INTO menu_variants(item_key, category, name, description, size, price, calories, protein_g, fiber_g, minutes, capacity, stock, meal_role)
-       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13)
+      `INSERT INTO menu_variants(item_key, category, name, description, size, price, calories, protein_g, fiber_g, minutes, capacity, stock, meal_role, craft_base)
+       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14)
        RETURNING *`,
-      [slugKey, category, name.trim(), String(description ?? '').trim(), size.trim(), price, calories, proteinG, fiberG, minutes, capacity, stock, mealRole]
+      [slugKey, category, name.trim(), String(description ?? '').trim(), size.trim(), price, calories, proteinG, fiberG, minutes, capacity, stock, mealRole, cleanCraftBase]
     );
+    createdVariant = variant;
     const { rows: [inv] } = await client.query(
       `INSERT INTO inventory_items(name, sku, unit, storage_quantity, reorder_level, variant_id)
        VALUES ($1, $2, 'portions', 40, 10, $3)
@@ -1331,6 +1439,10 @@ app.post('/api/admin/menu', requireRole('admin'), async (req, res) => {
     );
   });
 
+  if (typeof imageUrl === 'string' && imageUrl.trim() && createdVariant) {
+    await setItemImageOverride(createdVariant.item_key, createdVariant.id, imageUrl.trim());
+  }
+
   io.emit('menu:changed');
   emitStaff('admin');
   emitStaff('administration');
@@ -1341,10 +1453,12 @@ app.patch('/api/admin/menu/:id', requireRole('admin'), async (req, res) => {
   if (!/^\d+$/.test(req.params.id)) fail(400, 'Invalid menu item id.');
   const {
     category, name, description, size, price,
-    calories, proteinG, fiberG, minutes, capacity, active, mealRole
+    calories, proteinG, fiberG, minutes, capacity, active, mealRole, craftBase, imageUrl
   } = req.body ?? {};
+  const cleanCraftBase = typeof craftBase === 'string' && craftBase.trim() ? craftBase.trim() : null;
   if (
     !CATEGORIES.has(category) || !MEAL_ROLES.has(mealRole)
+    || (cleanCraftBase && !CRAFT_BASE_TYPES.has(cleanCraftBase))
     || typeof name !== 'string' || name.trim().length < 2 || name.trim().length > 80
     || typeof size !== 'string' || !size.trim() || size.trim().length > 30
     || (description != null && String(description).trim().length > 240)
@@ -1359,19 +1473,155 @@ app.patch('/api/admin/menu/:id', requireRole('admin'), async (req, res) => {
     fail(400, 'Invalid menu update values.');
   }
 
-  const { rowCount } = await db.query(
+  const { rows: [updated] } = await db.query(
     `UPDATE menu_variants
      SET category = $2, name = $3, description = $4, size = $5, price = $6,
          calories = $7, protein_g = $8, fiber_g = $9, minutes = $10, capacity = $11,
-         active = $12, meal_role = $13
-     WHERE id = $1`,
-    [Number(req.params.id), category, name.trim(), String(description ?? '').trim(), size.trim(), price, calories, proteinG, fiberG, minutes, capacity, active, mealRole]
+         active = $12, meal_role = $13, craft_base = COALESCE($14, craft_base)
+     WHERE id = $1
+     RETURNING id, item_key`,
+    [Number(req.params.id), category, name.trim(), String(description ?? '').trim(), size.trim(), price, calories, proteinG, fiberG, minutes, capacity, active, mealRole, cleanCraftBase]
   );
-  if (!rowCount) fail(404, 'Menu item not found.');
+  if (!updated) fail(404, 'Menu item not found.');
+
+  if (typeof imageUrl === 'string' && imageUrl.trim()) {
+    await setItemImageOverride(updated.item_key, updated.id, imageUrl.trim());
+  }
 
   io.emit('menu:changed');
   emitStaff('admin');
   res.sendStatus(204);
+});
+
+app.post('/api/admin/addons', requireRole('admin'), async (req, res) => {
+  const { name, section, price, calories, proteinG, fiberG } = req.body ?? {};
+  const cleanName = typeof name === 'string' ? name.trim().replace(/\s+/g, ' ') : '';
+  if (
+    cleanName.length < 2 || cleanName.length > 60
+    || !ADDON_SECTIONS.has(section)
+    || !Number.isInteger(price) || price < 0 || price > 1_000_000
+    || !Number.isInteger(calories) || calories < 0 || calories > 5_000
+    || !Number.isInteger(proteinG) || proteinG < 0 || proteinG > 300
+    || !Number.isInteger(fiberG) || fiberG < 0 || fiberG > 100
+  ) {
+    fail(400, 'Enter valid ingredient name (2-60 chars), section, price, and nutrition values.');
+  }
+  try {
+    await db.query(
+      `INSERT INTO menu_addons (name, section, price, calories, protein_g, fiber_g, active)
+       VALUES ($1, $2, $3, $4, $5, $6, true)`,
+      [cleanName, section, price, calories, proteinG, fiberG]
+    );
+  } catch (err) {
+    if (err.code === '23505') fail(409, 'An ingredient with that name already exists.');
+    throw err;
+  }
+  io.emit('menu:changed');
+  emitStaff('admin');
+  res.status(201).json({ ok: true });
+});
+
+app.patch('/api/admin/addons/:id', requireRole('admin'), async (req, res) => {
+  if (!/^\d+$/.test(req.params.id)) fail(400, 'Invalid ingredient id.');
+  const { name, section, price, calories, proteinG, fiberG, active } = req.body ?? {};
+  const cleanName = typeof name === 'string' ? name.trim().replace(/\s+/g, ' ') : '';
+  if (
+    cleanName.length < 2 || cleanName.length > 60
+    || !ADDON_SECTIONS.has(section)
+    || !Number.isInteger(price) || price < 0 || price > 1_000_000
+    || !Number.isInteger(calories) || calories < 0 || calories > 5_000
+    || !Number.isInteger(proteinG) || proteinG < 0 || proteinG > 300
+    || !Number.isInteger(fiberG) || fiberG < 0 || fiberG > 100
+    || typeof active !== 'boolean'
+  ) {
+    fail(400, 'Invalid ingredient update values.');
+  }
+  try {
+    const { rowCount } = await db.query(
+      `UPDATE menu_addons
+       SET name = $2, section = $3, price = $4, calories = $5, protein_g = $6, fiber_g = $7, active = $8
+       WHERE id = $1`,
+      [Number(req.params.id), cleanName, section, price, calories, proteinG, fiberG, active]
+    );
+    if (!rowCount) fail(404, 'Ingredient not found.');
+  } catch (err) {
+    if (err.code === '23505') fail(409, 'Another ingredient already uses that name.');
+    throw err;
+  }
+  io.emit('menu:changed');
+  emitStaff('admin');
+  res.sendStatus(204);
+});
+
+app.put('/api/admin/top-dishes', requireRole('admin'), async (req, res) => {
+  const { itemKeys } = req.body ?? {};
+  if (!Array.isArray(itemKeys)) fail(400, 'Provide an ordered list of dish keys.');
+  const unique = [];
+  const seen = new Set();
+  for (const k of itemKeys) {
+    if (typeof k !== 'string' || !k.trim()) continue;
+    const clean = k.trim();
+    if (!seen.has(clean)) {
+      seen.add(clean);
+      unique.push(clean);
+    }
+  }
+  if (unique.length < 1 || unique.length > 8) {
+    fail(400, 'Choose between 1 and 8 top dishes for the customer dashboard.');
+  }
+  const { rows } = await db.query(
+    'SELECT DISTINCT item_key FROM menu_variants WHERE active = true AND item_key = ANY($1::text[])',
+    [unique]
+  );
+  const validSet = new Set(rows.map(r => r.item_key));
+  const invalid = unique.find(k => !validSet.has(k));
+  if (invalid) fail(400, `Dish "${invalid}" is missing or hidden.`);
+
+  await db.query(
+    `INSERT INTO app_settings(key, value, updated_at) VALUES ('top_dishes', $1::jsonb, now())
+     ON CONFLICT (key) DO UPDATE SET value = $1::jsonb, updated_at = now()`,
+    [JSON.stringify(unique)]
+  );
+  io.emit('menu:changed');
+  emitStaff('admin');
+  res.json({ topDishKeys: unique });
+});
+
+app.put('/api/admin/images', requireRole('admin'), async (req, res) => {
+  const body = req.body ?? {};
+  const next = { categories: {}, items: {} };
+  if (body.hero !== undefined) {
+    if (!isValidImageUrl(body.hero)) fail(400, 'Invalid hero image URL.');
+    if (body.hero.trim()) next.hero = body.hero.trim();
+  }
+  if (body.defaultItem !== undefined) {
+    if (!isValidImageUrl(body.defaultItem)) fail(400, 'Invalid default image URL.');
+    if (body.defaultItem.trim()) next.defaultItem = body.defaultItem.trim();
+  }
+  if (body.categories && typeof body.categories === 'object') {
+    for (const [cat, url] of Object.entries(body.categories)) {
+      if (!CATEGORIES.has(cat)) continue;
+      if (!isValidImageUrl(url)) fail(400, `Invalid image for category ${cat}.`);
+      if (url.trim()) next.categories[cat] = url.trim();
+    }
+  }
+  if (body.items && typeof body.items === 'object') {
+    for (const [key, url] of Object.entries(body.items)) {
+      if (!key || key.length > 80) continue;
+      if (!isValidImageUrl(url)) fail(400, `Invalid image for item ${key}.`);
+      if (url.trim()) next.items[key] = url.trim();
+    }
+  }
+
+  await db.query(
+    `INSERT INTO app_settings(key, value, updated_at) VALUES ('menu_images', $1::jsonb, now())
+     ON CONFLICT (key) DO UPDATE SET value = $1::jsonb, updated_at = now()`,
+    [JSON.stringify(next)]
+  );
+  const config = await getCustomerConfig();
+  io.emit('menu:changed');
+  emitStaff('admin');
+  res.json({ images: config.images });
 });
 
 app.post('/api/admin/tables', requireRole('admin'), async (req, res) => {

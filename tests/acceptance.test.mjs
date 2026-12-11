@@ -559,4 +559,81 @@ describe('DineCraft Approved QR & Dining Session Acceptance Tests', () => {
     });
     assert.equal(throttled.status, 429);
   });
+
+  test('AT-14: Admin Pictures, Customer Top Dishes, and Craft Section CRUD sync live', async () => {
+    const adminToken = await login('admin', 'admin123');
+
+    // Add a new Craft Base & a new Craft Protein
+    const craftBaseRes = await api('/api/admin/menu', {
+      method: 'POST', token: adminToken,
+      body: {
+        category: 'Sandwiches',
+        mealRole: 'main',
+        craftBase: 'burger',
+        name: 'Truffle Brioche Craft Burger',
+        description: 'Custom brioche bun ready for proteins',
+        size: 'Regular',
+        price: 21000,
+        calories: 630,
+        proteinG: 34,
+        fiberG: 3,
+        minutes: 9,
+        capacity: 5,
+        stock: 25,
+        imageUrl: '/dish-brisket.jpg'
+      }
+    });
+    assert.equal(craftBaseRes.status, 201);
+
+    const addonRes = await api('/api/admin/addons', {
+      method: 'POST', token: adminToken,
+      body: {
+        name: 'Grilled Halloumi Strip',
+        section: 'protein',
+        price: 4200,
+        calories: 140,
+        proteinG: 14,
+        fiberG: 0
+      }
+    });
+    assert.equal(addonRes.status, 201);
+
+    const addonsList = (await api('/api/addons')).data;
+    const newAddon = addonsList.find(a => a.name === 'Grilled Halloumi Strip');
+    assert.ok(newAddon && newAddon.section === 'protein');
+
+    // Update Craft addon
+    assert.equal((await api(`/api/admin/addons/${newAddon.id}`, {
+      method: 'PATCH', token: adminToken,
+      body: { name: 'Grilled Halloumi Strip', section: 'protein', price: 4500, calories: 145, proteinG: 15, fiberG: 0, active: true }
+    })).status, 204);
+
+    // Change Customer Dashboard Top Dishes
+    const desiredTop = ['pepperoni-pizza', 'brisket-melt', 'margherita-pizza'];
+    const topRes = await api('/api/admin/top-dishes', {
+      method: 'PUT', token: adminToken,
+      body: { itemKeys: desiredTop }
+    });
+    assert.equal(topRes.status, 200);
+    assert.deepEqual(topRes.data.topDishKeys, desiredTop);
+
+    // Update Pictures (hero + category + dish)
+    const imgRes = await api('/api/admin/images', {
+      method: 'PUT', token: adminToken,
+      body: {
+        hero: '/dish-pepperoni.jpg',
+        categories: { Pizza: '/dish-pepperoni.jpg' },
+        items: { 'pepperoni-pizza': '/dish-focaccia.jpg' }
+      }
+    });
+    assert.equal(imgRes.status, 200);
+    assert.equal(imgRes.data.images.hero, '/dish-pepperoni.jpg');
+    assert.equal(imgRes.data.images.items['pepperoni-pizza'], '/dish-focaccia.jpg');
+
+    // Public customer config reflects Top Dishes & Pictures
+    const cfg = (await api('/api/customer-config')).data;
+    assert.deepEqual(cfg.topDishKeys, desiredTop);
+    assert.equal(cfg.images.hero, '/dish-pepperoni.jpg');
+    assert.equal(cfg.images.items['pepperoni-pizza'], '/dish-focaccia.jpg');
+  });
 });

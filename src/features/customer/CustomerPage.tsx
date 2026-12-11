@@ -46,6 +46,7 @@ type Props = {
 export function CustomerPage({ tableCode, subView, onNavigate }: Props) {
   const [deviceId] = useState<string>(() => getOrCreateDeviceId());
   const [images, setImages] = useState<MenuImages>({});
+  const [topDishKeys, setTopDishKeys] = useState<string[]>([]);
   const [table, setTable] = useState<TableState | null>(null);
   const [qrExpired, setQrExpired] = useState(false);
   const [menu, setMenu] = useState<MenuVariant[]>([]);
@@ -69,15 +70,18 @@ export function CustomerPage({ tableCode, subView, onNavigate }: Props) {
   const loadData = useCallback(async () => {
     setError('');
     try {
-      const [tableData, menuData, addonData] = await Promise.all([
+      const [tableData, menuData, addonData, cfgData] = await Promise.all([
         apiFetch<TableState>(`/api/table/${encodeURIComponent(tableCode)}`),
         apiFetch<MenuVariant[]>('/api/menu'),
-        apiFetch<MenuAddon[]>('/api/addons')
+        apiFetch<MenuAddon[]>('/api/addons'),
+        apiFetch<{ images?: MenuImages; topDishKeys?: string[] }>('/api/customer-config').catch(() => null)
       ]);
       setTable(tableData);
       setQrExpired(false);
       setMenu(menuData);
       setAddons(addonData);
+      if (cfgData?.images) setImages(cfgData.images);
+      if (Array.isArray(cfgData?.topDishKeys)) setTopDishKeys(cfgData.topDishKeys);
       retryFnRef.current = null;
     } catch (err) {
       if (err instanceof ApiError && err.status === 410) {
@@ -102,7 +106,9 @@ export function CustomerPage({ tableCode, subView, onNavigate }: Props) {
     fetch('/menu-images.json', { signal: controller.signal, cache: 'no-cache' })
       .then(res => (res.ok ? res.json() : {}))
       .then(cfg => {
-        if (cfg && !controller.signal.aborted) setImages(cfg);
+        if (cfg && !controller.signal.aborted) {
+          setImages(prev => (Object.keys(prev).length > 0 ? prev : cfg));
+        }
       })
       .catch(() => {
         /* Keep built-in photos if configuration is unavailable. */
@@ -430,6 +436,7 @@ export function CustomerPage({ tableCode, subView, onNavigate }: Props) {
             tableLabel={table.label}
             images={images}
             dishes={dishes}
+            topDishKeys={topDishKeys}
             hasSession={Boolean(table.session)}
             billTotalMinor={table.totalMinor}
             go={go}

@@ -21,6 +21,7 @@ CREATE TABLE menu_variants (
   capacity integer NOT NULL CHECK (capacity > 0),
   stock integer NOT NULL CHECK (stock >= 0),
   meal_role text NOT NULL DEFAULT 'main' CHECK (meal_role IN ('main', 'side', 'drink', 'extra')),
+  craft_base text,
   active boolean NOT NULL DEFAULT true
 );
 
@@ -32,6 +33,7 @@ CREATE TABLE menu_addons (
   calories integer NOT NULL DEFAULT 0 CHECK (calories >= 0),
   protein_g integer NOT NULL DEFAULT 0 CHECK (protein_g >= 0),
   fiber_g integer NOT NULL DEFAULT 0 CHECK (fiber_g >= 0),
+  section text NOT NULL DEFAULT 'extra',
   active boolean NOT NULL DEFAULT true
 );
 

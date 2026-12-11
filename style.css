@@ -1975,4 +1975,120 @@ th {
   padding: 3px 10px;
 }
 
+.admin-thumb {
+  width: 44px;
+  height: 44px;
+  border-radius: 10px;
+  background: #1b1715 center / cover no-repeat;
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  flex-shrink: 0;
+}
+
+.admin-thumb-lg {
+  width: 72px;
+  height: 54px;
+  border-radius: 12px;
+}
+
+.admin-item-cell {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+
+.photo-field {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+
+.photo-field-controls {
+  display: flex;
+  flex: 1;
+  min-width: 220px;
+  flex-wrap: wrap;
+  gap: 8px;
+  align-items: center;
+}
+
+.photo-field-controls input[type="text"],
+.photo-field-controls select {
+  flex: 1;
+  min-width: 150px;
+}
+
+.upload-chip-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 8px 12px;
+  border-radius: 10px;
+  background: rgba(229, 175, 82, 0.14);
+  border: 1px solid rgba(229, 175, 82, 0.42);
+  color: var(--amber-text);
+  font-size: 12.5px;
+  font-weight: 700;
+  cursor: pointer;
+}
+
+.upload-chip-btn input[type="file"] {
+  display: none;
+}
+
+.top-dish-list {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  margin-top: 12px;
+}
+
+.top-dish-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+  padding: 10px 12px;
+  border-radius: 12px;
+  background: rgba(255, 255, 255, 0.03);
+  border: 1px solid rgba(255, 255, 255, 0.09);
+}
+
+.top-dish-rank {
+  width: 26px;
+  height: 26px;
+  border-radius: 99px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  background: var(--brand);
+  color: #fff;
+  font-size: 12px;
+  font-weight: 800;
+  flex-shrink: 0;
+}
+
+.picture-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 360px), 1fr));
+  gap: 14px;
+  margin-top: 14px;
+}
+
+.picture-card {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 14px;
+  border-radius: 14px;
+  background: rgba(255, 255, 255, 0.03);
+  border: 1px solid rgba(255, 255, 255, 0.09);
+}
+
+.picture-card h4 {
+  margin: 0;
+  font-size: 15px;
+}
+
 }

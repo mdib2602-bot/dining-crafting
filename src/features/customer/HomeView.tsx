@@ -8,13 +8,20 @@ type Props = {
   tableLabel?: string;
   images: MenuImages;
   dishes: Dish[];
+  topDishKeys?: string[];
   hasSession: boolean;
   billTotalMinor: number;
   go: (path: string) => void;
 };
 
-export function HomeView({ tableLabel, images, dishes, hasSession, billTotalMinor, go }: Props) {
-  const popular = dishes.filter(d => POPULAR_KEYS.has(d.itemKey)).slice(0, 6);
+export function HomeView({ tableLabel, images, dishes, topDishKeys, hasSession, billTotalMinor, go }: Props) {
+  const popular =
+    topDishKeys && topDishKeys.length > 0
+      ? topDishKeys
+          .map(key => dishes.find(d => d.itemKey === key))
+          .filter((d): d is Dish => Boolean(d))
+          .slice(0, 8)
+      : dishes.filter(d => POPULAR_KEYS.has(d.itemKey)).slice(0, 6);
   const heroImage = images.hero ?? '/hero-craft.jpg';
   const [popIndex, setPopIndex] = useState(0);
   const [turnDir, setTurnDir] = useState<'next' | 'prev'>('next');

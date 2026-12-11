@@ -1,10 +1,21 @@
-import { useCallback, useEffect, useState } from 'react';
-import type { FormEvent } from 'react';
+import { useCallback, useEffect, useMemo, useState } from 'react';
+import type { ChangeEvent, FormEvent } from 'react';
 import QRCode from 'qrcode';
 import { io } from 'socket.io-client';
 import { apiFetch } from '../../shared/api';
-import { money } from '../../shared/format';
-import type { AdminOverview, Category, MealRole, MenuVariant, StaffRole, StaffUser } from '../../shared/types';
+import { backgroundStyle, money, resolveItemImage } from '../../shared/format';
+import type {
+  AddonSection,
+  AdminOverview,
+  Category,
+  CraftBaseType,
+  MealRole,
+  MenuAddon,
+  MenuImages,
+  MenuVariant,
+  StaffRole,
+  StaffUser
+} from '../../shared/types';
 import { StaffLayout } from '../staff/StaffLayout';
 
 function TableQrCard({
@@ -86,6 +97,133 @@ const DEFAULT_SLOT_FOR_CATEGORY: Record<Category, MealRole> = {
   Drinks: 'drink'
 };
 
+const CRAFT_STYLE_OPTIONS: { type: CraftBaseType; label: string; defaultCategory: Category }[] = [
+  { type: 'wrap-sandwich', label: 'Wrap & Sandwich', defaultCategory: 'Sandwiches' },
+  { type: 'burger', label: 'Burger', defaultCategory: 'Sandwiches' },
+  { type: 'shawarma', label: 'Shawarma', defaultCategory: 'Sandwiches' },
+  { type: 'noodles-pasta', label: 'Noodles & Pasta', defaultCategory: 'Sandwiches' },
+  { type: 'pizza', label: 'Pizza', defaultCategory: 'Pizza' },
+  { type: 'plate', label: 'Plate', defaultCategory: 'Sandwiches' }
+];
+
+const ADDON_SECTION_OPTIONS: { section: AddonSection; label: string }[] = [
+  { section: 'protein', label: 'Proteins' },
+  { section: 'cheese', label: 'Cheeses' },
+  { section: 'veggie', label: 'Veggies & Toppings' },
+  { section: 'sauce', label: 'Sauces & Glazes' },
+  { section: 'extra', label: 'More Extras' }
+];
+
+const BUILTIN_GALLERY: { label: string; url: string }[] = [
+  { label: 'Hero Dining Spread', url: '/hero-craft.jpg' },
+  { label: 'Margherita Pizza', url: '/section-pizza.jpg' },
+  { label: 'Pepperoni Pizza', url: '/dish-pepperoni.jpg' },
+  { label: 'Grilled Chicken Sandwich', url: '/section-sandwiches.jpg' },
+  { label: 'Smoked Brisket Melt', url: '/dish-brisket.jpg' },
+  { label: 'Halloumi Appetizer', url: '/section-appetizers.jpg' },
+  { label: 'Roasted Garlic Focaccia', url: '/dish-focaccia.jpg' },
+  { label: 'Crispy Fries', url: '/section-sides.jpg' },
+  { label: 'Charred Herb Salad', url: '/dish-salad.jpg' },
+  { label: 'Mint Lemonade', url: '/section-drinks.jpg' },
+  { label: 'Sparkling Peach Tea', url: '/dish-peachtea.jpg' },
+  { label: 'DineCraft Signature Plate', url: '/dinecraft-food.png' }
+];
+
+async function compressImageFile(file: File): Promise<string> {
+  if (!file.type.startsWith('image/')) {
+    throw new Error('Please choose a valid image file (JPG, PNG, or WebP).');
+  }
+  const objectUrl = URL.createObjectURL(file);
+  try {
+    const img = await new Promise<HTMLImageElement>((resolve, reject) => {
+      const el = new Image();
+      el.onload = () => resolve(el);
+      el.onerror = () => reject(new Error('Could not read the selected image.'));
+      el.src = objectUrl;
+    });
+    const maxDim = 960;
+    const scale = Math.min(1, maxDim / Math.max(img.width, img.height, 1));
+    const width = Math.max(1, Math.round(img.width * scale));
+    const height = Math.max(1, Math.round(img.height * scale));
+    const canvas = document.createElement('canvas');
+    canvas.width = width;
+    canvas.height = height;
+    const ctx = canvas.getContext('2d');
+    if (!ctx) throw new Error('Browser canvas unavailable.');
+    ctx.drawImage(img, 0, 0, width, height);
+    const dataUrl = canvas.toDataURL('image/jpeg', 0.82);
+    if (dataUrl.length > 750_000) {
+      throw new Error('Image is still too large after compression. Please pick a smaller image.');
+    }
+    return dataUrl;
+  } finally {
+    URL.revokeObjectURL(objectUrl);
+  }
+}
+
+function PhotoField({
+  value,
+  fallbackUrl,
+  onChange,
+  onError
+}: {
+  value: string;
+  fallbackUrl?: string;
+  onChange: (nextUrl: string) => void;
+  onError: (msg: string) => void;
+}) {
+  const preview = value.trim() || fallbackUrl || '/hero-craft.jpg';
+
+  async function handleFile(e: ChangeEvent<HTMLInputElement>) {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file) return;
+    try {
+      const encoded = await compressImageFile(file);
+      onChange(encoded);
+    } catch (err) {
+      onError(err instanceof Error ? err.message : 'Image upload failed.');
+    }
+  }
+
+  return (
+    <div className="photo-field">
+      <div className="admin-thumb admin-thumb-lg" style={backgroundStyle(preview)} />
+      <div className="photo-field-controls">
+        <select
+          aria-label="Choose built-in gallery photo"
+          value={BUILTIN_GALLERY.some(g => g.url === value) ? value : ''}
+          onChange={e => {
+            if (e.target.value) onChange(e.target.value);
+          }}
+        >
+          <option value="">Built-in gallery...</option>
+          {BUILTIN_GALLERY.map(g => (
+            <option key={g.url} value={g.url}>
+              {g.label}
+            </option>
+          ))}
+        </select>
+        <input
+          type="text"
+          value={value.startsWith('data:image/') ? '' : value}
+          placeholder={value.startsWith('data:image/') ? 'Uploaded photo ready (or paste URL)' : '/section-pizza.jpg or https://...'}
+          onChange={e => onChange(e.target.value)}
+        />
+        <label className="upload-chip-btn">
+          Upload photo
+          <input type="file" accept="image/*" onChange={e => void handleFile(e)} />
+        </label>
+        {value && (
+          <button type="button" className="ghost-btn" onClick={() => onChange('')}>
+            Clear
+          </button>
+        )}
+      </div>
+    </div>
+  );
+}
+
 function validatePasscodeClient(passcode: string, username = ''): string | null {
   if (passcode.length < 6 || passcode.length > 64) {
     return 'Passcode must be between 6 and 64 characters.';
@@ -106,9 +244,9 @@ function validatePasscodeClient(passcode: string, username = ''): string | null 
 }
 
 function AdminConsole({ token, currentUser }: { token: string; currentUser: StaffUser }) {
-  const [tab, setTab] = useState<'menu' | 'tables' | 'staff'>('menu');
+  const [tab, setTab] = useState<'menu' | 'craft' | 'showcase' | 'tables' | 'staff'>('menu');
   const [data, setData] = useState<AdminOverview | null>(null);
-  const [editing, setEditing] = useState<MenuVariant | null>(null);
+  const [editing, setEditing] = useState<(MenuVariant & { imageUrl?: string }) | null>(null);
   const [error, setError] = useState('');
   const [notice, setNotice] = useState('');
   const [busy, setBusy] = useState(false);
@@ -126,6 +264,33 @@ function AdminConsole({ token, currentUser }: { token: string; currentUser: Staf
   const [newMinutes, setNewMinutes] = useState('8');
   const [newCapacity, setNewCapacity] = useState('2');
   const [newStock, setNewStock] = useState('30');
+  const [newImageUrl, setNewImageUrl] = useState('');
+
+  // Craft section forms (separate Craft tab)
+  const [craftStyle, setCraftStyle] = useState<CraftBaseType>('wrap-sandwich');
+  const [craftName, setCraftName] = useState('');
+  const [craftSize, setCraftSize] = useState('Regular');
+  const [craftDesc, setCraftDesc] = useState('');
+  const [craftPriceTry, setCraftPriceTry] = useState('185');
+  const [craftCal, setCraftCal] = useState('520');
+  const [craftProt, setCraftProt] = useState('28');
+  const [craftFiber, setCraftFiber] = useState('4');
+  const [craftMinutes, setCraftMinutes] = useState('8');
+  const [craftCapacity, setCraftCapacity] = useState('5');
+  const [craftStock, setCraftStock] = useState('30');
+  const [craftImageUrl, setCraftImageUrl] = useState('');
+
+  const [addonName, setAddonName] = useState('');
+  const [addonSection, setAddonSection] = useState<AddonSection>('protein');
+  const [addonPriceTry, setAddonPriceTry] = useState('45');
+  const [addonCal, setAddonCal] = useState('160');
+  const [addonProt, setAddonProt] = useState('24');
+  const [addonFiber, setAddonFiber] = useState('0');
+  const [editingAddon, setEditingAddon] = useState<MenuAddon | null>(null);
+
+  // Top Dishes & Pictures draft state
+  const [topKeysDraft, setTopKeysDraft] = useState<string[]>([]);
+  const [imagesDraft, setImagesDraft] = useState<MenuImages>({ categories: {}, items: {} });
 
   // New table form
   const [tableLabel, setTableLabel] = useState('');
@@ -150,6 +315,8 @@ function AdminConsole({ token, currentUser }: { token: string; currentUser: Staf
     try {
       const overview = await apiFetch<AdminOverview>('/api/admin/overview', { token });
       setData(overview);
+      setTopKeysDraft(overview.topDishKeys ?? []);
+      setImagesDraft(overview.images ?? { categories: {}, items: {} });
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Failed to load admin overview.');
     }
@@ -167,7 +334,31 @@ function AdminConsole({ token, currentUser }: { token: string; currentUser: Staf
     socket.on('admin:changed', () => {
       void loadOverview();
     });
-    return () => {
+    const regularMenu = useMemo(() => (data?.menu ?? []).filter(m => !m.craft_base), [data]);
+  const craftBases = useMemo(
+    () => (data?.menu ?? []).filter(m => Boolean(m.craft_base) || m.category === 'Pizza'),
+    [data]
+  );
+  const dishCatalogGroups = useMemo(() => {
+    const map = new Map<string, { itemKey: string; name: string; category: Category; craftBase?: CraftBaseType | null; variants: MenuVariant[] }>();
+    for (const v of data?.menu ?? []) {
+      const existing = map.get(v.item_key);
+      if (existing) {
+        existing.variants.push(v);
+      } else {
+        map.set(v.item_key, {
+          itemKey: v.item_key,
+          name: v.name,
+          category: v.category,
+          craftBase: v.craft_base,
+          variants: [v]
+        });
+      }
+    }
+    return [...map.values()];
+  }, [data]);
+
+  return () => {
       socket.disconnect();
     };
   }, [token, loadOverview]);
@@ -193,12 +384,14 @@ function AdminConsole({ token, currentUser }: { token: string; currentUser: Staf
           fiberG: Number(newFiber),
           minutes: Number(newMinutes),
           capacity: Number(newCapacity),
-          stock: Number(newStock)
+          stock: Number(newStock),
+          imageUrl: newImageUrl.trim() || undefined
         }
       });
       setNotice(`Added "${newName.trim()}" (${newSize.trim()}) to menu.`);
       setNewName('');
       setNewDesc('');
+      setNewImageUrl('');
       await loadOverview();
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Could not add menu item.');
@@ -220,6 +413,7 @@ function AdminConsole({ token, currentUser }: { token: string; currentUser: Staf
         body: {
           category: editing.category,
           mealRole: editing.meal_role,
+          craftBase: editing.craft_base ?? undefined,
           name: editing.name,
           description: editing.description,
           size: editing.size,
@@ -229,7 +423,8 @@ function AdminConsole({ token, currentUser }: { token: string; currentUser: Staf
           fiberG: editing.fiber_g,
           minutes: editing.minutes,
           capacity: editing.capacity,
-          active: editing.active ?? true
+          active: editing.active ?? true,
+          imageUrl: editing.imageUrl?.trim() || undefined
         }
       });
       setNotice(`Saved changes to "${editing.name}" (${editing.size}).`);
@@ -237,6 +432,145 @@ function AdminConsole({ token, currentUser }: { token: string; currentUser: Staf
       await loadOverview();
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Could not update menu item.');
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function createCraftBase(e: FormEvent) {
+    e.preventDefault();
+    const styleMeta = CRAFT_STYLE_OPTIONS.find(s => s.type === craftStyle) ?? CRAFT_STYLE_OPTIONS[0];
+    setBusy(true);
+    setError('');
+    setNotice('');
+    try {
+      await apiFetch<void>('/api/admin/menu', {
+        method: 'POST',
+        token,
+        body: {
+          category: styleMeta.defaultCategory,
+          mealRole: 'main',
+          craftBase: craftStyle,
+          name: craftName,
+          description: craftDesc,
+          size: craftSize,
+          price: Math.round(Number(craftPriceTry) * 100),
+          calories: Number(craftCal),
+          proteinG: Number(craftProt),
+          fiberG: Number(craftFiber),
+          minutes: Number(craftMinutes),
+          capacity: Number(craftCapacity),
+          stock: Number(craftStock),
+          imageUrl: craftImageUrl.trim() || undefined
+        }
+      });
+      setNotice(`Added Craft base "${craftName.trim()}" (${styleMeta.label}).`);
+      setCraftName('');
+      setCraftDesc('');
+      setCraftImageUrl('');
+      await loadOverview();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Could not add Craft base.');
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function createAddon(e: FormEvent) {
+    e.preventDefault();
+    setBusy(true);
+    setError('');
+    setNotice('');
+    try {
+      await apiFetch<void>('/api/admin/addons', {
+        method: 'POST',
+        token,
+        body: {
+          name: addonName,
+          section: addonSection,
+          price: Math.round(Number(addonPriceTry) * 100),
+          calories: Number(addonCal),
+          proteinG: Number(addonProt),
+          fiberG: Number(addonFiber)
+        }
+      });
+      setNotice(`Added Craft ingredient "${addonName.trim()}".`);
+      setAddonName('');
+      await loadOverview();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Could not add Craft ingredient.');
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function saveAddonEdit(e: FormEvent) {
+    e.preventDefault();
+    if (!editingAddon) return;
+    setBusy(true);
+    setError('');
+    setNotice('');
+    try {
+      await apiFetch<void>(`/api/admin/addons/${editingAddon.id}`, {
+        method: 'PATCH',
+        token,
+        body: {
+          name: editingAddon.name,
+          section: editingAddon.section ?? 'extra',
+          price: editingAddon.price,
+          calories: editingAddon.calories,
+          proteinG: editingAddon.protein_g,
+          fiberG: editingAddon.fiber_g,
+          active: editingAddon.active ?? true
+        }
+      });
+      setNotice(`Updated Craft ingredient "${editingAddon.name}".`);
+      setEditingAddon(null);
+      await loadOverview();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Could not update Craft ingredient.');
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function saveTopDishes() {
+    if (topKeysDraft.length < 1) {
+      setError('Select at least 1 Top Dish for the customer dashboard.');
+      return;
+    }
+    setBusy(true);
+    setError('');
+    setNotice('');
+    try {
+      await apiFetch<{ topDishKeys: string[] }>('/api/admin/top-dishes', {
+        method: 'PUT',
+        token,
+        body: { itemKeys: topKeysDraft }
+      });
+      setNotice(`Updated ${topKeysDraft.length} Top Dishes on Customer Home.`);
+      await loadOverview();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Could not save Top Dishes.');
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function saveAllImages() {
+    setBusy(true);
+    setError('');
+    setNotice('');
+    try {
+      await apiFetch<{ images: MenuImages }>('/api/admin/images', {
+        method: 'PUT',
+        token,
+        body: imagesDraft
+      });
+      setNotice('Saved customer storefront & dish pictures.');
+      await loadOverview();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Could not save pictures.');
     } finally {
       setBusy(false);
     }
@@ -377,6 +711,30 @@ function AdminConsole({ token, currentUser }: { token: string; currentUser: Staf
     }
   }
 
+  const regularMenu = useMemo(() => (data?.menu ?? []).filter(m => !m.craft_base), [data]);
+  const craftBases = useMemo(
+    () => (data?.menu ?? []).filter(m => Boolean(m.craft_base) || m.category === 'Pizza'),
+    [data]
+  );
+  const dishCatalogGroups = useMemo(() => {
+    const map = new Map<string, { itemKey: string; name: string; category: Category; craftBase?: CraftBaseType | null; variants: MenuVariant[] }>();
+    for (const v of data?.menu ?? []) {
+      const existing = map.get(v.item_key);
+      if (existing) {
+        existing.variants.push(v);
+      } else {
+        map.set(v.item_key, {
+          itemKey: v.item_key,
+          name: v.name,
+          category: v.category,
+          craftBase: v.craft_base,
+          variants: [v]
+        });
+      }
+    }
+    return [...map.values()];
+  }, [data]);
+
   return (
     <>
       {error && (
@@ -399,6 +757,12 @@ function AdminConsole({ token, currentUser }: { token: string; currentUser: Staf
       <div className="subnav" role="tablist">
         <button type="button" aria-pressed={tab === 'menu'} onClick={() => setTab('menu')}>
           Menu, Nutrition & Prep
+        </button>
+        <button type="button" aria-pressed={tab === 'craft'} onClick={() => setTab('craft')}>
+          Craft Your Meal
+        </button>
+        <button type="button" aria-pressed={tab === 'showcase'} onClick={() => setTab('showcase')}>
+          Top Dishes & Pictures
         </button>
         <button type="button" aria-pressed={tab === 'tables'} onClick={() => setTab('tables')}>
           Table QR Codes
@@ -496,6 +860,15 @@ function AdminConsole({ token, currentUser }: { token: string; currentUser: Staf
                       maxLength={240}
                       onChange={e => setNewDesc(e.target.value)}
                       placeholder="Short menu description shown to guests"
+                    />
+                  </label>
+                  <label className="span-2">
+                    Dish photo (optional)
+                    <PhotoField
+                      value={newImageUrl}
+                      fallbackUrl={imagesDraft.categories?.[newCategory] ?? imagesDraft.defaultItem}
+                      onChange={setNewImageUrl}
+                      onError={setError}
                     />
                   </label>
                 </div>
@@ -626,6 +999,15 @@ function AdminConsole({ token, currentUser }: { token: string; currentUser: Staf
                         <option value="false">Hidden</option>
                       </select>
                     </label>
+                    <label className="span-2">
+                      Dish photo
+                      <PhotoField
+                        value={editing.imageUrl ?? resolveItemImage(data.images ?? {}, editing) ?? ''}
+                        fallbackUrl={imagesDraft.categories?.[editing.category] ?? imagesDraft.defaultItem}
+                        onChange={url => setEditing({ ...editing, imageUrl: url })}
+                        onError={setError}
+                      />
+                    </label>
                   </div>
                 </div>
 
@@ -719,7 +1101,8 @@ function AdminConsole({ token, currentUser }: { token: string; currentUser: Staf
             <div className="catalog-head">
               <div>
                 <p className="eyebrow">MENU CATALOG BY CATEGORY &amp; SECTION</p>
-                <h2>All variants ({data.menu.length})</h2>
+                <h2>Menu dishes ({regularMenu.length} variants)</h2>
+                <p className="muted small">Craft-only bases are organized separately in the Craft Your Meal tab.</p>
               </div>
               <label className="small">
                 Section:{' '}
@@ -736,10 +1119,10 @@ function AdminConsole({ token, currentUser }: { token: string; currentUser: Staf
 
             <div className="catalog-filters" role="tablist" aria-label="Filter menu variants by category">
               <button type="button" aria-pressed={catalogCategory === 'all'} onClick={() => setCatalogCategory('all')}>
-                All Categories ({data.menu.length})
+                All Categories ({regularMenu.length})
               </button>
               {CATEGORY_ORDER.map(cat => {
-                const count = data.menu.filter(m => m.category === cat).length;
+                const count = regularMenu.filter(m => m.category === cat).length;
                 return (
                   <button key={cat} type="button" aria-pressed={catalogCategory === cat} onClick={() => setCatalogCategory(cat)}>
                     {cat} ({count})
@@ -750,7 +1133,7 @@ function AdminConsole({ token, currentUser }: { token: string; currentUser: Staf
 
             <div className="catalog-category-list">
               {CATEGORY_ORDER.filter(cat => catalogCategory === 'all' || catalogCategory === cat).map(cat => {
-                const catItems = data.menu.filter(
+                const catItems = regularMenu.filter(
                   m => m.category === cat && (catalogSection === 'all' || m.meal_role === catalogSection)
                 );
                 if (catItems.length === 0) return null;
@@ -791,7 +1174,15 @@ function AdminConsole({ token, currentUser }: { token: string; currentUser: Staf
                               {sec.items.map(item => (
                                 <tr key={item.id}>
                                   <td>#{item.id}</td>
-                                  <td>{item.name}</td>
+                                  <td>
+                                    <div className="admin-item-cell">
+                                      <span
+                                        className="admin-thumb"
+                                        style={backgroundStyle(resolveItemImage(data.images ?? {}, item))}
+                                      />
+                                      <span>{item.name}</span>
+                                    </div>
+                                  </td>
                                   <td>{item.size}</td>
                                   <td>{money(item.price)}</td>
                                   <td>
@@ -802,7 +1193,11 @@ function AdminConsole({ token, currentUser }: { token: string; currentUser: Staf
                                   </td>
                                   <td>{item.active ? 'Active' : 'Hidden'}</td>
                                   <td>
-                                    <button type="button" className="ghost-btn" onClick={() => setEditing({ ...item })}>
+                                    <button
+                                      type="button"
+                                      className="ghost-btn"
+                                      onClick={() => setEditing({ ...item, imageUrl: resolveItemImage(data.images ?? {}, item) ?? '' })}
+                                    >
                                       Edit
                                     </button>
                                   </td>
@@ -816,6 +1211,625 @@ function AdminConsole({ token, currentUser }: { token: string; currentUser: Staf
                   </section>
                 );
               })}
+            </div>
+          </article>
+        </div>
+      ) : tab === 'craft' ? (
+        <div className="stack">
+          <article className="panel-card">
+            <p className="eyebrow">CRAFT SECTION · STEP 1 BASES</p>
+            <h2>Add Craft Base (Wrap, Burger, Shawarma, Pasta, Pizza, Plate)</h2>
+            <p className="muted small">
+              Craft bases appear inside Customer &rarr; Craft Your Meal under Step 1.
+            </p>
+            <form className="form-sections" onSubmit={e => void createCraftBase(e)}>
+              <div className="form-section">
+                <div className="form-section-head">
+                  <span className="form-section-step">1</span>
+                  <div>
+                    <h3>Craft Style, Name &amp; Price</h3>
+                  </div>
+                </div>
+                <div className="form-grid">
+                  <label>
+                    Craft style section
+                    <select value={craftStyle} onChange={e => setCraftStyle(e.target.value as CraftBaseType)}>
+                      {CRAFT_STYLE_OPTIONS.map(opt => (
+                        <option key={opt.type} value={opt.type}>
+                          {opt.label}
+                        </option>
+                      ))}
+                    </select>
+                  </label>
+                  <label>
+                    Base name
+                    <input
+                      value={craftName}
+                      minLength={2}
+                      maxLength={80}
+                      required
+                      onChange={e => setCraftName(e.target.value)}
+                      placeholder="Sourdough Smash Burger"
+                    />
+                  </label>
+                  <label>
+                    Portion / Size
+                    <input value={craftSize} maxLength={30} required onChange={e => setCraftSize(e.target.value)} />
+                  </label>
+                  <label>
+                    Base price (TRY)
+                    <input
+                      type="number"
+                      step="0.01"
+                      min="0"
+                      max="100000"
+                      value={craftPriceTry}
+                      required
+                      onChange={e => setCraftPriceTry(e.target.value)}
+                    />
+                  </label>
+                  <label className="span-2">
+                    Description
+                    <input
+                      value={craftDesc}
+                      maxLength={240}
+                      onChange={e => setCraftDesc(e.target.value)}
+                      placeholder="Base description shown inside Craft Your Meal"
+                    />
+                  </label>
+                  <label className="span-2">
+                    Base photo
+                    <PhotoField
+                      value={craftImageUrl}
+                      fallbackUrl={imagesDraft.categories?.[CRAFT_STYLE_OPTIONS.find(s => s.type === craftStyle)?.defaultCategory ?? 'Sandwiches']}
+                      onChange={setCraftImageUrl}
+                      onError={setError}
+                    />
+                  </label>
+                </div>
+              </div>
+
+              <div className="form-section">
+                <div className="form-section-head">
+                  <span className="form-section-step">2</span>
+                  <div>
+                    <h3>Base Nutrition &amp; Prep</h3>
+                  </div>
+                </div>
+                <div className="form-grid">
+                  <label>
+                    Calories (kcal)
+                    <input type="number" min="0" max="10000" value={craftCal} required onChange={e => setCraftCal(e.target.value)} />
+                  </label>
+                  <label>
+                    Protein (g)
+                    <input type="number" min="0" max="500" value={craftProt} required onChange={e => setCraftProt(e.target.value)} />
+                  </label>
+                  <label>
+                    Fiber (g)
+                    <input type="number" min="0" max="200" value={craftFiber} required onChange={e => setCraftFiber(e.target.value)} />
+                  </label>
+                  <label>
+                    Prep minutes
+                    <input type="number" min="1" max="180" value={craftMinutes} required onChange={e => setCraftMinutes(e.target.value)} />
+                  </label>
+                  <label>
+                    Batch capacity
+                    <input type="number" min="1" max="100" value={craftCapacity} required onChange={e => setCraftCapacity(e.target.value)} />
+                  </label>
+                  <label>
+                    Initial stock
+                    <input type="number" min="0" max="10000" value={craftStock} required onChange={e => setCraftStock(e.target.value)} />
+                  </label>
+                </div>
+              </div>
+
+              <div className="form-footer">
+                <span className="muted small">
+                  Appears in Craft &rarr; <strong>{CRAFT_STYLE_OPTIONS.find(s => s.type === craftStyle)?.label}</strong>
+                </span>
+                <button type="submit" disabled={busy}>
+                  Add Craft base
+                </button>
+              </div>
+            </form>
+          </article>
+
+          <article className="panel-card">
+            <p className="eyebrow">CRAFT BASES BY STYLE</p>
+            <h2>Existing Craft Meal Bases ({craftBases.length})</h2>
+            <div className="catalog-category-list">
+              {CRAFT_STYLE_OPTIONS.map(styleOpt => {
+                const items = craftBases.filter(m =>
+                  styleOpt.type === 'pizza'
+                    ? m.craft_base === 'pizza' || (!m.craft_base && m.category === 'Pizza')
+                    : m.craft_base === styleOpt.type
+                );
+                if (items.length === 0) return null;
+                return (
+                  <section key={styleOpt.type} className="catalog-category-block">
+                    <header className="catalog-category-head">
+                      <h3>{styleOpt.label}</h3>
+                      <span className="muted small">{items.length} option{items.length === 1 ? '' : 's'}</span>
+                    </header>
+                    <div className="catalog-section-block">
+                      <div className="table-wrap">
+                        <table>
+                          <thead>
+                            <tr>
+                              <th>Base</th>
+                              <th>Size</th>
+                              <th>Price</th>
+                              <th>Nutrition</th>
+                              <th>Status</th>
+                              <th>Action</th>
+                            </tr>
+                          </thead>
+                          <tbody>
+                            {items.map(item => (
+                              <tr key={item.id}>
+                                <td>
+                                  <div className="admin-item-cell">
+                                    <span className="admin-thumb" style={backgroundStyle(resolveItemImage(data.images ?? {}, item))} />
+                                    <span>{item.name}</span>
+                                  </div>
+                                </td>
+                                <td>{item.size}</td>
+                                <td>{money(item.price)}</td>
+                                <td>
+                                  {item.calories} kcal · {item.protein_g}g P · {item.fiber_g}g F
+                                </td>
+                                <td>{item.active ? 'Active' : 'Hidden'}</td>
+                                <td>
+                                  <div className="inline-actions">
+                                    <button
+                                      type="button"
+                                      className="ghost-btn"
+                                      disabled={busy}
+                                      onClick={() => {
+                                        void apiFetch<void>(`/api/admin/menu/${item.id}`, {
+                                          method: 'PATCH',
+                                          token,
+                                          body: {
+                                            category: item.category,
+                                            mealRole: item.meal_role,
+                                            craftBase: item.craft_base ?? (item.category === 'Pizza' ? 'pizza' : undefined),
+                                            name: item.name,
+                                            description: item.description,
+                                            size: item.size,
+                                            price: item.price,
+                                            calories: item.calories,
+                                            proteinG: item.protein_g,
+                                            fiberG: item.fiber_g,
+                                            minutes: item.minutes,
+                                            capacity: item.capacity,
+                                            active: !(item.active ?? true)
+                                          }
+                                        })
+                                          .then(() => {
+                                            setNotice(`${item.active ? 'Hidden' : 'Enabled'} "${item.name}" (${item.size}).`);
+                                            return loadOverview();
+                                          })
+                                          .catch(err => setError(err instanceof Error ? err.message : 'Update failed.'));
+                                      }}
+                                    >
+                                      {item.active ? 'Hide' : 'Show'}
+                                    </button>
+                                  </div>
+                                </td>
+                              </tr>
+                            ))}
+                          </tbody>
+                        </table>
+                      </div>
+                    </div>
+                  </section>
+                );
+              })}
+            </div>
+          </article>
+
+          <article className="panel-card">
+            <p className="eyebrow">CRAFT SECTION · STEP 2 INGREDIENTS</p>
+            <h2>Add Protein, Cheese, Veggie or Sauce</h2>
+            <form className="form-grid" onSubmit={e => void createAddon(e)}>
+              <label>
+                Ingredient name
+                <input
+                  value={addonName}
+                  minLength={2}
+                  maxLength={60}
+                  required
+                  placeholder="Halloumi Strips"
+                  onChange={e => setAddonName(e.target.value)}
+                />
+              </label>
+              <label>
+                Craft section
+                <select value={addonSection} onChange={e => setAddonSection(e.target.value as AddonSection)}>
+                  {ADDON_SECTION_OPTIONS.map(opt => (
+                    <option key={opt.section} value={opt.section}>
+                      {opt.label}
+                    </option>
+                  ))}
+                </select>
+              </label>
+              <label>
+                Price per serving (TRY)
+                <input
+                  type="number"
+                  step="0.01"
+                  min="0"
+                  max="10000"
+                  value={addonPriceTry}
+                  required
+                  onChange={e => setAddonPriceTry(e.target.value)}
+                />
+              </label>
+              <label>
+                Calories (kcal)
+                <input type="number" min="0" max="5000" value={addonCal} required onChange={e => setAddonCal(e.target.value)} />
+              </label>
+              <label>
+                Protein (g)
+                <input type="number" min="0" max="300" value={addonProt} required onChange={e => setAddonProt(e.target.value)} />
+              </label>
+              <label>
+                Fiber (g)
+                <input type="number" min="0" max="100" value={addonFiber} required onChange={e => setAddonFiber(e.target.value)} />
+              </label>
+              <button type="submit" disabled={busy}>
+                Add Craft ingredient
+              </button>
+            </form>
+          </article>
+
+          {editingAddon && (
+            <article className="panel-card alert-panel">
+              <p className="eyebrow">EDITING CRAFT INGREDIENT #{editingAddon.id}</p>
+              <h2>{editingAddon.name}</h2>
+              <form className="form-grid" onSubmit={e => void saveAddonEdit(e)}>
+                <label>
+                  Name
+                  <input
+                    value={editingAddon.name}
+                    minLength={2}
+                    maxLength={60}
+                    required
+                    onChange={e => setEditingAddon({ ...editingAddon, name: e.target.value })}
+                  />
+                </label>
+                <label>
+                  Craft section
+                  <select
+                    value={editingAddon.section ?? 'extra'}
+                    onChange={e => setEditingAddon({ ...editingAddon, section: e.target.value as AddonSection })}
+                  >
+                    {ADDON_SECTION_OPTIONS.map(opt => (
+                      <option key={opt.section} value={opt.section}>
+                        {opt.label}
+                      </option>
+                    ))}
+                  </select>
+                </label>
+                <label>
+                  Price (minor kuruş)
+                  <input
+                    type="number"
+                    min="0"
+                    value={editingAddon.price}
+                    required
+                    onChange={e => setEditingAddon({ ...editingAddon, price: Number(e.target.value) })}
+                  />
+                  <span className="field-hint">{money(editingAddon.price)}</span>
+                </label>
+                <label>
+                  Calories (kcal)
+                  <input
+                    type="number"
+                    min="0"
+                    value={editingAddon.calories}
+                    required
+                    onChange={e => setEditingAddon({ ...editingAddon, calories: Number(e.target.value) })}
+                  />
+                </label>
+                <label>
+                  Protein (g)
+                  <input
+                    type="number"
+                    min="0"
+                    value={editingAddon.protein_g}
+                    required
+                    onChange={e => setEditingAddon({ ...editingAddon, protein_g: Number(e.target.value) })}
+                  />
+                </label>
+                <label>
+                  Fiber (g)
+                  <input
+                    type="number"
+                    min="0"
+                    value={editingAddon.fiber_g}
+                    required
+                    onChange={e => setEditingAddon({ ...editingAddon, fiber_g: Number(e.target.value) })}
+                  />
+                </label>
+                <label>
+                  Visibility
+                  <select
+                    value={String(editingAddon.active ?? true)}
+                    onChange={e => setEditingAddon({ ...editingAddon, active: e.target.value === 'true' })}
+                  >
+                    <option value="true">Active</option>
+                    <option value="false">Hidden</option>
+                  </select>
+                </label>
+                <div className="inline-actions">
+                  <button type="submit" disabled={busy}>
+                    Save ingredient
+                  </button>
+                  <button type="button" className="ghost-btn" onClick={() => setEditingAddon(null)}>
+                    Cancel
+                  </button>
+                </div>
+              </form>
+            </article>
+          )}
+
+          <article className="panel-card">
+            <p className="eyebrow">CRAFT INGREDIENTS DIRECTORY</p>
+            <h2>Proteins &amp; Add-ons ({data.addons?.length ?? 0})</h2>
+            <div className="catalog-category-list">
+              {ADDON_SECTION_OPTIONS.map(group => {
+                const items = (data.addons ?? []).filter(a => (a.section ?? 'extra') === group.section);
+                if (items.length === 0) return null;
+                return (
+                  <section key={group.section} className="catalog-category-block">
+                    <header className="catalog-category-head">
+                      <h3>{group.label}</h3>
+                      <span className="muted small">{items.length} item{items.length === 1 ? '' : 's'}</span>
+                    </header>
+                    <div className="catalog-section-block">
+                      <div className="table-wrap">
+                        <table>
+                          <thead>
+                            <tr>
+                              <th>Ingredient</th>
+                              <th>Price</th>
+                              <th>Macros per serving</th>
+                              <th>Status</th>
+                              <th>Action</th>
+                            </tr>
+                          </thead>
+                          <tbody>
+                            {items.map(addon => (
+                              <tr key={addon.id}>
+                                <td>{addon.name}</td>
+                                <td>+{money(addon.price)}</td>
+                                <td>
+                                  {addon.calories} kcal · {addon.protein_g}g P · {addon.fiber_g}g F
+                                </td>
+                                <td>{addon.active === false ? 'Hidden' : 'Active'}</td>
+                                <td>
+                                  <button type="button" className="ghost-btn" onClick={() => setEditingAddon({ ...addon })}>
+                                    Edit
+                                  </button>
+                                </td>
+                              </tr>
+                            ))}
+                          </tbody>
+                        </table>
+                      </div>
+                    </div>
+                  </section>
+                );
+              })}
+            </div>
+          </article>
+        </div>
+      ) : tab === 'showcase' ? (
+        <div className="stack">
+          <article className="panel-card">
+            <div className="catalog-head">
+              <div>
+                <p className="eyebrow">CUSTOMER DASHBOARD · POPULAR RIGHT NOW</p>
+                <h2>Top Dishes ({topKeysDraft.length} selected)</h2>
+                <p className="muted small">
+                  Choose 1 to 8 featured dishes shown on the customer Home card switcher and set their order.
+                </p>
+              </div>
+              <button type="button" disabled={busy || topKeysDraft.length === 0} onClick={() => void saveTopDishes()}>
+                Save Top Dishes
+              </button>
+            </div>
+
+            <div className="top-dish-list">
+              {topKeysDraft.map((key, idx) => {
+                const dish = dishCatalogGroups.find(d => d.itemKey === key);
+                if (!dish) return null;
+                const sample = dish.variants[0];
+                return (
+                  <div key={key} className="top-dish-row">
+                    <div className="admin-item-cell">
+                      <span className="top-dish-rank">{idx + 1}</span>
+                      <span className="admin-thumb" style={backgroundStyle(resolveItemImage(imagesDraft, sample))} />
+                      <div>
+                        <strong>{dish.name}</strong>
+                        <div className="muted small">{dish.category} · {money(sample.price)}</div>
+                      </div>
+                    </div>
+                    <div className="inline-actions">
+                      <button
+                        type="button"
+                        className="ghost-btn"
+                        disabled={idx === 0 || busy}
+                        onClick={() => {
+                          setTopKeysDraft(prev => {
+                            const next = [...prev];
+                            [next[idx - 1], next[idx]] = [next[idx], next[idx - 1]];
+                            return next;
+                          });
+                        }}
+                      >
+                        Move Up
+                      </button>
+                      <button
+                        type="button"
+                        className="ghost-btn"
+                        disabled={idx === topKeysDraft.length - 1 || busy}
+                        onClick={() => {
+                          setTopKeysDraft(prev => {
+                            const next = [...prev];
+                            [next[idx], next[idx + 1]] = [next[idx + 1], next[idx]];
+                            return next;
+                          });
+                        }}
+                      >
+                        Move Down
+                      </button>
+                      <button
+                        type="button"
+                        className="danger-btn"
+                        disabled={topKeysDraft.length <= 1 || busy}
+                        onClick={() => setTopKeysDraft(prev => prev.filter(k => k !== key))}
+                      >
+                        Remove
+                      </button>
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+
+            <div className="form-section" style={{ marginTop: 18 }}>
+              <div className="form-section-head">
+                <span className="form-section-step">+</span>
+                <div>
+                  <h3>Add Dish to Top Dishes</h3>
+                  <p>Pick any active dish from your catalog (max 8).</p>
+                </div>
+              </div>
+              <div className="catalog-filters" style={{ marginBottom: 0 }}>
+                {dishCatalogGroups
+                  .filter(d => !topKeysDraft.includes(d.itemKey) && d.variants.some(v => v.active !== false))
+                  .map(d => (
+                    <button
+                      key={d.itemKey}
+                      type="button"
+                      disabled={topKeysDraft.length >= 8 || busy}
+                      onClick={() => setTopKeysDraft(prev => (prev.length < 8 ? [...prev, d.itemKey] : prev))}
+                    >
+                      + {d.name} ({d.category})
+                    </button>
+                  ))}
+              </div>
+            </div>
+          </article>
+
+          <article className="panel-card">
+            <div className="catalog-head">
+              <div>
+                <p className="eyebrow">CUSTOMER STOREFRONT &amp; DISH PHOTOS</p>
+                <h2>Pictures Manager</h2>
+                <p className="muted small">
+                  Pick a built-in restaurant photo, paste an image URL, or upload any picture from your computer/phone.
+                </p>
+              </div>
+              <button type="button" disabled={busy} onClick={() => void saveAllImages()}>
+                Save All Pictures
+              </button>
+            </div>
+
+            <div className="picture-grid">
+              <div className="picture-card">
+                <h4>Home Hero Banner &amp; Backdrop</h4>
+                <PhotoField
+                  value={imagesDraft.hero ?? ''}
+                  fallbackUrl="/hero-craft.jpg"
+                  onChange={url => setImagesDraft(prev => ({ ...prev, hero: url }))}
+                  onError={setError}
+                />
+              </div>
+              <div className="picture-card">
+                <h4>Default Fallback Photo</h4>
+                <PhotoField
+                  value={imagesDraft.defaultItem ?? ''}
+                  fallbackUrl="/hero-craft.jpg"
+                  onChange={url => setImagesDraft(prev => ({ ...prev, defaultItem: url }))}
+                  onError={setError}
+                />
+              </div>
+              {CATEGORY_ORDER.map(cat => (
+                <div key={cat} className="picture-card">
+                  <h4>Category Cover: {cat}</h4>
+                  <PhotoField
+                    value={imagesDraft.categories?.[cat] ?? ''}
+                    fallbackUrl="/hero-craft.jpg"
+                    onChange={url =>
+                      setImagesDraft(prev => ({
+                        ...prev,
+                        categories: { ...(prev.categories ?? {}), [cat]: url }
+                      }))
+                    }
+                    onError={setError}
+                  />
+                </div>
+              ))}
+            </div>
+
+            <div className="form-section" style={{ marginTop: 18 }}>
+              <div className="form-section-head">
+                <span className="form-section-step">★</span>
+                <div>
+                  <h3>Individual Dish Pictures</h3>
+                  <p>Updates the photo across Customer Home, Menu, Dish details, and Craft bases.</p>
+                </div>
+              </div>
+              <div className="picture-grid">
+                {dishCatalogGroups.map(dish => {
+                  const firstId = String(dish.variants[0].id);
+                  const currentVal =
+                    imagesDraft.items?.[dish.itemKey]
+                    ?? imagesDraft.items?.[firstId]
+                    ?? '';
+                  const fallback = imagesDraft.categories?.[dish.category] ?? imagesDraft.defaultItem ?? '/hero-craft.jpg';
+                  return (
+                    <div key={dish.itemKey} className="picture-card">
+                      <h4>
+                        {dish.name} <span className="muted small">({dish.category})</span>
+                      </h4>
+                      <PhotoField
+                        value={currentVal}
+                        fallbackUrl={fallback}
+                        onChange={url =>
+                          setImagesDraft(prev => {
+                            const nextItems = { ...(prev.items ?? {}) };
+                            if (url) {
+                              nextItems[dish.itemKey] = url;
+                              dish.variants.forEach(v => {
+                                nextItems[String(v.id)] = url;
+                              });
+                            } else {
+                              delete nextItems[dish.itemKey];
+                              dish.variants.forEach(v => {
+                                delete nextItems[String(v.id)];
+                              });
+                            }
+                            return { ...prev, items: nextItems };
+                          })
+                        }
+                        onError={setError}
+                      />
+                    </div>
+                  );
+                })}
+              </div>
+            </div>
+
+            <div className="form-footer" style={{ marginTop: 16 }}>
+              <span className="muted small">Changes sync immediately to all connected customer screens.</span>
+              <button type="button" disabled={busy} onClick={() => void saveAllImages()}>
+                Save All Pictures
+              </button>
             </div>
           </article>
         </div>
@@ -986,7 +2000,31 @@ function AdminConsole({ token, currentUser }: { token: string; currentUser: Staf
                 <tbody>
                   {data.staff.map(acc => {
                     const isSelf = Number(acc.id) === currentUser.id;
-                    return (
+                    const regularMenu = useMemo(() => (data?.menu ?? []).filter(m => !m.craft_base), [data]);
+  const craftBases = useMemo(
+    () => (data?.menu ?? []).filter(m => Boolean(m.craft_base) || m.category === 'Pizza'),
+    [data]
+  );
+  const dishCatalogGroups = useMemo(() => {
+    const map = new Map<string, { itemKey: string; name: string; category: Category; craftBase?: CraftBaseType | null; variants: MenuVariant[] }>();
+    for (const v of data?.menu ?? []) {
+      const existing = map.get(v.item_key);
+      if (existing) {
+        existing.variants.push(v);
+      } else {
+        map.set(v.item_key, {
+          itemKey: v.item_key,
+          name: v.name,
+          category: v.category,
+          craftBase: v.craft_base,
+          variants: [v]
+        });
+      }
+    }
+    return [...map.values()];
+  }, [data]);
+
+  return (
                       <tr key={acc.id}>
                         <td>
                           {acc.name} {isSelf && <span className="muted small">(You)</span>}

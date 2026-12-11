@@ -79,14 +79,27 @@ function OptionStep({
 
 type BaseFilter = 'all' | 'wrap-sandwich' | 'burger' | 'shawarma' | 'noodles-pasta' | 'pizza' | 'plate';
 
-const ADDON_GROUPS: { title: string; match: (name: string) => boolean }[] = [
-  { title: 'Proteins', match: n => /chicken|shawarma|brisket|beef|tender/i.test(n) },
-  { title: 'Cheeses', match: n => /mozzarella|cheddar|cheese/i.test(n) },
-  { title: 'Veggies & Toppings', match: n => /avocado|chickpea|onion|pickle|arugula|tomato/i.test(n) },
-  { title: 'Sauces & Glazes', match: n => /aioli|mayo|sauce|glaze|harissa/i.test(n) }
+const ADDON_GROUPS: { section: NonNullable<MenuAddon['section']>; title: string; match: (name: string) => boolean }[] = [
+  { section: 'protein', title: 'Proteins', match: n => /chicken|shawarma|brisket|beef|tender/i.test(n) },
+  { section: 'cheese', title: 'Cheeses', match: n => /mozzarella|cheddar|cheese/i.test(n) },
+  { section: 'veggie', title: 'Veggies & Toppings', match: n => /avocado|chickpea|onion|pickle|arugula|tomato/i.test(n) },
+  { section: 'sauce', title: 'Sauces & Glazes', match: n => /aioli|mayo|sauce|glaze|harissa/i.test(n) }
 ];
 
-function addonServingGrams(name: string): number {
+function resolveAddonSection(addon: MenuAddon): NonNullable<MenuAddon['section']> {
+  if (addon.section && addon.section !== 'extra') return addon.section;
+  const hit = ADDON_GROUPS.find(g => g.match(addon.name));
+  return hit ? hit.section : 'extra';
+}
+
+function addonServingGrams(addon: MenuAddon | string): number {
+  if (typeof addon !== 'string') {
+    const sec = resolveAddonSection(addon);
+    if (sec === 'protein') return 100;
+    if (sec === 'sauce') return 30;
+    if (sec === 'cheese' || sec === 'veggie') return 50;
+  }
+  const name = typeof addon === 'string' ? addon : addon.name;
   if (/chicken|shawarma|brisket|beef|tender/i.test(name)) return 100;
   if (/aioli|mayo|sauce|glaze|harissa/i.test(name)) return 30;
   return 50;
@@ -95,7 +108,7 @@ function addonServingGrams(name: string): number {
 function groupAddons(addons: MenuAddon[]): { title: string; items: MenuAddon[] }[] {
   const used = new Set<number>();
   const groups = ADDON_GROUPS.map(g => {
-    const items = addons.filter(a => !used.has(a.id) && g.match(a.name));
+    const items = addons.filter(a => !used.has(a.id) && resolveAddonSection(a) === g.section);
     items.forEach(a => used.add(a.id));
     return { title: g.title, items };
   }).filter(g => g.items.length > 0);
@@ -109,13 +122,13 @@ const BASE_TABS: { key: BaseFilter; label: string; match: (m: MenuVariant) => bo
   {
     key: 'wrap-sandwich',
     label: 'Wrap & Sandwich',
-    match: m => m.category === 'Sandwiches' && /wrap|sandwich|melt/i.test(m.name) && !/shawarma/i.test(m.name)
+    match: m => m.craft_base === 'wrap-sandwich' || (m.category === 'Sandwiches' && /wrap|sandwich|melt/i.test(m.name) && !/shawarma/i.test(m.name) && !m.craft_base)
   },
-  { key: 'burger', label: 'Burger', match: m => /burger/i.test(m.name) },
-  { key: 'shawarma', label: 'Shawarma', match: m => /shawarma/i.test(m.name) },
-  { key: 'noodles-pasta', label: 'Noodles & Pasta', match: m => /noodle|pasta|penne/i.test(m.name) },
-  { key: 'pizza', label: 'Pizza', match: m => m.category === 'Pizza' },
-  { key: 'plate', label: 'Plate', match: m => /plate/i.test(m.name) }
+  { key: 'burger', label: 'Burger', match: m => m.craft_base === 'burger' || (!m.craft_base && /burger/i.test(m.name)) },
+  { key: 'shawarma', label: 'Shawarma', match: m => m.craft_base === 'shawarma' || (!m.craft_base && /shawarma/i.test(m.name)) },
+  { key: 'noodles-pasta', label: 'Noodles & Pasta', match: m => m.craft_base === 'noodles-pasta' || (!m.craft_base && /noodle|pasta|penne/i.test(m.name)) },
+  { key: 'pizza', label: 'Pizza', match: m => m.craft_base === 'pizza' || (!m.craft_base && m.category === 'Pizza') },
+  { key: 'plate', label: 'Plate', match: m => m.craft_base === 'plate' || (!m.craft_base && /plate/i.test(m.name)) }
 ];
 
 export function MealBuilder({ menu, addons, images, busy, onAddMeal }: Props) {
@@ -148,7 +161,7 @@ export function MealBuilder({ menu, addons, images, busy, onAddMeal }: Props) {
     for (const addon of addons) {
       const g = addonGrams[addon.id] ?? 0;
       if (g <= 0) continue;
-      const count = Math.max(1, Math.round(g / addonServingGrams(addon.name)));
+      const count = Math.max(1, Math.round(g / addonServingGrams(addon)));
       for (let i = 0; i < count; i++) list.push(addon);
     }
     return list;
@@ -189,7 +202,7 @@ export function MealBuilder({ menu, addons, images, busy, onAddMeal }: Props) {
     return addons.reduce((acc, a) => {
       const g = addonGrams[a.id] ?? 0;
       if (g <= 0) return acc;
-      const ratio = g / addonServingGrams(a.name);
+      const ratio = g / addonServingGrams(a);
       return {
         price: acc.price + Math.round(a.price * ratio),
         calories: acc.calories + Math.round(a.calories * ratio),
@@ -200,7 +213,7 @@ export function MealBuilder({ menu, addons, images, busy, onAddMeal }: Props) {
   }, [selected, addons, addonGrams]);
 
   function changeAddonAmount(addon: MenuAddon, dir: -1 | 1) {
-    const unit = addonServingGrams(addon.name);
+    const unit = addonServingGrams(addon);
     const step = addonMode === 'qty' ? unit : Math.max(15, Math.round(unit / 4));
     const maxGrams = unit * 10;
     setAddonGrams(prev => {
@@ -335,7 +348,7 @@ export function MealBuilder({ menu, addons, images, busy, onAddMeal }: Props) {
               <div className="cx-addon-group-title">{group.title}</div>
               {group.items.map(addon => {
                 const grams = addonGrams[addon.id] ?? 0;
-                const unitGrams = addonServingGrams(addon.name);
+                const unitGrams = addonServingGrams(addon);
                 const ratio = grams > 0 ? grams / unitGrams : 1;
                 const displayQty = addonMode === 'qty' ? `${Math.round((grams / unitGrams) * 10) / 10}×` : `${grams}g`;
                 return (
