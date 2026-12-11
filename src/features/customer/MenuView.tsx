@@ -7,6 +7,7 @@ import { CATEGORY_META, POPULAR_KEYS, categoryFromSlug, dishInStock, type Dish }
 type Props = {
   dishes: Dish[];
   images: MenuImages;
+  topDishKeys?: string[];
   categorySlug?: string;
   cart: CartLine[];
   locked: boolean;
@@ -18,6 +19,7 @@ type Props = {
 function DishRow({
   dish,
   images,
+  popularSet,
   cart,
   locked,
   go,
@@ -26,6 +28,7 @@ function DishRow({
 }: {
   dish: Dish;
   images: MenuImages;
+  popularSet: Set<string>;
   cart: CartLine[];
   locked: boolean;
   go: (path: string) => void;
@@ -51,7 +54,7 @@ function DishRow({
       <div className="cx-dish-info">
         <div className="cx-tags">
           {!inStock && <span className="cx-tag out">Out of stock</span>}
-          {POPULAR_KEYS.has(dish.itemKey) && <span className="cx-tag hot">Popular</span>}
+          {popularSet.has(dish.itemKey) && <span className="cx-tag hot">Popular</span>}
         </div>
         <h3>{dish.name}</h3>
         <p className="cx-kcal">
@@ -94,7 +97,8 @@ function DishRow({
   );
 }
 
-export function MenuView({ dishes, images, categorySlug, cart, locked, go, onQuickAdd, onChangeLine }: Props) {
+export function MenuView({ dishes, images, topDishKeys, categorySlug, cart, locked, go, onQuickAdd, onChangeLine }: Props) {
+  const popularSet = topDishKeys && topDishKeys.length > 0 ? new Set(topDishKeys) : POPULAR_KEYS;
   const initialCat = categoryFromSlug(categorySlug);
   const [activeSlug, setActiveSlug] = useState<string>(initialCat?.slug ?? CATEGORY_META[0].slug);
   const sectionRefs = useRef<Record<string, HTMLDivElement | null>>({});
@@ -193,6 +197,7 @@ export function MenuView({ dishes, images, categorySlug, cart, locked, go, onQui
                   key={dish.itemKey}
                   dish={dish}
                   images={images}
+                  popularSet={popularSet}
                   cart={cart}
                   locked={locked}
                   go={go}

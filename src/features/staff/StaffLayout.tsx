@@ -114,7 +114,7 @@ export function StaffLayout({ requiredRole, title, subtitle, onNavigate, childre
           <div>
             <p className="eyebrow">DINECRAFT {requiredRole.toUpperCase()}</p>
             <h1>{title}</h1>
-            <p className="hero-copy">{subtitle}</p>
+            {subtitle && <p className="hero-copy">{subtitle}</p>}
           </div>
         </section>
 

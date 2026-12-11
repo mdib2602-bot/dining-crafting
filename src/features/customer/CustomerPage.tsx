@@ -447,6 +447,7 @@ export function CustomerPage({ tableCode, subView, onNavigate }: Props) {
           <MenuView
             dishes={dishes}
             images={images}
+            topDishKeys={topDishKeys}
             categorySlug={subView.category}
             cart={cart}
             locked={orderingLocked}

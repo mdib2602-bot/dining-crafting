@@ -608,8 +608,19 @@ describe('DineCraft Approved QR & Dining Session Acceptance Tests', () => {
       body: { name: 'Grilled Halloumi Strip', section: 'protein', price: 4500, calories: 145, proteinG: 15, fiberG: 0, active: true }
     })).status, 204);
 
-    // Change Customer Dashboard Top Dishes
-    const desiredTop = ['pepperoni-pizza', 'brisket-melt', 'margherita-pizza'];
+    // Change Customer Dashboard Top Dishes (unlimited choices, e.g. 10 dishes)
+    const desiredTop = [
+      'pepperoni-pizza',
+      'brisket-melt',
+      'margherita-pizza',
+      'chicken-sandwich',
+      'crispy-fries',
+      'halloumi-bites',
+      'garlic-focaccia',
+      'herb-salad',
+      'mint-lemonade',
+      'peach-iced-tea'
+    ];
     const topRes = await api('/api/admin/top-dishes', {
       method: 'PUT', token: adminToken,
       body: { itemKeys: desiredTop }

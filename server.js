@@ -1566,8 +1566,8 @@ app.put('/api/admin/top-dishes', requireRole('admin'), async (req, res) => {
       unique.push(clean);
     }
   }
-  if (unique.length < 1 || unique.length > 8) {
-    fail(400, 'Choose between 1 and 8 top dishes for the customer dashboard.');
+  if (unique.length < 1) {
+    fail(400, 'Choose at least 1 top dish for the customer dashboard.');
   }
   const { rows } = await db.query(
     'SELECT DISTINCT item_key FROM menu_variants WHERE active = true AND item_key = ANY($1::text[])',

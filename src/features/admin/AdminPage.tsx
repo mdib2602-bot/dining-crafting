@@ -804,9 +804,6 @@ function AdminConsole({
               <div>
                 <p className="eyebrow">PAGE 1 OF 2 · MAIN MENU</p>
                 <h2>Main Menu Dishes &amp; Portion Sizes</h2>
-                <p className="muted small">
-                  Add and organize regular dishes for Customer Browse Menu. Looking for Craft bases, 6 styles, or proteins?
-                </p>
               </div>
               <button type="button" className="ghost-btn" onClick={() => openAdminPage('craft')}>
                 Switch to Page 2: Craft Menu &rarr;
@@ -817,16 +814,12 @@ function AdminConsole({
           <article className="panel-card">
             <p className="eyebrow">ADD MAIN MENU ITEM</p>
             <h2>New dish or portion size</h2>
-            <p className="muted small">
-              Organized into 3 simple steps: dish identity &amp; pricing, nutrition macros, and kitchen prep settings.
-            </p>
             <form className="form-sections" onSubmit={e => void createMenuItem(e)}>
               <div className="form-section">
                 <div className="form-section-head">
                   <span className="form-section-step">1</span>
                   <div>
                     <h3>Dish, Category &amp; Price</h3>
-                    <p>Choose which category &amp; menu section this item belongs to, plus its portion size and selling price.</p>
                   </div>
                 </div>
                 <div className="form-grid">
@@ -915,7 +908,6 @@ function AdminConsole({
                   <span className="form-section-step">2</span>
                   <div>
                     <h3>Nutrition Profile</h3>
-                    <p>Values shown live on customer cards and inside Craft Your Meal.</p>
                   </div>
                 </div>
                 <div className="form-grid">
@@ -939,32 +931,25 @@ function AdminConsole({
                   <span className="form-section-step">3</span>
                   <div>
                     <h3>Kitchen Prep &amp; Opening Stock</h3>
-                    <p>Used to estimate order ready times and track available portions.</p>
                   </div>
                 </div>
                 <div className="form-grid">
                   <label>
                     Prep time (minutes)
                     <input type="number" min="1" max="180" value={newMinutes} required onChange={e => setNewMinutes(e.target.value)} />
-                    <span className="field-hint">Base time for one kitchen batch</span>
                   </label>
                   <label>
                     Batch capacity
                     <input type="number" min="1" max="100" value={newCapacity} required onChange={e => setNewCapacity(e.target.value)} />
-                    <span className="field-hint">Portions cooked together per batch</span>
                   </label>
                   <label>
                     Initial kitchen stock
                     <input type="number" min="0" max="10000" value={newStock} required onChange={e => setNewStock(e.target.value)} />
-                    <span className="field-hint">Ready portions available now</span>
                   </label>
                 </div>
               </div>
 
               <div className="form-footer">
-                <span className="muted small">
-                  Will be added under <strong>{newCategory}</strong> · <strong>{SECTION_ORDER.find(s => s.role === newMealRole)?.label}</strong>
-                </span>
                 <button type="submit" disabled={busy}>
                   Add menu variant
                 </button>
@@ -1138,7 +1123,6 @@ function AdminConsole({
               <div>
                 <p className="eyebrow">MENU CATALOG BY CATEGORY &amp; SECTION</p>
                 <h2>Menu dishes ({regularMenu.length} variants)</h2>
-                <p className="muted small">Craft-only bases are organized separately in the Craft Your Meal tab.</p>
               </div>
               <label className="small">
                 Section:{' '}
@@ -1257,9 +1241,6 @@ function AdminConsole({
               <div>
                 <p className="eyebrow">PAGE 2 OF 2 · CRAFT MENU</p>
                 <h2>Craft Your Meal — 6 Base Styles &amp; Ingredients</h2>
-                <p className="muted small">
-                  Manage everything customers see inside Craft Your Meal (Wrap &amp; Sandwich, Burger, Shawarma, Noodles &amp; Pasta, Pizza, Plate + Proteins &amp; Add-ons).
-                </p>
               </div>
               <button type="button" className="ghost-btn" onClick={() => openAdminPage('menu')}>
                 &larr; Switch to Page 1: Main Menu
@@ -1390,9 +1371,6 @@ function AdminConsole({
           <article className="panel-card">
             <p className="eyebrow">CRAFT SECTION · STEP 1 BASES</p>
             <h2>Add Craft Base (Wrap, Burger, Shawarma, Pasta, Pizza, Plate)</h2>
-            <p className="muted small">
-              Craft bases appear inside Customer &rarr; Craft Your Meal under Step 1.
-            </p>
             <form className="form-sections" onSubmit={e => void createCraftBase(e)}>
               <div className="form-section">
                 <div className="form-section-head">
@@ -1496,9 +1474,6 @@ function AdminConsole({
               </div>
 
               <div className="form-footer">
-                <span className="muted small">
-                  Appears in Craft &rarr; <strong>{CRAFT_STYLE_OPTIONS.find(s => s.type === craftStyle)?.label}</strong>
-                </span>
                 <button type="submit" disabled={busy}>
                   Add Craft base
                 </button>
@@ -1815,9 +1790,6 @@ function AdminConsole({
               <div>
                 <p className="eyebrow">CUSTOMER DASHBOARD · POPULAR RIGHT NOW</p>
                 <h2>Top Dishes ({topKeysDraft.length} selected)</h2>
-                <p className="muted small">
-                  Choose 1 to 8 featured dishes shown on the customer Home card switcher and set their order.
-                </p>
               </div>
               <button type="button" disabled={busy || topKeysDraft.length === 0} onClick={() => void saveTopDishes()}>
                 Save Top Dishes
@@ -1887,7 +1859,6 @@ function AdminConsole({
                 <span className="form-section-step">+</span>
                 <div>
                   <h3>Add Dish to Top Dishes</h3>
-                  <p>Pick any active dish from your catalog (max 8).</p>
                 </div>
               </div>
               <div className="catalog-filters" style={{ marginBottom: 0 }}>
@@ -1897,8 +1868,8 @@ function AdminConsole({
                     <button
                       key={d.itemKey}
                       type="button"
-                      disabled={topKeysDraft.length >= 8 || busy}
-                      onClick={() => setTopKeysDraft(prev => (prev.length < 8 ? [...prev, d.itemKey] : prev))}
+                      disabled={busy}
+                      onClick={() => setTopKeysDraft(prev => [...prev, d.itemKey])}
                     >
                       + {d.name} ({d.category})
                     </button>
@@ -1912,9 +1883,6 @@ function AdminConsole({
               <div>
                 <p className="eyebrow">CUSTOMER STOREFRONT &amp; DISH PHOTOS</p>
                 <h2>Pictures Manager</h2>
-                <p className="muted small">
-                  Pick a built-in restaurant photo, paste an image URL, or upload any picture from your computer/phone.
-                </p>
               </div>
               <button type="button" disabled={busy} onClick={() => void saveAllImages()}>
                 Save All Pictures
@@ -1963,7 +1931,6 @@ function AdminConsole({
                 <span className="form-section-step">★</span>
                 <div>
                   <h3>Individual Dish Pictures</h3>
-                  <p>Updates the photo across Customer Home, Menu, Dish details, and Craft bases.</p>
                 </div>
               </div>
               <div className="picture-grid">
@@ -2008,7 +1975,6 @@ function AdminConsole({
             </div>
 
             <div className="form-footer" style={{ marginTop: 16 }}>
-              <span className="muted small">Changes sync immediately to all connected customer screens.</span>
               <button type="button" disabled={busy} onClick={() => void saveAllImages()}>
                 Save All Pictures
               </button>
@@ -2079,9 +2045,6 @@ function AdminConsole({
           <article className="panel-card">
             <p className="eyebrow">ADD STAFF ACCOUNT</p>
             <h2>Create role-scoped login</h2>
-            <p className="muted small">
-              Restrictions: username 3–30 chars (<code>a-z</code>, <code>0-9</code>, <code>. _ -</code>); passcode 6–64 chars with letters &amp; numbers, no spaces, and cannot match the username.
-            </p>
             <form className="form-grid" onSubmit={e => void createStaff(e)}>
               <label>
                 Full name
@@ -2359,7 +2322,7 @@ export function AdminPage({ initialTab = 'menu', onNavigate }: { initialTab?: Ad
     <StaffLayout
       requiredRole="admin"
       title="Menu, QR & Staff Admin"
-      subtitle="Manage Main Menu items, Craft Menu bases & proteins, Top Dishes & Pictures, scannable table QR codes, and staff accounts."
+      subtitle=""
       onNavigate={onNavigate}
     >
       {({ token, user }) => <AdminConsole token={token} currentUser={user} initialTab={initialTab} onNavigate={onNavigate} />}

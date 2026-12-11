@@ -20,8 +20,7 @@ export function HomeView({ tableLabel, images, dishes, topDishKeys, hasSession, 
       ? topDishKeys
           .map(key => dishes.find(d => d.itemKey === key))
           .filter((d): d is Dish => Boolean(d))
-          .slice(0, 8)
-      : dishes.filter(d => POPULAR_KEYS.has(d.itemKey)).slice(0, 6);
+      : dishes.filter(d => POPULAR_KEYS.has(d.itemKey));
   const heroImage = images.hero ?? '/hero-craft.jpg';
   const [popIndex, setPopIndex] = useState(0);
   const [turnDir, setTurnDir] = useState<'next' | 'prev'>('next');
