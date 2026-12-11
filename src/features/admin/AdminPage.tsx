@@ -295,6 +295,7 @@ function AdminConsole({
   const [newPinTop, setNewPinTop] = useState(false);
 
   // Craft section forms (separate Craft tab)
+  const [craftSectionTab, setCraftSectionTab] = useState<'bases' | 'ingredients'>('bases');
   const [craftStyle, setCraftStyle] = useState<CraftBaseType>('wrap-sandwich');
   const [craftName, setCraftName] = useState('');
   const [craftSize, setCraftSize] = useState('Regular');
@@ -1240,7 +1241,26 @@ function AdminConsole({
         </div>
       ) : tab === 'craft' ? (
         <div className="stack">
-          {editing && (
+          <div className="catalog-filters" role="tablist" aria-label="Craft menu sections" style={{ marginBottom: 0 }}>
+            <button
+              type="button"
+              aria-pressed={craftSectionTab === 'bases'}
+              onClick={() => setCraftSectionTab('bases')}
+            >
+              Craft Bases ({craftBases.length})
+            </button>
+            <button
+              type="button"
+              aria-pressed={craftSectionTab === 'ingredients'}
+              onClick={() => setCraftSectionTab('ingredients')}
+            >
+              Proteins &amp; Ingredients ({data.addons?.length ?? 0})
+            </button>
+          </div>
+
+          {craftSectionTab === 'bases' ? (
+            <>
+              {editing && (
             <article className="panel-card alert-panel">
               <p className="eyebrow">EDITING CRAFT BASE #{editing.id}</p>
               <h2>
@@ -1585,8 +1605,10 @@ function AdminConsole({
               })}
             </div>
           </article>
-
-          <article className="panel-card">
+            </>
+          ) : (
+            <>
+              <article className="panel-card">
             <p className="eyebrow">CRAFT SECTION · STEP 2 INGREDIENTS</p>
             <h2>Add Protein, Cheese, Veggie or Sauce</h2>
             <form className="form-grid" onSubmit={e => void createAddon(e)}>
@@ -1799,6 +1821,8 @@ function AdminConsole({
               })}
             </div>
           </article>
+            </>
+          )}
         </div>
       ) : tab === 'showcase' ? (
         <div className="stack">
