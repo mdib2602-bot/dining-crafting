@@ -44,6 +44,7 @@ CREATE TABLE staff_accounts (
   role text NOT NULL CHECK (role IN ('kitchen', 'cashier', 'admin', 'administration')),
   passcode_hash text NOT NULL,
   active boolean NOT NULL DEFAULT true,
+  deleted_at timestamptz,
   created_at timestamptz NOT NULL DEFAULT now()
 );
 

@@ -195,10 +195,20 @@ export type AdminStaffAccount = {
   created_at: string;
 };
 
+export type ArchivedStaffAccount = {
+  id: string;
+  name: string;
+  username: string;
+  role: StaffRole;
+  deleted_at: string;
+  created_at: string;
+};
+
 export type AdminOverview = {
   menu: MenuVariant[];
   tables: AdminTable[];
   staff: AdminStaffAccount[];
+  archivedStaff?: ArchivedStaffAccount[];
 };
 
 export type InventoryItem = {

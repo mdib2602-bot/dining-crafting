@@ -523,6 +523,31 @@ describe('DineCraft Approved QR & Dining Session Acceptance Tests', () => {
       method: 'PATCH', token: adminToken, body: { label: table2.label, active: false }
     })).status, 409);
 
+    // Admin cannot delete own active admin account
+    assert.equal((await api(`/api/admin/staff/${adminRow.id}`, {
+      method: 'DELETE', token: adminToken
+    })).status, 409);
+
+    // Soft-delete mahmoud111: disappears from active staff, remains in archivedStaff DB records, blocks access immediately
+    const mahmoudRow = overview.staff.find(s => s.username === 'mahmoud111');
+    assert.equal((await api(`/api/admin/staff/${mahmoudRow.id}`, {
+      method: 'DELETE', token: adminToken
+    })).status, 204);
+    const afterDeleteOverview = (await api('/api/admin/overview', { token: adminToken })).data;
+    assert.equal(afterDeleteOverview.staff.some(s => s.username === 'mahmoud111'), false);
+    const archivedRow = afterDeleteOverview.archivedStaff.find(s => s.username === 'mahmoud111');
+    assert.ok(archivedRow && archivedRow.deleted_at);
+    assert.equal((await api('/api/cashier/tables', { token: newCashierToken })).status, 401);
+    assert.equal((await api('/api/staff/login', {
+      method: 'POST', body: { username: 'mahmoud111', passcode: 'Cashier123' }
+    })).status, 401);
+
+    // Restore soft-deleted account brings it back cleanly
+    assert.equal((await api(`/api/admin/staff/${mahmoudRow.id}/restore`, {
+      method: 'POST', token: adminToken
+    })).status, 204);
+    await login('mahmoud111', 'Cashier123');
+
     // Brute-force login restriction: 5 failures -> 6th attempt returns 429
     for (let i = 0; i < 5; i += 1) {
       assert.equal((await api('/api/staff/login', {

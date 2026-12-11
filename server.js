@@ -80,6 +80,7 @@ function createDatabase(connectionString) {
           await pool.query(readFileSync(new URL('./kitchen.sql', import.meta.url), 'utf8'));
           console.log('Initialized PostgreSQL database from schema.sql and kitchen.sql');
         }
+        await pool.query('ALTER TABLE staff_accounts ADD COLUMN IF NOT EXISTS deleted_at timestamptz');
         await pool.query(CRAFT_ADDONS_SQL);
         await pool.query(CRAFT_BASES_SQL);
       },
@@ -152,6 +153,7 @@ function createDatabase(connectionString) {
         ALTER TABLE orders ADD COLUMN IF NOT EXISTS qr_token text;
         ALTER TABLE orders ADD COLUMN IF NOT EXISTS device_id text NOT NULL DEFAULT '';
         ALTER TABLE order_items ADD COLUMN IF NOT EXISTS addons_summary text NOT NULL DEFAULT '';
+        ALTER TABLE staff_accounts ADD COLUMN IF NOT EXISTS deleted_at timestamptz;
         ALTER TABLE menu_variants ADD COLUMN IF NOT EXISTS unit_cost_minor integer NOT NULL DEFAULT 0;
         UPDATE menu_variants SET unit_cost_minor = ROUND(price * 0.35) WHERE unit_cost_minor = 0;
         ALTER TABLE payments DROP CONSTRAINT IF EXISTS payments_method_check;
@@ -299,10 +301,10 @@ async function authenticateToken(token) {
   const claims = verifyToken(token);
   if (!claims) return null;
   const { rows: [account] } = await db.query(
-    'SELECT id, name, username, role, active FROM staff_accounts WHERE id = $1',
+    'SELECT id, name, username, role, active, deleted_at FROM staff_accounts WHERE id = $1',
     [claims.id]
   );
-  if (!account || !account.active || account.role !== claims.role) return null;
+  if (!account || !account.active || account.deleted_at || account.role !== claims.role) return null;
   return account;
 }
 
@@ -486,10 +488,10 @@ app.post('/api/staff/login', async (req, res) => {
   checkLoginThrottle(throttleKey);
 
   const { rows: [account] } = await db.query(
-    'SELECT id, name, username, role, passcode_hash, active FROM staff_accounts WHERE LOWER(username) = LOWER($1)',
+    'SELECT id, name, username, role, passcode_hash, active, deleted_at FROM staff_accounts WHERE LOWER(username) = LOWER($1)',
     [cleanUsername]
   );
-  if (!account || !account.active || !verifyPasscode(passcode, account.passcode_hash)) {
+  if (!account || account.deleted_at || !account.active || !verifyPasscode(passcode, account.passcode_hash)) {
     recordLoginFailure(throttleKey);
     fail(401, 'Invalid username or passcode.');
   }
@@ -1271,15 +1273,17 @@ app.get('/api/cashier/history', requireRole('cashier'), async (_, res) => {
 /* ---------------- Admin Endpoints ---------------- */
 
 app.get('/api/admin/overview', requireRole('admin'), async (_, res) => {
-  const [menuRes, tablesRes, staffRes] = await Promise.all([
-    db.query('SELECT * FROM menu_variants ORDER BY id'),
+  const [menuRes, tablesRes, staffRes, archivedStaffRes] = await Promise.all([
+    db.query('SELECT * FROM menu_variants ORDER BY category, meal_role, name, price, id'),
     db.query('SELECT id, label, qr_slug, current_qr_token, qr_rotated_at, active FROM dining_tables ORDER BY id'),
-    db.query('SELECT id, name, username, role, active, created_at FROM staff_accounts ORDER BY id')
+    db.query('SELECT id, name, username, role, active, created_at FROM staff_accounts WHERE deleted_at IS NULL ORDER BY id'),
+    db.query('SELECT id, name, username, role, deleted_at, created_at FROM staff_accounts WHERE deleted_at IS NOT NULL ORDER BY deleted_at DESC, id DESC')
   ]);
   res.json({
     menu: menuRes.rows,
     tables: tablesRes.rows.map(t => ({ ...t, id: String(t.id) })),
-    staff: staffRes.rows.map(s => ({ ...s, id: String(s.id) }))
+    staff: staffRes.rows.map(s => ({ ...s, id: String(s.id) })),
+    archivedStaff: archivedStaffRes.rows.map(s => ({ ...s, id: String(s.id) }))
   });
 });
 
@@ -1487,7 +1491,7 @@ app.post('/api/admin/staff', requireRole('admin'), async (req, res) => {
       [cleanName, cleanUsername, role, hashPasscode(passcode)]
     );
   } catch (err) {
-    if (err.code === '23505') fail(409, 'Username already exists.');
+    if (err.code === '23505') fail(409, 'Username already exists (including archived accounts kept in the database).');
     throw err;
   }
   emitStaff('admin');
@@ -1502,8 +1506,9 @@ app.patch('/api/admin/staff/:id', requireRole('admin'), async (req, res) => {
     fail(400, 'Invalid role or active state.');
   }
   await transaction(async client => {
-    const { rows: [target] } = await client.query('SELECT id, username, role, active FROM staff_accounts WHERE id = $1 FOR UPDATE', [req.params.id]);
+    const { rows: [target] } = await client.query('SELECT id, username, role, active, deleted_at FROM staff_accounts WHERE id = $1 FOR UPDATE', [req.params.id]);
     if (!target) fail(404, 'Staff account not found.');
+    if (target.deleted_at) fail(409, 'This account is archived in the database. Restore it before editing.');
     if (Number(target.id) === Number(req.staff.id)) {
       if (!active) fail(409, 'You cannot disable your own active admin account.');
       if (role !== 'admin') fail(409, 'You cannot change your own admin role while signed in.');
@@ -1526,6 +1531,54 @@ app.patch('/api/admin/staff/:id', requireRole('admin'), async (req, res) => {
         [req.params.id, role, active]
       );
     }
+  });
+  emitStaff('admin');
+  emitStaff('administration');
+  res.sendStatus(204);
+});
+
+app.delete('/api/admin/staff/:id', requireRole('admin'), async (req, res) => {
+  if (!/^\d+$/.test(req.params.id)) fail(400, 'Invalid staff id.');
+  await transaction(async client => {
+    const { rows: [target] } = await client.query(
+      'SELECT id, role, active, deleted_at FROM staff_accounts WHERE id = $1 FOR UPDATE',
+      [req.params.id]
+    );
+    if (!target) fail(404, 'Staff account not found.');
+    if (target.deleted_at) fail(409, 'Staff account is already deleted.');
+    if (Number(target.id) === Number(req.staff.id)) {
+      fail(409, 'You cannot delete your own active admin account.');
+    }
+    if (target.role === 'admin' && target.active) {
+      const { rows: [countRow] } = await client.query(
+        "SELECT COUNT(*)::int AS cnt FROM staff_accounts WHERE role = 'admin' AND active = true AND deleted_at IS NULL"
+      );
+      if (countRow.cnt <= 1) fail(409, 'Keep at least one active admin account.');
+    }
+    // Soft delete: disables login access while keeping the staff record in the database.
+    await client.query(
+      'UPDATE staff_accounts SET active = false, deleted_at = now() WHERE id = $1',
+      [target.id]
+    );
+  });
+  emitStaff('admin');
+  emitStaff('administration');
+  res.sendStatus(204);
+});
+
+app.post('/api/admin/staff/:id/restore', requireRole('admin'), async (req, res) => {
+  if (!/^\d+$/.test(req.params.id)) fail(400, 'Invalid staff id.');
+  await transaction(async client => {
+    const { rows: [target] } = await client.query(
+      'SELECT id, deleted_at FROM staff_accounts WHERE id = $1 FOR UPDATE',
+      [req.params.id]
+    );
+    if (!target) fail(404, 'Staff account not found.');
+    if (!target.deleted_at) fail(409, 'Staff account is not deleted.');
+    await client.query(
+      'UPDATE staff_accounts SET deleted_at = NULL, active = true WHERE id = $1',
+      [target.id]
+    );
   });
   emitStaff('admin');
   emitStaff('administration');
@@ -1579,7 +1632,7 @@ app.get('/api/administration/overview', requireRole('administration'), async (_,
        ORDER BY a.id DESC
        LIMIT 60`
     ),
-    db.query('SELECT id, name, username, role, active FROM staff_accounts WHERE active = true ORDER BY id'),
+    db.query('SELECT id, name, username, role, active FROM staff_accounts WHERE active = true AND deleted_at IS NULL ORDER BY id'),
     db.query(
       `SELECT r.id, r.rating, r.food_rating, r.service_rating, r.comment, r.status, r.created_at,
               t.label AS table_label

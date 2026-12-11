@@ -69,6 +69,23 @@ function TableQrCard({
   );
 }
 
+const CATEGORY_ORDER: Category[] = ['Pizza', 'Sandwiches', 'Appetizers', 'Sides', 'Drinks'];
+
+const SECTION_ORDER: { role: MealRole; label: string }[] = [
+  { role: 'main', label: 'Main Dishes' },
+  { role: 'extra', label: 'Appetizers & Extras' },
+  { role: 'side', label: 'Sides' },
+  { role: 'drink', label: 'Drinks' }
+];
+
+const DEFAULT_SLOT_FOR_CATEGORY: Record<Category, MealRole> = {
+  Pizza: 'main',
+  Sandwiches: 'main',
+  Appetizers: 'extra',
+  Sides: 'side',
+  Drinks: 'drink'
+};
+
 function validatePasscodeClient(passcode: string, username = ''): string | null {
   if (passcode.length < 6 || passcode.length > 64) {
     return 'Passcode must be between 6 and 64 characters.';
@@ -114,6 +131,10 @@ function AdminConsole({ token, currentUser }: { token: string; currentUser: Staf
   const [tableLabel, setTableLabel] = useState('');
   const [tableSlug, setTableSlug] = useState('');
 
+  // Menu catalog filters
+  const [catalogCategory, setCatalogCategory] = useState<'all' | Category>('all');
+  const [catalogSection, setCatalogSection] = useState<'all' | MealRole>('all');
+
   // New staff form
   const [staffName, setStaffName] = useState('');
   const [staffUser, setStaffUser] = useState('');
@@ -121,6 +142,8 @@ function AdminConsole({ token, currentUser }: { token: string; currentUser: Staf
   const [staffPasscode, setStaffPasscode] = useState('');
   const [resetTarget, setResetTarget] = useState<{ id: string; username: string; role: StaffRole; active: boolean } | null>(null);
   const [resetPasscode, setResetPasscode] = useState('');
+  const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
+  const [showArchived, setShowArchived] = useState(false);
 
   const loadOverview = useCallback(async () => {
     setError('');
@@ -317,6 +340,43 @@ function AdminConsole({ token, currentUser }: { token: string; currentUser: Staf
     }
   }
 
+  async function softDeleteStaff(id: string, username: string) {
+    setBusy(true);
+    setError('');
+    setNotice('');
+    try {
+      await apiFetch<void>(`/api/admin/staff/${id}`, {
+        method: 'DELETE',
+        token
+      });
+      setConfirmDeleteId(null);
+      setNotice(`Deleted @${username} from active accounts (record remains preserved in database).`);
+      await loadOverview();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Could not delete staff account.');
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function restoreStaff(id: string, username: string) {
+    setBusy(true);
+    setError('');
+    setNotice('');
+    try {
+      await apiFetch<void>(`/api/admin/staff/${id}/restore`, {
+        method: 'POST',
+        token
+      });
+      setNotice(`Restored @${username} back to active accounts.`);
+      await loadOverview();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Could not restore staff account.');
+    } finally {
+      setBusy(false);
+    }
+  }
+
   return (
     <>
       {error && (
@@ -357,69 +417,149 @@ function AdminConsole({ token, currentUser }: { token: string; currentUser: Staf
           <article className="panel-card">
             <p className="eyebrow">ADD MENU VARIANT</p>
             <h2>New dish or portion size</h2>
-            <form className="form-grid" onSubmit={e => void createMenuItem(e)}>
-              <label>
-                Name
-                <input value={newName} required onChange={e => setNewName(e.target.value)} placeholder="Truffle Mushroom Pizza" />
-              </label>
-              <label>
-                Category
-                <select value={newCategory} onChange={e => setNewCategory(e.target.value as Category)}>
-                  <option value="Pizza">Pizza</option>
-                  <option value="Sandwiches">Sandwiches</option>
-                  <option value="Appetizers">Appetizers</option>
-                  <option value="Sides">Sides</option>
-                  <option value="Drinks">Drinks</option>
-                </select>
-              </label>
-              <label>
-                Meal slot
-                <select value={newMealRole} onChange={e => setNewMealRole(e.target.value as MealRole)}>
-                  <option value="main">Main</option>
-                  <option value="side">Side</option>
-                  <option value="drink">Drink</option>
-                  <option value="extra">Appetizer / Extra</option>
-                </select>
-              </label>
-              <label>
-                Size
-                <input value={newSize} required onChange={e => setNewSize(e.target.value)} />
-              </label>
-              <label>
-                Price (TRY)
-                <input type="number" step="0.01" min="0" value={newPriceTry} required onChange={e => setNewPriceTry(e.target.value)} />
-              </label>
-              <label>
-                Calories (kcal)
-                <input type="number" min="0" value={newCal} required onChange={e => setNewCal(e.target.value)} />
-              </label>
-              <label>
-                Protein (g)
-                <input type="number" min="0" value={newProt} required onChange={e => setNewProt(e.target.value)} />
-              </label>
-              <label>
-                Fiber (g)
-                <input type="number" min="0" value={newFiber} required onChange={e => setNewFiber(e.target.value)} />
-              </label>
-              <label>
-                Prep minutes
-                <input type="number" min="1" value={newMinutes} required onChange={e => setNewMinutes(e.target.value)} />
-              </label>
-              <label>
-                Batch capacity
-                <input type="number" min="1" value={newCapacity} required onChange={e => setNewCapacity(e.target.value)} />
-              </label>
-              <label>
-                Initial kitchen stock
-                <input type="number" min="0" value={newStock} required onChange={e => setNewStock(e.target.value)} />
-              </label>
-              <label className="span-2">
-                Description
-                <input value={newDesc} onChange={e => setNewDesc(e.target.value)} placeholder="Short menu description" />
-              </label>
-              <button type="submit" disabled={busy}>
-                Add menu variant
-              </button>
+            <p className="muted small">
+              Organized into 3 simple steps: dish identity &amp; pricing, nutrition macros, and kitchen prep settings.
+            </p>
+            <form className="form-sections" onSubmit={e => void createMenuItem(e)}>
+              <div className="form-section">
+                <div className="form-section-head">
+                  <span className="form-section-step">1</span>
+                  <div>
+                    <h3>Dish, Category &amp; Price</h3>
+                    <p>Choose which category &amp; menu section this item belongs to, plus its portion size and selling price.</p>
+                  </div>
+                </div>
+                <div className="form-grid">
+                  <label>
+                    Dish name
+                    <input
+                      value={newName}
+                      minLength={2}
+                      maxLength={80}
+                      required
+                      onChange={e => setNewName(e.target.value)}
+                      placeholder="Truffle Mushroom Pizza"
+                    />
+                  </label>
+                  <label>
+                    Category
+                    <select
+                      value={newCategory}
+                      onChange={e => {
+                        const cat = e.target.value as Category;
+                        setNewCategory(cat);
+                        setNewMealRole(DEFAULT_SLOT_FOR_CATEGORY[cat]);
+                      }}
+                    >
+                      <option value="Pizza">Pizza</option>
+                      <option value="Sandwiches">Sandwiches</option>
+                      <option value="Appetizers">Appetizers</option>
+                      <option value="Sides">Sides</option>
+                      <option value="Drinks">Drinks</option>
+                    </select>
+                  </label>
+                  <label>
+                    Menu section
+                    <select value={newMealRole} onChange={e => setNewMealRole(e.target.value as MealRole)}>
+                      <option value="main">Main Dishes</option>
+                      <option value="extra">Appetizers &amp; Extras</option>
+                      <option value="side">Sides</option>
+                      <option value="drink">Drinks</option>
+                    </select>
+                  </label>
+                  <label>
+                    Portion / Size
+                    <input
+                      value={newSize}
+                      maxLength={30}
+                      required
+                      onChange={e => setNewSize(e.target.value)}
+                      placeholder="Regular / Medium / Large"
+                    />
+                  </label>
+                  <label>
+                    Price (TRY)
+                    <input
+                      type="number"
+                      step="0.01"
+                      min="0"
+                      max="100000"
+                      value={newPriceTry}
+                      required
+                      onChange={e => setNewPriceTry(e.target.value)}
+                    />
+                  </label>
+                  <label className="span-2">
+                    Short description
+                    <input
+                      value={newDesc}
+                      maxLength={240}
+                      onChange={e => setNewDesc(e.target.value)}
+                      placeholder="Short menu description shown to guests"
+                    />
+                  </label>
+                </div>
+              </div>
+
+              <div className="form-section">
+                <div className="form-section-head">
+                  <span className="form-section-step">2</span>
+                  <div>
+                    <h3>Nutrition Profile</h3>
+                    <p>Values shown live on customer cards and inside Craft Your Meal.</p>
+                  </div>
+                </div>
+                <div className="form-grid">
+                  <label>
+                    Calories (kcal)
+                    <input type="number" min="0" max="10000" value={newCal} required onChange={e => setNewCal(e.target.value)} />
+                  </label>
+                  <label>
+                    Protein (g)
+                    <input type="number" min="0" max="500" value={newProt} required onChange={e => setNewProt(e.target.value)} />
+                  </label>
+                  <label>
+                    Fiber (g)
+                    <input type="number" min="0" max="200" value={newFiber} required onChange={e => setNewFiber(e.target.value)} />
+                  </label>
+                </div>
+              </div>
+
+              <div className="form-section">
+                <div className="form-section-head">
+                  <span className="form-section-step">3</span>
+                  <div>
+                    <h3>Kitchen Prep &amp; Opening Stock</h3>
+                    <p>Used to estimate order ready times and track available portions.</p>
+                  </div>
+                </div>
+                <div className="form-grid">
+                  <label>
+                    Prep time (minutes)
+                    <input type="number" min="1" max="180" value={newMinutes} required onChange={e => setNewMinutes(e.target.value)} />
+                    <span className="field-hint">Base time for one kitchen batch</span>
+                  </label>
+                  <label>
+                    Batch capacity
+                    <input type="number" min="1" max="100" value={newCapacity} required onChange={e => setNewCapacity(e.target.value)} />
+                    <span className="field-hint">Portions cooked together per batch</span>
+                  </label>
+                  <label>
+                    Initial kitchen stock
+                    <input type="number" min="0" max="10000" value={newStock} required onChange={e => setNewStock(e.target.value)} />
+                    <span className="field-hint">Ready portions available now</span>
+                  </label>
+                </div>
+              </div>
+
+              <div className="form-footer">
+                <span className="muted small">
+                  Will be added under <strong>{newCategory}</strong> · <strong>{SECTION_ORDER.find(s => s.role === newMealRole)?.label}</strong>
+                </span>
+                <button type="submit" disabled={busy}>
+                  Add menu variant
+                </button>
+              </div>
             </form>
           </article>
 
@@ -429,95 +569,140 @@ function AdminConsole({ token, currentUser }: { token: string; currentUser: Staf
               <h2>
                 {editing.name} ({editing.size})
               </h2>
-              <form className="form-grid" onSubmit={e => void saveMenuEdit(e)}>
-                <label>
-                  Name
-                  <input value={editing.name} required onChange={e => setEditing({ ...editing, name: e.target.value })} />
-                </label>
-                <label>
-                  Category
-                  <select value={editing.category} onChange={e => setEditing({ ...editing, category: e.target.value as Category })}>
-                    <option value="Pizza">Pizza</option>
-                    <option value="Sandwiches">Sandwiches</option>
-                    <option value="Appetizers">Appetizers</option>
-                    <option value="Sides">Sides</option>
-                    <option value="Drinks">Drinks</option>
-                  </select>
-                </label>
-                <label>
-                  Size
-                  <input value={editing.size} required onChange={e => setEditing({ ...editing, size: e.target.value })} />
-                </label>
-                <label>
-                  Price (minor kuruş)
-                  <input
-                    type="number"
-                    min="0"
-                    value={editing.price}
-                    required
-                    onChange={e => setEditing({ ...editing, price: Number(e.target.value) })}
-                  />
-                </label>
-                <label>
-                  Calories
-                  <input
-                    type="number"
-                    min="0"
-                    value={editing.calories}
-                    required
-                    onChange={e => setEditing({ ...editing, calories: Number(e.target.value) })}
-                  />
-                </label>
-                <label>
-                  Protein (g)
-                  <input
-                    type="number"
-                    min="0"
-                    value={editing.protein_g}
-                    required
-                    onChange={e => setEditing({ ...editing, protein_g: Number(e.target.value) })}
-                  />
-                </label>
-                <label>
-                  Fiber (g)
-                  <input
-                    type="number"
-                    min="0"
-                    value={editing.fiber_g}
-                    required
-                    onChange={e => setEditing({ ...editing, fiber_g: Number(e.target.value) })}
-                  />
-                </label>
-                <label>
-                  Prep min
-                  <input
-                    type="number"
-                    min="1"
-                    value={editing.minutes}
-                    required
-                    onChange={e => setEditing({ ...editing, minutes: Number(e.target.value) })}
-                  />
-                </label>
-                <label>
-                  Batch cap
-                  <input
-                    type="number"
-                    min="1"
-                    value={editing.capacity}
-                    required
-                    onChange={e => setEditing({ ...editing, capacity: Number(e.target.value) })}
-                  />
-                </label>
-                <label>
-                  Active
-                  <select
-                    value={String(editing.active ?? true)}
-                    onChange={e => setEditing({ ...editing, active: e.target.value === 'true' })}
-                  >
-                    <option value="true">Active</option>
-                    <option value="false">Hidden</option>
-                  </select>
-                </label>
+              <form className="form-sections" onSubmit={e => void saveMenuEdit(e)}>
+                <div className="form-section">
+                  <div className="form-section-head">
+                    <span className="form-section-step">1</span>
+                    <div>
+                      <h3>Dish, Category &amp; Price</h3>
+                    </div>
+                  </div>
+                  <div className="form-grid">
+                    <label>
+                      Dish name
+                      <input value={editing.name} minLength={2} maxLength={80} required onChange={e => setEditing({ ...editing, name: e.target.value })} />
+                    </label>
+                    <label>
+                      Category
+                      <select value={editing.category} onChange={e => setEditing({ ...editing, category: e.target.value as Category })}>
+                        <option value="Pizza">Pizza</option>
+                        <option value="Sandwiches">Sandwiches</option>
+                        <option value="Appetizers">Appetizers</option>
+                        <option value="Sides">Sides</option>
+                        <option value="Drinks">Drinks</option>
+                      </select>
+                    </label>
+                    <label>
+                      Menu section
+                      <select value={editing.meal_role} onChange={e => setEditing({ ...editing, meal_role: e.target.value as MealRole })}>
+                        <option value="main">Main Dishes</option>
+                        <option value="extra">Appetizers &amp; Extras</option>
+                        <option value="side">Sides</option>
+                        <option value="drink">Drinks</option>
+                      </select>
+                    </label>
+                    <label>
+                      Portion / Size
+                      <input value={editing.size} maxLength={30} required onChange={e => setEditing({ ...editing, size: e.target.value })} />
+                    </label>
+                    <label>
+                      Price (minor kuruş)
+                      <input
+                        type="number"
+                        min="0"
+                        value={editing.price}
+                        required
+                        onChange={e => setEditing({ ...editing, price: Number(e.target.value) })}
+                      />
+                      <span className="field-hint">{money(editing.price)}</span>
+                    </label>
+                    <label>
+                      Visibility
+                      <select
+                        value={String(editing.active ?? true)}
+                        onChange={e => setEditing({ ...editing, active: e.target.value === 'true' })}
+                      >
+                        <option value="true">Active on menu</option>
+                        <option value="false">Hidden</option>
+                      </select>
+                    </label>
+                  </div>
+                </div>
+
+                <div className="form-section">
+                  <div className="form-section-head">
+                    <span className="form-section-step">2</span>
+                    <div>
+                      <h3>Nutrition Profile</h3>
+                    </div>
+                  </div>
+                  <div className="form-grid">
+                    <label>
+                      Calories (kcal)
+                      <input
+                        type="number"
+                        min="0"
+                        value={editing.calories}
+                        required
+                        onChange={e => setEditing({ ...editing, calories: Number(e.target.value) })}
+                      />
+                    </label>
+                    <label>
+                      Protein (g)
+                      <input
+                        type="number"
+                        min="0"
+                        value={editing.protein_g}
+                        required
+                        onChange={e => setEditing({ ...editing, protein_g: Number(e.target.value) })}
+                      />
+                    </label>
+                    <label>
+                      Fiber (g)
+                      <input
+                        type="number"
+                        min="0"
+                        value={editing.fiber_g}
+                        required
+                        onChange={e => setEditing({ ...editing, fiber_g: Number(e.target.value) })}
+                      />
+                    </label>
+                  </div>
+                </div>
+
+                <div className="form-section">
+                  <div className="form-section-head">
+                    <span className="form-section-step">3</span>
+                    <div>
+                      <h3>Kitchen Prep Settings</h3>
+                    </div>
+                  </div>
+                  <div className="form-grid">
+                    <label>
+                      Prep minutes
+                      <input
+                        type="number"
+                        min="1"
+                        max="180"
+                        value={editing.minutes}
+                        required
+                        onChange={e => setEditing({ ...editing, minutes: Number(e.target.value) })}
+                      />
+                    </label>
+                    <label>
+                      Batch capacity
+                      <input
+                        type="number"
+                        min="1"
+                        max="100"
+                        value={editing.capacity}
+                        required
+                        onChange={e => setEditing({ ...editing, capacity: Number(e.target.value) })}
+                      />
+                    </label>
+                  </div>
+                </div>
+
                 <div className="inline-actions">
                   <button type="submit" disabled={busy}>
                     Save changes
@@ -531,47 +716,106 @@ function AdminConsole({ token, currentUser }: { token: string; currentUser: Staf
           )}
 
           <article className="panel-card">
-            <p className="eyebrow">MENU CATALOG</p>
-            <h2>All variants ({data.menu.length})</h2>
-            <div className="table-wrap">
-              <table>
-                <thead>
-                  <tr>
-                    <th>ID</th>
-                    <th>Category</th>
-                    <th>Item</th>
-                    <th>Size</th>
-                    <th>Price</th>
-                    <th>Nutrition</th>
-                    <th>Prep / Cap</th>
-                    <th>Status</th>
-                    <th></th>
-                  </tr>
-                </thead>
-                <tbody>
-                  {data.menu.map(item => (
-                    <tr key={item.id}>
-                      <td>#{item.id}</td>
-                      <td>{item.category}</td>
-                      <td>{item.name}</td>
-                      <td>{item.size}</td>
-                      <td>{money(item.price)}</td>
-                      <td>
-                        {item.calories} kcal · {item.protein_g}g P · {item.fiber_g}g F
-                      </td>
-                      <td>
-                        {item.minutes} min / {item.capacity} batch
-                      </td>
-                      <td>{item.active ? 'Active' : 'Hidden'}</td>
-                      <td>
-                        <button type="button" className="ghost-btn" onClick={() => setEditing({ ...item })}>
-                          Edit
-                        </button>
-                      </td>
-                    </tr>
+            <div className="catalog-head">
+              <div>
+                <p className="eyebrow">MENU CATALOG BY CATEGORY &amp; SECTION</p>
+                <h2>All variants ({data.menu.length})</h2>
+              </div>
+              <label className="small">
+                Section:{' '}
+                <select value={catalogSection} onChange={e => setCatalogSection(e.target.value as 'all' | MealRole)}>
+                  <option value="all">All sections</option>
+                  {SECTION_ORDER.map(sec => (
+                    <option key={sec.role} value={sec.role}>
+                      {sec.label}
+                    </option>
                   ))}
-                </tbody>
-              </table>
+                </select>
+              </label>
+            </div>
+
+            <div className="catalog-filters" role="tablist" aria-label="Filter menu variants by category">
+              <button type="button" aria-pressed={catalogCategory === 'all'} onClick={() => setCatalogCategory('all')}>
+                All Categories ({data.menu.length})
+              </button>
+              {CATEGORY_ORDER.map(cat => {
+                const count = data.menu.filter(m => m.category === cat).length;
+                return (
+                  <button key={cat} type="button" aria-pressed={catalogCategory === cat} onClick={() => setCatalogCategory(cat)}>
+                    {cat} ({count})
+                  </button>
+                );
+              })}
+            </div>
+
+            <div className="catalog-category-list">
+              {CATEGORY_ORDER.filter(cat => catalogCategory === 'all' || catalogCategory === cat).map(cat => {
+                const catItems = data.menu.filter(
+                  m => m.category === cat && (catalogSection === 'all' || m.meal_role === catalogSection)
+                );
+                if (catItems.length === 0) return null;
+
+                const sectionsPresent = SECTION_ORDER.map(sec => ({
+                  ...sec,
+                  items: catItems.filter(m => m.meal_role === sec.role)
+                })).filter(sec => sec.items.length > 0);
+
+                return (
+                  <section key={cat} className="catalog-category-block">
+                    <header className="catalog-category-head">
+                      <h3>{cat}</h3>
+                      <span className="muted small">{catItems.length} variant{catItems.length === 1 ? '' : 's'}</span>
+                    </header>
+
+                    {sectionsPresent.map(sec => (
+                      <div key={sec.role} className="catalog-section-block">
+                        <div className="catalog-section-head">
+                          <span className="catalog-section-tag">{sec.label}</span>
+                          <span className="muted small">{sec.items.length} item{sec.items.length === 1 ? '' : 's'}</span>
+                        </div>
+                        <div className="table-wrap">
+                          <table>
+                            <thead>
+                              <tr>
+                                <th>ID</th>
+                                <th>Item</th>
+                                <th>Size</th>
+                                <th>Price</th>
+                                <th>Nutrition</th>
+                                <th>Prep / Cap</th>
+                                <th>Status</th>
+                                <th></th>
+                              </tr>
+                            </thead>
+                            <tbody>
+                              {sec.items.map(item => (
+                                <tr key={item.id}>
+                                  <td>#{item.id}</td>
+                                  <td>{item.name}</td>
+                                  <td>{item.size}</td>
+                                  <td>{money(item.price)}</td>
+                                  <td>
+                                    {item.calories} kcal · {item.protein_g}g P · {item.fiber_g}g F
+                                  </td>
+                                  <td>
+                                    {item.minutes} min / {item.capacity} batch
+                                  </td>
+                                  <td>{item.active ? 'Active' : 'Hidden'}</td>
+                                  <td>
+                                    <button type="button" className="ghost-btn" onClick={() => setEditing({ ...item })}>
+                                      Edit
+                                    </button>
+                                  </td>
+                                </tr>
+                              ))}
+                            </tbody>
+                          </table>
+                        </div>
+                      </div>
+                    ))}
+                  </section>
+                );
+              })}
             </div>
           </article>
         </div>
@@ -814,6 +1058,40 @@ function AdminConsole({ token, currentUser }: { token: string; currentUser: Staf
                             >
                               Reset passcode
                             </button>
+                            {confirmDeleteId === acc.id ? (
+                              <>
+                                <button
+                                  type="button"
+                                  className="danger-btn"
+                                  disabled={busy}
+                                  onClick={() => void softDeleteStaff(acc.id, acc.username)}
+                                >
+                                  Confirm delete
+                                </button>
+                                <button
+                                  type="button"
+                                  className="ghost-btn"
+                                  disabled={busy}
+                                  onClick={() => setConfirmDeleteId(null)}
+                                >
+                                  Cancel
+                                </button>
+                              </>
+                            ) : (
+                              <button
+                                type="button"
+                                className="danger-btn"
+                                disabled={isSelf || busy}
+                                title={
+                                  isSelf
+                                    ? 'You cannot delete your own active admin account'
+                                    : 'Delete login access (record stays preserved in database)'
+                                }
+                                onClick={() => setConfirmDeleteId(acc.id)}
+                              >
+                                Delete
+                              </button>
+                            )}
                           </div>
                         </td>
                       </tr>
@@ -823,6 +1101,57 @@ function AdminConsole({ token, currentUser }: { token: string; currentUser: Staf
               </table>
             </div>
           </article>
+
+          {(data.archivedStaff?.length ?? 0) > 0 && (
+            <article className="panel-card">
+              <div className="catalog-head">
+                <div>
+                  <p className="eyebrow">DELETED ACCOUNTS (KEPT IN DATABASE)</p>
+                  <h2>Archived Staff ({data.archivedStaff?.length ?? 0})</h2>
+                </div>
+                <button type="button" className="ghost-btn" onClick={() => setShowArchived(prev => !prev)}>
+                  {showArchived ? 'Hide archived' : 'Show archived records'}
+                </button>
+              </div>
+              {showArchived && (
+                <div className="table-wrap">
+                  <table>
+                    <thead>
+                      <tr>
+                        <th>Name</th>
+                        <th>Username</th>
+                        <th>Role</th>
+                        <th>Deleted At</th>
+                        <th>Action</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {(data.archivedStaff ?? []).map(acc => (
+                        <tr key={acc.id}>
+                          <td>{acc.name}</td>
+                          <td>
+                            <code>{acc.username}</code>
+                          </td>
+                          <td>{acc.role}</td>
+                          <td>{new Date(acc.deleted_at).toLocaleString()}</td>
+                          <td>
+                            <button
+                              type="button"
+                              className="ghost-btn"
+                              disabled={busy}
+                              onClick={() => void restoreStaff(acc.id, acc.username)}
+                            >
+                              Restore
+                            </button>
+                          </td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+              )}
+            </article>
+          )}
         </div>
       )}
     </>
