@@ -789,10 +789,10 @@ function AdminConsole({
 
       <div className="subnav" role="tablist">
         <button type="button" aria-pressed={tab === 'menu'} onClick={() => openAdminPage('menu')}>
-          1. Main Menu
+          Main Menu
         </button>
         <button type="button" aria-pressed={tab === 'craft'} onClick={() => openAdminPage('craft')}>
-          2. Craft Menu
+          Craft Menu
         </button>
         <button type="button" aria-pressed={tab === 'showcase'} onClick={() => openAdminPage('showcase')}>
           Top Dishes & Pictures
@@ -811,18 +811,6 @@ function AdminConsole({
         </article>
       ) : tab === 'menu' ? (
         <div className="stack">
-          <article className="panel-card">
-            <div className="catalog-head" style={{ marginBottom: 0 }}>
-              <div>
-                <p className="eyebrow">PAGE 1 OF 2 · MAIN MENU</p>
-                <h2>Main Menu Dishes &amp; Portion Sizes</h2>
-              </div>
-              <button type="button" className="ghost-btn" onClick={() => openAdminPage('craft')}>
-                Switch to Page 2: Craft Menu &rarr;
-              </button>
-            </div>
-          </article>
-
           <article className="panel-card">
             <p className="eyebrow">ADD MAIN MENU ITEM</p>
             <h2>New dish or portion size</h2>
@@ -1252,18 +1240,6 @@ function AdminConsole({
         </div>
       ) : tab === 'craft' ? (
         <div className="stack">
-          <article className="panel-card">
-            <div className="catalog-head" style={{ marginBottom: 0 }}>
-              <div>
-                <p className="eyebrow">PAGE 2 OF 2 · CRAFT MENU</p>
-                <h2>Craft Your Meal — 6 Base Styles &amp; Ingredients</h2>
-              </div>
-              <button type="button" className="ghost-btn" onClick={() => openAdminPage('menu')}>
-                &larr; Switch to Page 1: Main Menu
-              </button>
-            </div>
-          </article>
-
           {editing && (
             <article className="panel-card alert-panel">
               <p className="eyebrow">EDITING CRAFT BASE #{editing.id}</p>
@@ -2398,11 +2374,19 @@ function AdminConsole({
   );
 }
 
+const ADMIN_PAGE_TITLES: Record<AdminTab, string> = {
+  menu: 'Main Menu Admin',
+  craft: 'Craft Menu Admin',
+  showcase: 'Top Dishes & Pictures',
+  tables: 'Table QR Codes',
+  staff: 'Staff Accounts'
+};
+
 export function AdminPage({ initialTab = 'menu', onNavigate }: { initialTab?: AdminTab; onNavigate: (path: string) => void }) {
   return (
     <StaffLayout
       requiredRole="admin"
-      title="Menu, QR & Staff Admin"
+      title={ADMIN_PAGE_TITLES[initialTab]}
       subtitle=""
       onNavigate={onNavigate}
     >
