@@ -366,11 +366,11 @@ describe('DineCraft Approved QR & Dining Session Acceptance Tests', () => {
     const ipadState = (await api('/api/ipad/table-01')).data;
     assert.equal(ipadState.currentQrToken, newQr);
 
-    // Old expired QR prompts guests (410 Gone) with replacementQrToken & rejects Socket.IO subscription
+    // Old expired QR prompts guests (410 Gone) without exposing the renewed QR token & rejects Socket.IO subscription
     const expiredGet = await api(`/api/table/${oldQr}`);
     assert.equal(expiredGet.status, 410);
     assert.equal(expiredGet.data.expired, true);
-    assert.equal(expiredGet.data.replacementQrToken, newQr);
+    assert.equal(expiredGet.data.replacementQrToken, undefined);
     assert.equal((await emitAck(oldPartySock, 'subscribe:table', oldQr)).ok, false);
 
     // Next party scans new QR -> menu opens immediately with NO session yet, 1st order creates fresh session
@@ -998,19 +998,20 @@ describe('DineCraft Approved QR & Dining Session Acceptance Tests', () => {
       body: { sessionId: activeSessionId }
     });
     assert.equal(payRes.status, 200);
-    const renewedQr = payRes.data.replacementQrToken;
+    assert.equal(payRes.data.closed, true);
+
+    await Promise.all([waitIpad, waitExpired]);
+
+    // iPad immediately updated to renewedQr for new customers to scan
+    const renewedIpad = (await api('/api/ipad/table-02')).data;
+    const renewedQr = renewedIpad.currentQrToken;
     assert.ok(renewedQr && renewedQr !== oldQr);
 
-    const [, expiredPayload] = await Promise.all([waitIpad, waitExpired]);
-    assert.equal(expiredPayload?.replacementQrToken, renewedQr);
-
-    // iPad immediately updated to renewedQr
-    assert.equal((await api('/api/ipad/table-02')).data.currentQrToken, renewedQr);
-
-    // Old QR returns 410 + replacementQrToken so same browser page can switch directly
+    // Old QR returns 410 without exposing renewedQr, forcing new guests to scan the renewed iPad QR
     const oldCheck = await api(`/api/table/${oldQr}`);
     assert.equal(oldCheck.status, 410);
-    assert.equal(oldCheck.data.replacementQrToken, renewedQr);
+    assert.equal(oldCheck.data.expired, true);
+    assert.equal(oldCheck.data.replacementQrToken, undefined);
 
     // Closed session appears in Cashier history immediately without manual cashier close
     const hist = (await api('/api/cashier/history', { token: cashierToken })).data;

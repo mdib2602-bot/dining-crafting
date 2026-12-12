@@ -624,9 +624,9 @@ function emitTable(qrToken) {
   if (qrToken) io.to(`qr:${qrToken}`).emit('table:changed');
 }
 
-function emitQrExpired(qrToken, replacementQrToken) {
+function emitQrExpired(qrToken) {
   if (!qrToken) return;
-  io.to(`qr:${qrToken}`).emit('qr:expired', replacementQrToken ? { replacementQrToken } : undefined);
+  io.to(`qr:${qrToken}`).emit('qr:expired');
   io.in(`qr:${qrToken}`).socketsLeave(`qr:${qrToken}`);
 }
 
@@ -880,7 +880,7 @@ app.get('/api/table/:tableCode', async (req, res) => {
 
   if (!table) {
     const { rows: [expired] } = await db.query(
-      `SELECT q.token, t.label, t.current_qr_token, t.active FROM table_qr_tokens q
+      `SELECT q.token, t.label FROM table_qr_tokens q
        JOIN dining_tables t ON t.id = q.table_id
        WHERE q.token = $1`,
       [token]
@@ -889,8 +889,7 @@ app.get('/api/table/:tableCode', async (req, res) => {
       return res.status(410).json({
         error: 'This QR code has expired. Please scan the current QR code on the table iPad.',
         expired: true,
-        tableLabel: expired.label,
-        replacementQrToken: expired.active ? expired.current_qr_token : null
+        tableLabel: expired.label
       });
     }
     fail(404, 'Table not found.');
@@ -1192,13 +1191,13 @@ app.post('/api/table/:tableCode/apple-pay-demo', async (req, res) => {
     return closeSessionAndRotateQr(client, table, session.id);
   });
 
-  emitQrExpired(outcome.oldQrToken, outcome.replacementQrToken);
+  emitQrExpired(outcome.oldQrToken);
   emitIpad(outcome.tableSlug);
   emitStaff('cashier');
   emitStaff('kitchen');
   emitStaff('admin');
   emitStaff('administration');
-  res.json({ replacementQrToken: outcome.replacementQrToken });
+  res.json({ closed: true });
 });
 
 app.post('/api/table/:tableCode/bill-request', async (req, res) => {
@@ -1669,7 +1668,7 @@ app.post('/api/cashier/tables/:slug/session', requireRole('cashier'), async (req
   });
 
   if (!outcome.alreadyClosed) {
-    emitQrExpired(outcome.oldQrToken, outcome.replacementQrToken);
+    emitQrExpired(outcome.oldQrToken);
     emitIpad(outcome.tableSlug);
     emitStaff('cashier');
     emitStaff('kitchen');
