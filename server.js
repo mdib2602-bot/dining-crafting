@@ -877,6 +877,16 @@ app.get('/api/table/:tableCode', async (req, res) => {
   });
 });
 
+function addonServingGrams(addon) {
+  if (addon?.section === 'protein') return 100;
+  if (addon?.section === 'sauce') return 30;
+  if (addon?.section === 'cheese' || addon?.section === 'veggie') return 50;
+  const name = String(addon?.name ?? '');
+  if (/chicken|shawarma|brisket|beef|tender|patty|shrimp|pepperoni|ribeye|skewer/i.test(name)) return 100;
+  if (/aioli|mayo|sauce|glaze|harissa|tahini|soy|teriyaki|dressing|pesto/i.test(name)) return 30;
+  return 50;
+}
+
 app.post('/api/table/:tableCode/orders', async (req, res) => {
   const { sessionId, requestId, deviceId, items } = req.body ?? {};
   const cleanDeviceId = typeof deviceId === 'string' ? deviceId.trim().slice(0, 80) : '';
@@ -890,6 +900,13 @@ app.post('/api/table/:tableCode/orders', async (req, res) => {
       || !Number.isInteger(item.quantity) || item.quantity < 1 || item.quantity > 30
       || (item.mealGroup != null && (typeof item.mealGroup !== 'string' || item.mealGroup.length > 60))
       || (item.addonIds != null && (!Array.isArray(item.addonIds) || item.addonIds.some(a => !Number.isInteger(a) || a < 1)))
+      || (item.addonSelections != null && (
+        !Array.isArray(item.addonSelections)
+        || item.addonSelections.length > 40
+        || item.addonSelections.some(s =>
+          !s || !Number.isInteger(s.id) || s.id < 1 || !Number.isInteger(s.grams) || s.grams < 1 || s.grams > 5000
+        )
+      ))
     )
   ) {
     fail(400, 'Invalid order.');
@@ -906,7 +923,12 @@ app.post('/api/table/:tableCode/orders', async (req, res) => {
     );
     if (rows.length !== variantIds.length) fail(400, 'An item is currently unavailable.');
 
-    const requestedAddonIds = [...new Set(items.flatMap(i => i.addonIds ?? []))];
+    const requestedAddonIds = [
+      ...new Set(items.flatMap(i => [
+        ...(i.addonIds ?? []),
+        ...((i.addonSelections ?? []).map(s => s.id))
+      ]))
+    ];
     const addonsById = new Map();
     if (requestedAddonIds.length) {
       const { rows: addonRows } = await client.query(
@@ -954,7 +976,12 @@ app.post('/api/table/:tableCode/orders', async (req, res) => {
       estimate += Math.ceil(qty / variant.capacity) * variant.minutes;
     }
     for (const item of items) {
-      const uniqueAddonIds = [...new Set(item.addonIds ?? [])];
+      const uniqueAddonIds = [
+        ...new Set([
+          ...(item.addonIds ?? []),
+          ...((item.addonSelections ?? []).map(s => s.id))
+        ])
+      ];
       for (const aId of uniqueAddonIds) {
         const addon = addonsById.get(aId);
         if (addon && Number(addon.minutes) > 0) {
@@ -970,11 +997,32 @@ app.post('/api/table/:tableCode/orders', async (req, res) => {
 
     for (const item of items) {
       const variant = byId.get(item.id);
-      const chosenAddons = (item.addonIds ?? []).slice(0, 40).map(id => addonsById.get(id));
-      const addonExtra = chosenAddons.reduce((sum, a) => sum + a.price, 0);
-      const counts = new Map();
-      for (const a of chosenAddons) counts.set(a.name, (counts.get(a.name) ?? 0) + 1);
-      const addonsSummary = [...counts.entries()].map(([name, n]) => (n > 1 ? `${name} ×${n}` : name)).join(', ');
+      let addonExtra = 0;
+      let addonsSummary = '';
+      if (Array.isArray(item.addonSelections) && item.addonSelections.length > 0) {
+        const gramsById = new Map();
+        for (const sel of item.addonSelections.slice(0, 40)) {
+          gramsById.set(sel.id, (gramsById.get(sel.id) ?? 0) + sel.grams);
+        }
+        const summaryParts = [];
+        for (const [id, grams] of gramsById.entries()) {
+          const addon = addonsById.get(id);
+          addonExtra += Math.round(addon.price * (grams / addonServingGrams(addon)));
+          summaryParts.push(`${addon.name} (${grams}g)`);
+        }
+        addonsSummary = summaryParts.join(', ');
+      } else {
+        const chosenAddons = (item.addonIds ?? []).slice(0, 40).map(id => addonsById.get(id));
+        addonExtra = chosenAddons.reduce((sum, a) => sum + a.price, 0);
+        const counts = new Map();
+        for (const a of chosenAddons) counts.set(a.id, (counts.get(a.id) ?? 0) + 1);
+        addonsSummary = [...counts.entries()]
+          .map(([id, n]) => {
+            const addon = addonsById.get(id);
+            return `${addon.name} (${n * addonServingGrams(addon)}g)`;
+          })
+          .join(', ');
+      }
       await client.query(
         `INSERT INTO order_items(order_id, item_name, portion_size, quantity, unit_price_minor, variant_id, meal_group, addons_summary)
          VALUES ($1, $2, $3, $4, $5, $6, $7, $8)`,

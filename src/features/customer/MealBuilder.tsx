@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useState } from 'react';
-import { backgroundStyle, money, resolveItemImage } from '../../shared/format';
+import { addonServingGrams, backgroundStyle, money, resolveItemImage, scaleAddonNutrition } from '../../shared/format';
 import type { CategoryConfig, MenuAddon, MenuImages, MenuVariant } from '../../shared/types';
 import { Icon } from './CxIcons';
 import { MacroBars } from './DishView';
@@ -11,7 +11,7 @@ type Props = {
   addonSections?: CategoryConfig[];
   images: MenuImages;
   busy: boolean;
-  onAddMeal: (selectedVariants: MenuVariant[], selectedAddons: MenuAddon[], mealLabel: string) => void;
+  onAddMeal: (selectedVariants: MenuVariant[], selectedAddons: { addon: MenuAddon; grams: number }[], mealLabel: string) => void;
 };
 
 function OptionStep({
@@ -93,19 +93,6 @@ function resolveAddonSection(addon: MenuAddon): string {
   if (addon.section && addon.section !== 'extra') return addon.section;
   const hit = DEFAULT_ADDON_GROUPS.find(g => g.match?.(addon.name));
   return hit ? hit.section : addon.section || 'extra';
-}
-
-function addonServingGrams(addon: MenuAddon | string): number {
-  if (typeof addon !== 'string') {
-    const sec = resolveAddonSection(addon);
-    if (sec === 'protein') return 100;
-    if (sec === 'sauce') return 30;
-    if (sec === 'cheese' || sec === 'veggie') return 50;
-  }
-  const name = typeof addon === 'string' ? addon : addon.name;
-  if (/chicken|shawarma|brisket|beef|tender/i.test(name)) return 100;
-  if (/aioli|mayo|sauce|glaze|harissa/i.test(name)) return 30;
-  return 50;
 }
 
 function groupAddons(addons: MenuAddon[], sectionList?: CategoryConfig[]): { title: string; items: MenuAddon[] }[] {
@@ -209,37 +196,23 @@ export function MealBuilder({ menu, addons, craftStyles, addonSections, images, 
     });
   }, [visibleAddons]);
 
-  const chosenAddons = useMemo(() => {
-    const list: MenuAddon[] = [];
-    for (const addon of visibleAddons) {
-      const g = addonGrams[addon.id] ?? 0;
-      if (g <= 0) continue;
-      const count = Math.max(1, Math.round(g / addonServingGrams(addon)));
-      for (let i = 0; i < count; i++) list.push(addon);
-    }
-    return list;
-  }, [visibleAddons, addonGrams]);
-
-  const totalAddonCount = useMemo(
-    () => visibleAddons.filter(a => (addonGrams[a.id] ?? 0) > 0).length,
+  const chosenAddonSelections = useMemo(
+    () =>
+      visibleAddons
+        .filter(a => (addonGrams[a.id] ?? 0) > 0)
+        .map(addon => ({ addon, grams: addonGrams[addon.id] })),
     [visibleAddons, addonGrams]
   );
+
+  const totalAddonCount = chosenAddonSelections.length;
   const totalAddonGrams = useMemo(
-    () => visibleAddons.reduce((sum, a) => sum + (addonGrams[a.id] ?? 0), 0),
-    [visibleAddons, addonGrams]
+    () => chosenAddonSelections.reduce((sum, item) => sum + item.grams, 0),
+    [chosenAddonSelections]
   );
 
   const chosenAddonSummary = useMemo(
-    () =>
-      visibleAddons
-        .map(a => {
-          const g = addonGrams[a.id] ?? 0;
-          if (!g) return '';
-          return `${a.name} (${g}g)`;
-        })
-        .filter(Boolean)
-        .join(', '),
-    [visibleAddons, addonGrams]
+    () => chosenAddonSelections.map(({ addon, grams }) => `${addon.name} (${grams}g)`).join(', '),
+    [chosenAddonSelections]
   );
 
   const totals = useMemo(() => {
@@ -252,18 +225,16 @@ export function MealBuilder({ menu, addons, craftStyles, addonSections, images, 
       }),
       { price: 0, calories: 0, protein: 0, fiber: 0 }
     );
-    return visibleAddons.reduce((acc, a) => {
-      const g = addonGrams[a.id] ?? 0;
-      if (g <= 0) return acc;
-      const ratio = g / addonServingGrams(a);
+    return chosenAddonSelections.reduce((acc, { addon, grams }) => {
+      const scaled = scaleAddonNutrition(addon, grams);
       return {
-        price: acc.price + Math.round(a.price * ratio),
-        calories: acc.calories + Math.round(a.calories * ratio),
-        protein: acc.protein + Math.round(a.protein_g * ratio),
-        fiber: acc.fiber + Math.round(a.fiber_g * ratio)
+        price: acc.price + scaled.price,
+        calories: acc.calories + scaled.calories,
+        protein: acc.protein + scaled.proteinG,
+        fiber: acc.fiber + scaled.fiberG
       };
     }, base);
-  }, [selected, visibleAddons, addonGrams]);
+  }, [selected, chosenAddonSelections]);
 
   function changeAddonAmount(addon: MenuAddon, dir: -1 | 1) {
     const unit = addonServingGrams(addon);
@@ -283,7 +254,7 @@ export function MealBuilder({ menu, addons, craftStyles, addonSections, images, 
   const addonGroups = useMemo(() => groupAddons(visibleAddons, addonSections), [visibleAddons, addonSections]);
 
   function handleAdd() {
-    onAddMeal(selected, chosenAddons, 'Custom Meal');
+    onAddMeal(selected, chosenAddonSelections, 'Custom Meal');
     setFlash(true);
     setTimeout(() => setFlash(false), 1400);
   }

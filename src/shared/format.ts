@@ -1,4 +1,27 @@
-import type { CompletionStatus, MenuImages, MenuVariant } from './types';
+import type { CompletionStatus, MenuAddon, MenuImages, MenuVariant } from './types';
+
+export function addonServingGrams(addon: Pick<MenuAddon, 'name' | 'section'> | string): number {
+  if (typeof addon !== 'string') {
+    const sec = addon.section;
+    if (sec === 'protein') return 100;
+    if (sec === 'sauce') return 30;
+    if (sec === 'cheese' || sec === 'veggie') return 50;
+  }
+  const name = typeof addon === 'string' ? addon : addon.name;
+  if (/chicken|shawarma|brisket|beef|tender|patty|shrimp|pepperoni|ribeye|skewer/i.test(name)) return 100;
+  if (/aioli|mayo|sauce|glaze|harissa|tahini|soy|teriyaki|dressing|pesto/i.test(name)) return 30;
+  return 50;
+}
+
+export function scaleAddonNutrition(addon: MenuAddon, grams: number) {
+  const ratio = grams / addonServingGrams(addon);
+  return {
+    price: Math.round(addon.price * ratio),
+    calories: Math.round(addon.calories * ratio),
+    proteinG: Math.round(addon.protein_g * ratio),
+    fiberG: Math.round(addon.fiber_g * ratio)
+  };
+}
 
 export function money(minor: number): string {
   return new Intl.NumberFormat('en-TR', {

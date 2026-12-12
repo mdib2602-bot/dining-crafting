@@ -640,12 +640,16 @@ describe('DineCraft Approved QR & Dining Session Acceptance Tests', () => {
     assert.equal((await api(`/api/admin/addons/${newAddon.id}/restore`, { method: 'POST', token: adminToken })).status, 204);
     assert.equal((await api('/api/addons')).data.some(a => a.id === newAddon.id), true);
 
-    // Place crafted order on table-03 and confirm Kitchen receives durationMinutes, addon duration (+4), & craftBase
+    // Place crafted order on table-03 and confirm Kitchen receives durationMinutes, addon duration (+4), exact grams & craftBase
     const kitchenToken = await login('kitchen', 'kitchen123');
     const t3 = (await api('/api/table/table-03')).data;
     assert.equal((await api('/api/table/table-03/orders', {
       method: 'POST',
-      body: { sessionId: t3.session, requestId: randomUUID(), items: [{ id: craftedBurger.id, quantity: 1, addonIds: [newAddon.id] }] }
+      body: {
+        sessionId: t3.session,
+        requestId: randomUUID(),
+        items: [{ id: craftedBurger.id, quantity: 1, addonSelections: [{ id: newAddon.id, grams: 150 }] }]
+      }
     })).status, 204);
 
     const kitchenTickets = (await api('/api/kitchen/orders', { token: kitchenToken })).data;
@@ -654,7 +658,7 @@ describe('DineCraft Approved QR & Dining Session Acceptance Tests', () => {
     assert.equal(craftTicket.estimate_minutes, 9 + 4);
     assert.equal(craftTicket.items[0].durationMinutes, 9);
     assert.equal(craftTicket.items[0].craftBase, 'burger');
-    assert.match(craftTicket.items[0].addonsSummary, /Grilled Halloumi Strip/);
+    assert.match(craftTicket.items[0].addonsSummary, /Grilled Halloumi Strip \(150g\)/);
 
     // Change Customer Dashboard Top Dishes (unlimited choices, e.g. 10 dishes)
     const desiredTop = [

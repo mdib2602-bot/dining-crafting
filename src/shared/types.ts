@@ -121,6 +121,7 @@ export type CartLine = {
   quantity: number;
   mealGroup?: string;
   addonIds?: number[];
+  addonSelections?: { id: number; grams: number }[];
   addonsLabel?: string;
 };
 
