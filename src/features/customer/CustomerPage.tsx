@@ -166,8 +166,23 @@ export function CustomerPage({ tableCode, subView, onNavigate }: Props) {
   }, [tableCode, loadData, markQrExpired]);
 
   useEffect(() => {
-    if (!qrExpired || !renewedQrToken) {
+    if (!qrExpired) {
       setRenewedQrSvg('');
+      return;
+    }
+    if (!renewedQrToken) {
+      const slugGuess = tableCode.replace(/-[0-9a-f]{8}$/i, '');
+      if (slugGuess) {
+        apiFetch<{ currentQrToken?: string }>(`/api/ipad/${encodeURIComponent(slugGuess)}`)
+          .then(data => {
+            if (data?.currentQrToken && data.currentQrToken !== tableCode) {
+              setRenewedQrToken(data.currentQrToken);
+            }
+          })
+          .catch(() => {
+            /* ignore fallback errors */
+          });
+      }
       return;
     }
     let mounted = true;
@@ -182,7 +197,7 @@ export function CustomerPage({ tableCode, subView, onNavigate }: Props) {
     return () => {
       mounted = false;
     };
-  }, [qrExpired, renewedQrToken]);
+  }, [qrExpired, renewedQrToken, tableCode]);
 
   useEffect(() => {
     const timer = setInterval(() => setNow(Date.now()), 1000);

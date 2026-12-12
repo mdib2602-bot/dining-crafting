@@ -33,6 +33,7 @@ export async function apiFetch<T>(
   const response = await fetch(path, {
     method: options?.method ?? (options?.body !== undefined ? 'POST' : 'GET'),
     headers,
+    cache: 'no-store',
     body: options?.body !== undefined ? JSON.stringify(options.body) : undefined
   });
 

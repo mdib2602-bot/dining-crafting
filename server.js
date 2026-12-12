@@ -865,6 +865,7 @@ app.get('/api/ipad/:tableSlug', async (req, res) => {
 });
 
 app.get('/api/table/:tableCode', async (req, res) => {
+  res.set('Cache-Control', 'no-store');
   const token = req.params.tableCode;
   const { rows: [table] } = await db.query(
     `SELECT t.id, t.label, t.qr_slug, t.current_qr_token, t.active,
@@ -880,7 +881,7 @@ app.get('/api/table/:tableCode', async (req, res) => {
 
   if (!table) {
     const { rows: [expired] } = await db.query(
-      `SELECT q.token, t.label, t.current_qr_token, t.active FROM table_qr_tokens q
+      `SELECT q.token, t.label, t.qr_slug, t.current_qr_token, t.active FROM table_qr_tokens q
        JOIN dining_tables t ON t.id = q.table_id
        WHERE q.token = $1`,
       [token]
@@ -890,6 +891,7 @@ app.get('/api/table/:tableCode', async (req, res) => {
         error: 'This QR code has expired. Please scan the current QR code on the table iPad.',
         expired: true,
         tableLabel: expired.label,
+        tableSlug: expired.qr_slug,
         replacementQrToken: expired.active ? expired.current_qr_token : null
       });
     }
