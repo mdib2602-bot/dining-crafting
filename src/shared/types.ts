@@ -4,7 +4,7 @@ export type StaffRole = 'kitchen' | 'cashier' | 'admin' | 'administration';
 export type PaymentMethod = 'cash' | 'card' | 'mobile' | 'apple_pay';
 export type AddonSection = string;
 export type CraftBaseType = string;
-export type TaxonomyKind = 'menu_category' | 'craft_base' | 'addon_section';
+export type TaxonomyKind = 'menu_category' | 'craft_base' | 'addon_section' | 'product_type';
 
 export type CategoryConfig = {
   id: number;
@@ -254,6 +254,7 @@ export type InventoryItem = {
   id: string;
   name: string;
   sku: string;
+  product_type: string;
   unit: string;
   storage_quantity: number;
   reorder_level: number;
@@ -261,6 +262,7 @@ export type InventoryItem = {
   kitchen_stock: number | null;
   category: Category | null;
   size: string | null;
+  deleted_at?: string | null;
   updated_at: string;
 };
 
@@ -301,6 +303,31 @@ export type AttendanceRow = {
   notes: string;
 };
 
+export type AvailabilityVariant = {
+  id: number;
+  item_key: string;
+  category: Category;
+  name: string;
+  size: string;
+  stock: number;
+  meal_role: MealRole;
+  craft_base?: CraftBaseType | null;
+  active: boolean;
+};
+
+export type AvailabilityAddon = {
+  id: number;
+  name: string;
+  section?: AddonSection;
+  craft_bases?: CraftBaseType[];
+  active: boolean;
+};
+
+export type AvailabilityOverview = {
+  variants: AvailabilityVariant[];
+  addons: AvailabilityAddon[];
+};
+
 export type ReviewRow = {
   id: string;
   rating: number;
@@ -314,6 +341,9 @@ export type ReviewRow = {
 
 export type AdministrationOverview = {
   inventory: InventoryItem[];
+  archivedInventory?: InventoryItem[];
+  productTypes?: CategoryConfig[];
+  archivedProductTypes?: CategoryConfig[];
   movements: StockMovement[];
   consumption: ConsumptionRow[];
   summary: {

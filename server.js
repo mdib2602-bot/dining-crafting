@@ -21,7 +21,7 @@ const STAFF_ROLES = new Set(['kitchen', 'cashier', 'admin', 'administration']);
 const RESERVED_USERNAMES = new Set(['system', 'root', 'guest', 'customer', 'table', 'staff', 'null', 'undefined', 'all']);
 const RESERVED_TABLE_SLUGS = new Set(['admin', 'administration', 'cashier', 'kitchen', 'api', 'ipad', 'table', 'assets']);
 const MEAL_ROLES = new Set(['main', 'side', 'drink', 'extra']);
-const TAXONOMY_KINDS = new Set(['menu_category', 'craft_base', 'addon_section']);
+const TAXONOMY_KINDS = new Set(['menu_category', 'craft_base', 'addon_section', 'product_type']);
 const DEFAULT_TOP_DISH_KEYS = ['margherita-pizza', 'chicken-sandwich', 'crispy-fries', 'mint-lemonade', 'halloumi-bites'];
 const PAYMENT_METHODS = new Set(['cash', 'card', 'mobile', 'apple_pay']);
 const APPLE_PAY_ENABLED = process.env.ENABLE_APPLE_PAY !== 'false';
@@ -38,9 +38,11 @@ const SCHEMA_COLUMNS_SQL = `
   ALTER TABLE menu_variants ADD COLUMN IF NOT EXISTS craft_base text;
   ALTER TABLE menu_variants ADD COLUMN IF NOT EXISTS sort_order integer NOT NULL DEFAULT 0;
   ALTER TABLE menu_variants ADD COLUMN IF NOT EXISTS deleted_at timestamptz;
+  ALTER TABLE inventory_items ADD COLUMN IF NOT EXISTS product_type text NOT NULL DEFAULT 'General';
+  ALTER TABLE inventory_items ADD COLUMN IF NOT EXISTS deleted_at timestamptz;
   CREATE TABLE IF NOT EXISTS menu_categories (
     id integer GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
-    kind text NOT NULL CHECK (kind IN ('menu_category', 'craft_base', 'addon_section')),
+    kind text NOT NULL CHECK (kind IN ('menu_category', 'craft_base', 'addon_section', 'product_type')),
     key text NOT NULL,
     label text NOT NULL,
     slug text NOT NULL,
@@ -52,6 +54,8 @@ const SCHEMA_COLUMNS_SQL = `
     deleted_at timestamptz,
     UNIQUE (kind, key)
   );
+  ALTER TABLE menu_categories DROP CONSTRAINT IF EXISTS menu_categories_kind_check;
+  ALTER TABLE menu_categories ADD CONSTRAINT menu_categories_kind_check CHECK (kind IN ('menu_category', 'craft_base', 'addon_section', 'product_type'));
   CREATE TABLE IF NOT EXISTS app_settings (
     key text PRIMARY KEY,
     value jsonb NOT NULL,
@@ -76,8 +80,33 @@ const DEFAULT_TAXONOMY_SEEDS_SQL = `
     ('addon_section', 'cheese', 'Cheeses', 'cheese', '', 'main', 'Sandwiches', 2),
     ('addon_section', 'veggie', 'Veggies & Toppings', 'veggie', '', 'main', 'Sandwiches', 3),
     ('addon_section', 'sauce', 'Sauces & Glazes', 'sauce', '', 'main', 'Sandwiches', 4),
-    ('addon_section', 'extra', 'More Extras', 'extra', '', 'main', 'Sandwiches', 5)
+    ('addon_section', 'extra', 'More Extras', 'extra', '', 'main', 'Sandwiches', 5),
+    ('product_type', 'Proteins & Meat', 'Proteins & Meat', 'proteins-meat', '', 'main', 'General', 1),
+    ('product_type', 'Vegetables', 'Vegetables', 'vegetables', '', 'main', 'General', 2),
+    ('product_type', 'Fruits', 'Fruits', 'fruits', '', 'main', 'General', 3),
+    ('product_type', 'Dairy & Cheese', 'Dairy & Cheese', 'dairy-cheese', '', 'main', 'General', 4),
+    ('product_type', 'Dry Goods & Breads', 'Dry Goods & Breads', 'dry-goods-breads', '', 'main', 'General', 5),
+    ('product_type', 'Oils & Sauces', 'Oils & Sauces', 'oils-sauces', '', 'main', 'General', 6),
+    ('product_type', 'Beverages', 'Beverages', 'beverages', '', 'main', 'General', 7)
   ON CONFLICT (kind, key) DO NOTHING;
+`;
+
+const RAW_INVENTORY_SEEDS_SQL = `
+  UPDATE inventory_items SET product_type = 'Oils & Sauces' WHERE sku = 'RAW-OIL-01' AND product_type = 'General';
+  UPDATE inventory_items SET product_type = 'Dry Goods & Breads' WHERE sku = 'RAW-FLR-02' AND product_type = 'General';
+  INSERT INTO inventory_items (name, sku, product_type, unit, storage_quantity, reorder_level, variant_id) VALUES
+    ('Chicken Breast', 'RAW-CHK-01', 'Proteins & Meat', 'kg', 30, 8, NULL),
+    ('Beef Shawarma (Raw)', 'RAW-SHW-02', 'Proteins & Meat', 'kg', 18, 5, NULL),
+    ('Smoked Beef Brisket', 'RAW-BRK-03', 'Proteins & Meat', 'kg', 15, 5, NULL),
+    ('Beef Pepperoni', 'RAW-PEP-04', 'Proteins & Meat', 'kg', 10, 3, NULL),
+    ('Fresh Vegetables (Tomatoes, Greens & Peppers)', 'RAW-VEG-01', 'Vegetables', 'kg', 22, 6, NULL),
+    ('Avocados, Onions & Pickles', 'RAW-VEG-02', 'Vegetables', 'kg', 14, 4, NULL),
+    ('Fresh Fruits (Lemons, Peaches & Mint)', 'RAW-FRT-01', 'Fruits', 'kg', 15, 5, NULL),
+    ('Buffalo Mozzarella & Cheddar', 'RAW-DAI-01', 'Dairy & Cheese', 'kg', 14, 4, NULL),
+    ('Halloumi Cheese', 'RAW-DAI-02', 'Dairy & Cheese', 'kg', 9, 3, NULL),
+    ('Artisan Wraps & Brioche Buns', 'RAW-BRD-01', 'Dry Goods & Breads', 'pcs', 200, 40, NULL),
+    ('Sparkling Water & Iced Tea Base', 'RAW-BEV-01', 'Beverages', 'liters', 36, 10, NULL)
+  ON CONFLICT DO NOTHING;
 `;
 
 const SCHEMA_EXTRAS_SQL = `
@@ -195,6 +224,15 @@ function createDatabase(connectionString) {
             "INSERT INTO app_settings(key, value) VALUES ('seeded_base_ingredients_v1', 'true'::jsonb) ON CONFLICT (key) DO NOTHING"
           );
         }
+        const { rowCount: alreadySeededRaw } = await pool.query(
+          "SELECT 1 FROM app_settings WHERE key = 'seeded_raw_inventory_v1'"
+        );
+        if (!alreadySeededRaw) {
+          await pool.query(RAW_INVENTORY_SEEDS_SQL);
+          await pool.query(
+            "INSERT INTO app_settings(key, value) VALUES ('seeded_raw_inventory_v1', 'true'::jsonb) ON CONFLICT (key) DO NOTHING"
+          );
+        }
       },
       query: (sql, params) => pool.query(sql, params),
       connect: () => pool.connect()
@@ -241,6 +279,10 @@ function createDatabase(connectionString) {
       await query(
         "INSERT INTO app_settings(key, value) VALUES ('seeded_base_ingredients_v1', 'true'::jsonb) ON CONFLICT (key) DO NOTHING"
       );
+      await pglite.exec(RAW_INVENTORY_SEEDS_SQL);
+      await query(
+        "INSERT INTO app_settings(key, value) VALUES ('seeded_raw_inventory_v1', 'true'::jsonb) ON CONFLICT (key) DO NOTHING"
+      );
       console.log(`Initialized embedded PostgreSQL database at ${dataDir}`);
     } else {
       await pglite.exec(SCHEMA_COLUMNS_SQL);
@@ -254,6 +296,15 @@ function createDatabase(connectionString) {
         await pglite.exec(CRAFT_BASE_INGREDIENT_SEEDS_SQL);
         await query(
           "INSERT INTO app_settings(key, value) VALUES ('seeded_base_ingredients_v1', 'true'::jsonb) ON CONFLICT (key) DO NOTHING"
+        );
+      }
+      const { rowCount: alreadySeededRaw } = await query(
+        "SELECT 1 FROM app_settings WHERE key = 'seeded_raw_inventory_v1'"
+      );
+      if (!alreadySeededRaw) {
+        await pglite.exec(RAW_INVENTORY_SEEDS_SQL);
+        await query(
+          "INSERT INTO app_settings(key, value) VALUES ('seeded_raw_inventory_v1', 'true'::jsonb) ON CONFLICT (key) DO NOTHING"
         );
       }
       await pglite.exec(`
@@ -1271,6 +1322,80 @@ app.post('/api/kitchen/orders/:id', requireRole('kitchen'), async (req, res) => 
   res.sendStatus(204);
 });
 
+app.get('/api/staff/availability', requireRole('kitchen', 'admin'), async (_, res) => {
+  const [varRes, addonRes] = await Promise.all([
+    db.query(
+      `SELECT mv.id, mv.item_key, mv.category, mv.name, mv.size, mv.stock, mv.meal_role, mv.craft_base, mv.active
+       FROM menu_variants mv
+       LEFT JOIN menu_categories mc ON mc.kind = 'menu_category' AND mc.key = mv.category
+       WHERE mv.deleted_at IS NULL
+       ORDER BY (mv.craft_base IS NOT NULL), COALESCE(mc.sort_order, 999), mv.sort_order, mv.id`
+    ),
+    db.query(
+      `SELECT id, name, section, craft_bases, active
+       FROM menu_addons
+       WHERE deleted_at IS NULL
+       ORDER BY section, sort_order, id`
+    )
+  ]);
+  res.json({ variants: varRes.rows, addons: addonRes.rows });
+});
+
+app.patch('/api/staff/availability/variant/:id', requireRole('kitchen', 'admin'), async (req, res) => {
+  if (!/^\d+$/.test(req.params.id)) fail(400, 'Invalid menu item id.');
+  const { inStock, stock, applyToDish = false } = req.body ?? {};
+  if (typeof inStock !== 'boolean') fail(400, 'Provide inStock true or false.');
+  const nextStock = inStock ? (Number.isInteger(stock) && stock > 0 && stock <= 10000 ? stock : 20) : 0;
+
+  await transaction(async client => {
+    const { rows: [target] } = await client.query(
+      'SELECT id, item_key, name, size, stock FROM menu_variants WHERE id = $1 AND deleted_at IS NULL FOR UPDATE',
+      [Number(req.params.id)]
+    );
+    if (!target) fail(404, 'Menu item not found.');
+
+    const updated = applyToDish
+      ? (await client.query(
+          'UPDATE menu_variants SET stock = $2, active = true WHERE item_key = $1 AND deleted_at IS NULL RETURNING id, stock',
+          [target.item_key, nextStock]
+        )).rows
+      : (await client.query(
+          'UPDATE menu_variants SET stock = $2, active = true WHERE id = $1 RETURNING id, stock',
+          [target.id, nextStock]
+        )).rows;
+
+    for (const row of updated) {
+      const { rows: [inv] } = await client.query('SELECT id FROM inventory_items WHERE variant_id = $1', [row.id]);
+      await client.query(
+        `INSERT INTO stock_movements(inventory_item_id, variant_id, movement_type, storage_delta, kitchen_delta, reason, performed_by)
+         VALUES ($1, $2, 'adjustment', 0, $3, $4, $5)`,
+        [inv?.id ?? null, row.id, nextStock, inStock ? `Marked in stock (${nextStock})` : 'Marked out of stock', req.staff.username]
+      );
+    }
+  });
+
+  io.emit('menu:changed');
+  emitStaff('kitchen');
+  emitStaff('admin');
+  emitStaff('administration');
+  res.sendStatus(204);
+});
+
+app.patch('/api/staff/availability/addon/:id', requireRole('kitchen', 'admin'), async (req, res) => {
+  if (!/^\d+$/.test(req.params.id)) fail(400, 'Invalid ingredient id.');
+  const { active } = req.body ?? {};
+  if (typeof active !== 'boolean') fail(400, 'Provide active true or false.');
+  const { rowCount } = await db.query(
+    'UPDATE menu_addons SET active = $2 WHERE id = $1 AND deleted_at IS NULL',
+    [Number(req.params.id), active]
+  );
+  if (!rowCount) fail(404, 'Ingredient not found.');
+  io.emit('menu:changed');
+  emitStaff('kitchen');
+  emitStaff('admin');
+  res.sendStatus(204);
+});
+
 /* ---------------- Cashier Endpoints ---------------- */
 
 app.get('/api/cashier/tables', requireRole('cashier'), async (_, res) => {
@@ -1612,8 +1737,8 @@ app.get('/api/admin/overview', requireRole('admin'), async (_, res) => {
   });
 });
 
-app.post('/api/admin/categories', requireRole('admin'), async (req, res) => {
-  const { kind, label, blurb = '', defaultRole = 'main', defaultCategory } = req.body ?? {};
+async function createTaxonomyEntry(body) {
+  const { kind, label, blurb = '', defaultRole = 'main', defaultCategory } = body ?? {};
   const cleanLabel = typeof label === 'string' ? label.trim().replace(/\s+/g, ' ') : '';
   const cleanBlurb = typeof blurb === 'string' ? blurb.trim().replace(/\s+/g, ' ') : '';
   const cleanRole = typeof defaultRole === 'string' && MEAL_ROLES.has(defaultRole) ? defaultRole : 'main';
@@ -1622,13 +1747,13 @@ app.post('/api/admin/categories', requireRole('admin'), async (req, res) => {
   }
   const activeMenuCats = await getActiveTaxonomySet('menu_category');
   let cleanDefaultCategory = typeof defaultCategory === 'string' ? defaultCategory.trim() : '';
-  if (kind === 'menu_category') {
+  if (kind === 'menu_category' || kind === 'product_type') {
     cleanDefaultCategory = cleanLabel;
   } else if (!cleanDefaultCategory || !activeMenuCats.has(cleanDefaultCategory)) {
     cleanDefaultCategory = [...activeMenuCats][0] ?? 'Sandwiches';
   }
   const slug = cleanLabel.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '') || `cat-${Date.now().toString(36)}`;
-  const key = kind === 'menu_category' ? cleanLabel : slug;
+  const key = (kind === 'menu_category' || kind === 'product_type') ? cleanLabel : slug;
 
   const { rows: [existing] } = await db.query(
     `SELECT id, deleted_at FROM menu_categories
@@ -1648,15 +1773,11 @@ app.post('/api/admin/categories', requireRole('admin'), async (req, res) => {
      RETURNING id, kind, key, label, slug, blurb, default_role, default_category, sort_order, active`,
     [kind, key, cleanLabel, slug, cleanBlurb, cleanRole, cleanDefaultCategory]
   );
-  io.emit('menu:changed');
-  emitStaff('admin');
-  res.status(201).json(created);
-});
+  return created;
+}
 
-app.patch('/api/admin/categories/:id', requireRole('admin'), async (req, res) => {
-  if (!/^\d+$/.test(req.params.id)) fail(400, 'Invalid category id.');
-  const id = Number(req.params.id);
-  const { label, blurb = '', defaultRole = 'main', defaultCategory, active = true } = req.body ?? {};
+async function updateTaxonomyEntry(id, body) {
+  const { label, blurb = '', defaultRole = 'main', defaultCategory, active = true } = body ?? {};
   const cleanLabel = typeof label === 'string' ? label.trim().replace(/\s+/g, ' ') : '';
   const cleanBlurb = typeof blurb === 'string' ? blurb.trim().replace(/\s+/g, ' ') : '';
   const cleanRole = typeof defaultRole === 'string' && MEAL_ROLES.has(defaultRole) ? defaultRole : 'main';
@@ -1674,7 +1795,7 @@ app.patch('/api/admin/categories/:id', requireRole('admin'), async (req, res) =>
     const nextSlug = cleanLabel.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '') || current.slug;
     const dupCheck = await client.query(
       `SELECT id FROM menu_categories
-       WHERE kind = $1 AND id <> $2 AND (LOWER(label) = LOWER($3) OR (kind = 'menu_category' AND LOWER(key) = LOWER($3)))`,
+       WHERE kind = $1 AND id <> $2 AND (LOWER(label) = LOWER($3) OR (kind IN ('menu_category', 'product_type') AND LOWER(key) = LOWER($3)))`,
       [current.kind, id, cleanLabel]
     );
     if (dupCheck.rowCount > 0) fail(409, `Another entry already uses "${cleanLabel}".`);
@@ -1686,6 +1807,19 @@ app.patch('/api/admin/categories/:id', requireRole('admin'), async (req, res) =>
         await client.query('UPDATE menu_variants SET category = $2 WHERE category = $1', [current.key, cleanLabel]);
         await client.query(
           "UPDATE menu_categories SET default_category = $2 WHERE kind = 'craft_base' AND default_category = $1",
+          [current.key, cleanLabel]
+        );
+      }
+      await client.query(
+        `UPDATE menu_categories
+         SET key = $2, label = $2, slug = $3, blurb = $4, default_role = $5, default_category = $2, active = $6
+         WHERE id = $1`,
+        [id, cleanLabel, nextSlug, cleanBlurb, cleanRole, active]
+      );
+    } else if (current.kind === 'product_type') {
+      if (cleanLabel !== current.key) {
+        await client.query(
+          'UPDATE inventory_items SET product_type = $2 WHERE product_type = $1 AND variant_id IS NULL',
           [current.key, cleanLabel]
         );
       }
@@ -1707,43 +1841,9 @@ app.patch('/api/admin/categories/:id', requireRole('admin'), async (req, res) =>
       );
     }
   });
+}
 
-  io.emit('menu:changed');
-  emitStaff('admin');
-  res.sendStatus(204);
-});
-
-app.post('/api/admin/categories/:id/move', requireRole('admin'), async (req, res) => {
-  if (!/^\d+$/.test(req.params.id)) fail(400, 'Invalid category id.');
-  const { direction } = req.body ?? {};
-  if (direction !== 'up' && direction !== 'down') fail(400, 'Direction must be up or down.');
-
-  await transaction(async client => {
-    const { rows: [current] } = await client.query(
-      'SELECT id, kind, sort_order FROM menu_categories WHERE id = $1 AND deleted_at IS NULL FOR UPDATE',
-      [Number(req.params.id)]
-    );
-    if (!current) fail(404, 'Category not found.');
-    const { rows: siblings } = await client.query(
-      'SELECT id, sort_order FROM menu_categories WHERE kind = $1 AND deleted_at IS NULL ORDER BY sort_order, id FOR UPDATE',
-      [current.kind]
-    );
-    const idx = siblings.findIndex(r => Number(r.id) === Number(current.id));
-    const swapIdx = direction === 'up' ? idx - 1 : idx + 1;
-    if (idx < 0 || swapIdx < 0 || swapIdx >= siblings.length) return;
-    const other = siblings[swapIdx];
-    await client.query('UPDATE menu_categories SET sort_order = $2 WHERE id = $1', [current.id, other.sort_order]);
-    await client.query('UPDATE menu_categories SET sort_order = $2 WHERE id = $1', [other.id, current.sort_order]);
-  });
-
-  io.emit('menu:changed');
-  emitStaff('admin');
-  res.sendStatus(204);
-});
-
-app.delete('/api/admin/categories/:id', requireRole('admin'), async (req, res) => {
-  if (!/^\d+$/.test(req.params.id)) fail(400, 'Invalid category id.');
-  const id = Number(req.params.id);
+async function deleteTaxonomyEntry(id) {
   await transaction(async client => {
     const { rows: [current] } = await client.query(
       'SELECT * FROM menu_categories WHERE id = $1 AND deleted_at IS NULL FOR UPDATE',
@@ -1787,9 +1887,65 @@ app.delete('/api/admin/categories/:id', requireRole('admin'), async (req, res) =
       if (Number(used?.cnt ?? 0) > 0) {
         fail(409, `Move or delete the ${used.cnt} active ingredient(s) in "${current.label}" before removing this section.`);
       }
+    } else if (current.kind === 'product_type') {
+      const { rows: [used] } = await client.query(
+        'SELECT COUNT(*)::int AS cnt FROM inventory_items WHERE product_type = $1 AND variant_id IS NULL AND deleted_at IS NULL',
+        [current.key]
+      );
+      if (Number(used?.cnt ?? 0) > 0) {
+        fail(409, `Move or delete the ${used.cnt} product(s) in "${current.label}" before removing this product type.`);
+      }
     }
     await client.query('UPDATE menu_categories SET active = false, deleted_at = now() WHERE id = $1', [id]);
   });
+}
+
+app.post('/api/admin/categories', requireRole('admin'), async (req, res) => {
+  const created = await createTaxonomyEntry(req.body);
+  io.emit('menu:changed');
+  emitStaff('admin');
+  res.status(201).json(created);
+});
+
+app.patch('/api/admin/categories/:id', requireRole('admin'), async (req, res) => {
+  if (!/^\d+$/.test(req.params.id)) fail(400, 'Invalid category id.');
+  await updateTaxonomyEntry(Number(req.params.id), req.body);
+  io.emit('menu:changed');
+  emitStaff('admin');
+  res.sendStatus(204);
+});
+
+app.post('/api/admin/categories/:id/move', requireRole('admin'), async (req, res) => {
+  if (!/^\d+$/.test(req.params.id)) fail(400, 'Invalid category id.');
+  const { direction } = req.body ?? {};
+  if (direction !== 'up' && direction !== 'down') fail(400, 'Direction must be up or down.');
+
+  await transaction(async client => {
+    const { rows: [current] } = await client.query(
+      'SELECT id, kind, sort_order FROM menu_categories WHERE id = $1 AND deleted_at IS NULL FOR UPDATE',
+      [Number(req.params.id)]
+    );
+    if (!current) fail(404, 'Category not found.');
+    const { rows: siblings } = await client.query(
+      'SELECT id, sort_order FROM menu_categories WHERE kind = $1 AND deleted_at IS NULL ORDER BY sort_order, id FOR UPDATE',
+      [current.kind]
+    );
+    const idx = siblings.findIndex(r => Number(r.id) === Number(current.id));
+    const swapIdx = direction === 'up' ? idx - 1 : idx + 1;
+    if (idx < 0 || swapIdx < 0 || swapIdx >= siblings.length) return;
+    const other = siblings[swapIdx];
+    await client.query('UPDATE menu_categories SET sort_order = $2 WHERE id = $1', [current.id, other.sort_order]);
+    await client.query('UPDATE menu_categories SET sort_order = $2 WHERE id = $1', [other.id, current.sort_order]);
+  });
+
+  io.emit('menu:changed');
+  emitStaff('admin');
+  res.sendStatus(204);
+});
+
+app.delete('/api/admin/categories/:id', requireRole('admin'), async (req, res) => {
+  if (!/^\d+$/.test(req.params.id)) fail(400, 'Invalid category id.');
+  await deleteTaxonomyEntry(Number(req.params.id));
   io.emit('menu:changed');
   emitStaff('admin');
   res.sendStatus(204);
@@ -2463,14 +2619,22 @@ app.post('/api/admin/staff/:id/restore', requireRole('admin'), async (req, res) 
 /* ---------------- Administration Endpoints ---------------- */
 
 app.get('/api/administration/overview', requireRole('administration'), async (_, res) => {
-  const [invRes, movRes, consRes, revSummaryRes, attRes, staffRes, revRes, histRes, pnlRes] = await Promise.all([
+  const [invRes, archivedInvRes, allTaxonomies, movRes, consRes, revSummaryRes, attRes, staffRes, revRes, histRes, pnlRes] = await Promise.all([
     db.query(
-      `SELECT i.id, i.name, i.sku, i.unit, i.storage_quantity, i.reorder_level, i.variant_id, i.updated_at,
-              mv.stock AS kitchen_stock, mv.category, mv.size
+      `SELECT i.id, i.name, i.sku, i.product_type, i.unit, i.storage_quantity, i.reorder_level, i.variant_id, i.updated_at,
+              NULL::int AS kitchen_stock, NULL::text AS category, NULL::text AS size
        FROM inventory_items i
-       LEFT JOIN menu_variants mv ON mv.id = i.variant_id
-       ORDER BY i.id`
+       WHERE i.variant_id IS NULL AND i.deleted_at IS NULL
+       ORDER BY i.product_type, i.id`
     ),
+    db.query(
+      `SELECT i.id, i.name, i.sku, i.product_type, i.unit, i.storage_quantity, i.reorder_level, i.variant_id, i.deleted_at, i.updated_at,
+              NULL::int AS kitchen_stock, NULL::text AS category, NULL::text AS size
+       FROM inventory_items i
+       WHERE i.variant_id IS NULL AND i.deleted_at IS NOT NULL
+       ORDER BY i.deleted_at DESC, i.id DESC`
+    ),
+    getTaxonomyRows({ includeArchived: true }),
     db.query(
       `SELECT m.id, m.movement_type, m.storage_delta, m.kitchen_delta, m.reason, m.performed_by, m.created_at,
               COALESCE(i.name, mv.name || ' (' || mv.size || ')') AS item_name
@@ -2550,6 +2714,9 @@ app.get('/api/administration/overview', requireRole('administration'), async (_,
 
   res.json({
     inventory: invRes.rows.map(r => ({ ...r, id: String(r.id) })),
+    archivedInventory: archivedInvRes.rows.map(r => ({ ...r, id: String(r.id) })),
+    productTypes: allTaxonomies.filter(c => c.kind === 'product_type' && !c.deleted_at),
+    archivedProductTypes: allTaxonomies.filter(c => c.kind === 'product_type' && Boolean(c.deleted_at)),
     movements: movRes.rows.map(r => ({ ...r, id: String(r.id) })),
     consumption: consRes.rows.map(r => ({ ...r, revenue_minor: Number(r.revenue_minor) })),
     summary: {
@@ -2579,33 +2746,115 @@ app.get('/api/administration/overview', requireRole('administration'), async (_,
   });
 });
 
+app.post('/api/administration/product-types', requireRole('administration'), async (req, res) => {
+  const created = await createTaxonomyEntry({ ...(req.body ?? {}), kind: 'product_type' });
+  emitStaff('administration');
+  res.status(201).json(created);
+});
+
+app.patch('/api/administration/product-types/:id', requireRole('administration'), async (req, res) => {
+  if (!/^\d+$/.test(req.params.id)) fail(400, 'Invalid product type id.');
+  await updateTaxonomyEntry(Number(req.params.id), req.body);
+  emitStaff('administration');
+  res.sendStatus(204);
+});
+
+app.delete('/api/administration/product-types/:id', requireRole('administration'), async (req, res) => {
+  if (!/^\d+$/.test(req.params.id)) fail(400, 'Invalid product type id.');
+  await deleteTaxonomyEntry(Number(req.params.id));
+  emitStaff('administration');
+  res.sendStatus(204);
+});
+
+app.post('/api/administration/product-types/:id/restore', requireRole('administration'), async (req, res) => {
+  if (!/^\d+$/.test(req.params.id)) fail(400, 'Invalid product type id.');
+  const { rowCount } = await db.query(
+    "UPDATE menu_categories SET deleted_at = NULL, active = true WHERE id = $1 AND kind = 'product_type' AND deleted_at IS NOT NULL",
+    [Number(req.params.id)]
+  );
+  if (!rowCount) fail(404, 'Archived product type not found.');
+  emitStaff('administration');
+  res.sendStatus(204);
+});
+
 app.post('/api/administration/inventory', requireRole('administration'), async (req, res) => {
-  const { name, sku, unit, storageQuantity, reorderLevel } = req.body ?? {};
+  const { name, sku, productType = 'General', unit, storageQuantity, reorderLevel } = req.body ?? {};
+  const cleanName = typeof name === 'string' ? name.trim().replace(/\s+/g, ' ') : '';
+  const cleanType = typeof productType === 'string' && productType.trim() ? productType.trim() : 'General';
+  const cleanUnit = typeof unit === 'string' ? unit.trim() : '';
+  const cleanSku = typeof sku === 'string' && sku.trim()
+    ? sku.trim().toUpperCase().slice(0, 30)
+    : `RAW-${cleanName.replace(/[^a-zA-Z0-9]/g, '').toUpperCase().slice(0, 4) || 'SUP'}-${Date.now().toString(36).slice(-4).toUpperCase()}`;
   if (
-    typeof name !== 'string' || !name.trim()
-    || typeof sku !== 'string' || !sku.trim()
-    || typeof unit !== 'string' || !unit.trim()
+    cleanName.length < 2 || cleanName.length > 80
+    || !cleanUnit || cleanUnit.length > 24
     || !Number.isInteger(storageQuantity) || storageQuantity < 0
     || !Number.isInteger(reorderLevel) || reorderLevel < 0
   ) {
-    fail(400, 'Provide valid inventory item details.');
+    fail(400, 'Provide valid product name, unit, quantity, and low-stock alert level.');
   }
-  await transaction(async client => {
-    const { rows: [item] } = await client.query(
-      `INSERT INTO inventory_items(name, sku, unit, storage_quantity, reorder_level)
-       VALUES ($1, $2, $3, $4, $5) RETURNING id`,
-      [name.trim(), sku.trim().toUpperCase(), unit.trim(), storageQuantity, reorderLevel]
-    );
-    if (storageQuantity > 0) {
-      await client.query(
-        `INSERT INTO stock_movements(inventory_item_id, movement_type, storage_delta, kitchen_delta, reason, performed_by)
-         VALUES ($1, 'restock', $2, 0, 'Initial storage entry', $3)`,
-        [item.id, storageQuantity, req.staff.username]
+  try {
+    await transaction(async client => {
+      const { rows: [item] } = await client.query(
+        `INSERT INTO inventory_items(name, sku, product_type, unit, storage_quantity, reorder_level)
+         VALUES ($1, $2, $3, $4, $5, $6) RETURNING id`,
+        [cleanName, cleanSku, cleanType, cleanUnit, storageQuantity, reorderLevel]
       );
-    }
-  });
+      if (storageQuantity > 0) {
+        await client.query(
+          `INSERT INTO stock_movements(inventory_item_id, movement_type, storage_delta, kitchen_delta, reason, performed_by)
+           VALUES ($1, 'restock', $2, 0, 'Initial storage entry', $3)`,
+          [item.id, storageQuantity, req.staff.username]
+        );
+      }
+    });
+  } catch (err) {
+    if (err.code === '23505') fail(409, 'A product with that name or SKU already exists.');
+    throw err;
+  }
   emitStaff('administration');
   res.status(201).json({ ok: true });
+});
+
+app.patch('/api/administration/inventory/:id', requireRole('administration'), async (req, res) => {
+  if (!/^\d+$/.test(req.params.id)) fail(400, 'Invalid inventory item id.');
+  const { name, productType = 'General', unit, reorderLevel } = req.body ?? {};
+  const cleanName = typeof name === 'string' ? name.trim().replace(/\s+/g, ' ') : '';
+  const cleanType = typeof productType === 'string' && productType.trim() ? productType.trim() : 'General';
+  const cleanUnit = typeof unit === 'string' ? unit.trim() : '';
+  if (cleanName.length < 2 || cleanName.length > 80 || !cleanUnit || !Number.isInteger(reorderLevel) || reorderLevel < 0) {
+    fail(400, 'Provide valid supply details.');
+  }
+  const { rowCount } = await db.query(
+    `UPDATE inventory_items SET name = $2, product_type = $3, unit = $4, reorder_level = $5, updated_at = now()
+     WHERE id = $1 AND variant_id IS NULL AND deleted_at IS NULL`,
+    [req.params.id, cleanName, cleanType, cleanUnit, reorderLevel]
+  );
+  if (!rowCount) fail(404, 'Product not found.');
+  emitStaff('administration');
+  res.sendStatus(204);
+});
+
+app.delete('/api/administration/inventory/:id', requireRole('administration'), async (req, res) => {
+  if (!/^\d+$/.test(req.params.id)) fail(400, 'Invalid inventory item id.');
+  const { rowCount } = await db.query(
+    'UPDATE inventory_items SET deleted_at = now(), updated_at = now() WHERE id = $1 AND variant_id IS NULL AND deleted_at IS NULL',
+    [req.params.id]
+  );
+  if (!rowCount) fail(404, 'Product not found.');
+  emitStaff('administration');
+  res.sendStatus(204);
+});
+
+app.post('/api/administration/inventory/:id/restore', requireRole('administration'), async (req, res) => {
+  if (!/^\d+$/.test(req.params.id)) fail(400, 'Invalid inventory item id.');
+  const { rowCount } = await db.query(
+    'UPDATE inventory_items SET deleted_at = NULL, updated_at = now() WHERE id = $1 AND variant_id IS NULL AND deleted_at IS NOT NULL',
+    [req.params.id]
+  );
+  if (!rowCount) fail(404, 'Archived product not found.');
+  emitStaff('administration');
+  res.sendStatus(204);
 });
 
 app.post('/api/administration/inventory/:id/movement', requireRole('administration'), async (req, res) => {
@@ -2617,11 +2866,13 @@ app.post('/api/administration/inventory/:id/movement', requireRole('administrati
   ) {
     fail(400, 'Choose a valid movement type and positive quantity.');
   }
-  const cleanReason = typeof reason === 'string' && reason.trim() ? reason.trim().slice(0, 140) : type.replace(/_/g, ' ');
+  const cleanReason = typeof reason === 'string' && reason.trim()
+    ? reason.trim().slice(0, 140)
+    : (type === 'transfer_to_kitchen' ? 'Used in kitchen prep' : type.replace(/_/g, ' '));
 
   await transaction(async client => {
     const { rows: [item] } = await client.query(
-      'SELECT * FROM inventory_items WHERE id = $1 FOR UPDATE',
+      'SELECT * FROM inventory_items WHERE id = $1 AND deleted_at IS NULL FOR UPDATE',
       [req.params.id]
     );
     if (!item) fail(404, 'Inventory item not found.');
@@ -2636,18 +2887,19 @@ app.post('/api/administration/inventory/:id/movement', requireRole('administrati
         [item.id, quantity]
       );
     } else if (type === 'transfer_to_kitchen') {
-      if (!item.variant_id) fail(409, 'Raw ingredient is not linked to a kitchen menu variant.');
-      if (item.storage_quantity < quantity) fail(409, 'Not enough storage stock for this transfer.');
+      if (item.storage_quantity < quantity) fail(409, 'Not enough storage stock for this movement.');
       storageDelta = -quantity;
-      kitchenDelta = quantity;
       await client.query(
         'UPDATE inventory_items SET storage_quantity = storage_quantity - $2, updated_at = now() WHERE id = $1',
         [item.id, quantity]
       );
-      await client.query(
-        'UPDATE menu_variants SET stock = stock + $2 WHERE id = $1',
-        [item.variant_id, quantity]
-      );
+      if (item.variant_id) {
+        kitchenDelta = quantity;
+        await client.query(
+          'UPDATE menu_variants SET stock = stock + $2 WHERE id = $1',
+          [item.variant_id, quantity]
+        );
+      }
     } else if (type === 'waste') {
       if (item.storage_quantity < quantity) fail(409, 'Waste quantity exceeds available storage stock.');
       storageDelta = -quantity;

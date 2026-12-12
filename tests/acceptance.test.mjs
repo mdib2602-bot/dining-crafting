@@ -796,4 +796,69 @@ describe('DineCraft Approved QR & Dining Session Acceptance Tests', () => {
     const cfgAfterRestore = (await api('/api/customer-config')).data;
     assert.ok(cfgAfterRestore.categories.some(c => c.id === dessertsCat.id));
   });
+
+  test('AT-16: Administration raw supplies & product types, plus Kitchen and Admin Out-of-Stock control', async () => {
+    const dirToken = await login('director', 'director123');
+    const kitchenToken = await login('kitchen', 'kitchen123');
+    const adminToken = await login('admin', 'admin123');
+
+    // Administration Inventory lists only raw supplies (Chicken Breast 30 kg, Vegetables, Fruits), never menu variants
+    const ops1 = (await api('/api/administration/overview', { token: dirToken })).data;
+    assert.ok(ops1.inventory.length >= 10);
+    assert.ok(ops1.inventory.every(i => i.variant_id === null));
+    const chicken = ops1.inventory.find(i => i.name === 'Chicken Breast');
+    assert.ok(chicken && chicken.storage_quantity === 30 && chicken.unit === 'kg' && chicken.product_type === 'Proteins & Meat');
+    assert.ok(ops1.inventory.some(i => i.product_type === 'Vegetables'));
+    assert.ok(ops1.inventory.some(i => i.product_type === 'Fruits'));
+
+    // Administration can add a Product Type and register a new raw supply inside it
+    const typeRes = await api('/api/administration/product-types', {
+      method: 'POST', token: dirToken, body: { label: 'Seafood' }
+    });
+    assert.equal(typeRes.status, 201);
+    const seafoodType = typeRes.data;
+
+    const addSupply = await api('/api/administration/inventory', {
+      method: 'POST', token: dirToken,
+      body: { name: 'Fresh Salmon Fillet', productType: seafoodType.key, unit: 'kg', storageQuantity: 12, reorderLevel: 4 }
+    });
+    assert.equal(addSupply.status, 201);
+
+    const ops2 = (await api('/api/administration/overview', { token: dirToken })).data;
+    const salmon = ops2.inventory.find(i => i.name === 'Fresh Salmon Fillet');
+    assert.ok(salmon && salmon.storage_quantity === 12 && salmon.product_type === 'Seafood');
+
+    // Cannot delete product type while active supply exists -> 409
+    assert.equal((await api(`/api/administration/product-types/${seafoodType.id}`, { method: 'DELETE', token: dirToken })).status, 409);
+
+    // Kitchen and Admin can mark plates/meals & Craft ingredients Out of Stock and Back in Stock
+    const availRes = await api('/api/staff/availability', { token: kitchenToken });
+    assert.equal(availRes.status, 200);
+    const targetVariant = availRes.data.variants.find(v => v.item_key === 'herb-salad');
+    assert.ok(targetVariant);
+
+    assert.equal((await api(`/api/staff/availability/variant/${targetVariant.id}`, {
+      method: 'PATCH', token: kitchenToken, body: { inStock: false }
+    })).status, 204);
+    assert.equal((await api('/api/menu')).data.find(m => m.id === targetVariant.id).stock, 0);
+
+    // Admin restores it back in stock
+    assert.equal((await api(`/api/staff/availability/variant/${targetVariant.id}`, {
+      method: 'PATCH', token: adminToken, body: { inStock: true, stock: 18 }
+    })).status, 204);
+    assert.equal((await api('/api/menu')).data.find(m => m.id === targetVariant.id).stock, 18);
+
+    // Kitchen toggles a Craft ingredient Out of Stock & back Available
+    const targetAddon = availRes.data.addons[0];
+    assert.ok(targetAddon);
+    assert.equal((await api(`/api/staff/availability/addon/${targetAddon.id}`, {
+      method: 'PATCH', token: kitchenToken, body: { active: false }
+    })).status, 204);
+    assert.equal((await api('/api/addons')).data.some(a => a.id === targetAddon.id), false);
+
+    assert.equal((await api(`/api/staff/availability/addon/${targetAddon.id}`, {
+      method: 'PATCH', token: kitchenToken, body: { active: true }
+    })).status, 204);
+    assert.equal((await api('/api/addons')).data.some(a => a.id === targetAddon.id), true);
+  });
 });

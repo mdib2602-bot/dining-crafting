@@ -2,7 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { io } from 'socket.io-client';
 import type { CustomerSubView } from '../../main';
 import { ApiError, apiFetch } from '../../shared/api';
-import { generateRequestId, money } from '../../shared/format';
+import { addonServingGrams, generateRequestId, money, scaleAddonNutrition } from '../../shared/format';
 import type { CartLine, CategoryConfig, MenuAddon, MenuImages, MenuVariant, TableState } from '../../shared/types';
 import { CartView } from './CartView';
 import { CustomerLayout, type CxTab } from './CustomerLayout';
@@ -211,12 +211,13 @@ export function CustomerPage({ tableCode, subView, onNavigate }: Props) {
     requestIdRef.current = null;
     setSessionEndedNotice(false);
     const addonIds = selectedAddons.map(a => a.id).sort((a, b) => a - b);
+    const addonSelections = selectedAddons.map(a => ({ id: a.id, grams: addonServingGrams(a) }));
     const key = `plate:${variant.id}:${addonIds.join(',')}`;
     const addonPrice = selectedAddons.reduce((s, a) => s + a.price, 0);
     const addonCal = selectedAddons.reduce((s, a) => s + a.calories, 0);
     const addonProt = selectedAddons.reduce((s, a) => s + a.protein_g, 0);
     const addonFiber = selectedAddons.reduce((s, a) => s + a.fiber_g, 0);
-    const addonsLabel = selectedAddons.map(a => a.name).join(', ');
+    const addonsLabel = selectedAddons.map(a => `${a.name} (${addonServingGrams(a)}g)`).join(', ');
 
     setCart(prev => {
       const existing = prev.find(l => l.key === key);
@@ -236,22 +237,36 @@ export function CustomerPage({ tableCode, subView, onNavigate }: Props) {
           fiberG: variant.fiber_g + addonFiber,
           quantity: Math.min(30, qty),
           addonIds: addonIds.length ? addonIds : undefined,
+          addonSelections: addonSelections.length ? addonSelections : undefined,
           addonsLabel: addonsLabel || undefined
         }
       ];
     });
   }
 
-  function addMealToCart(selectedVariants: MenuVariant[], selectedAddons: MenuAddon[], mealLabel: string) {
+  function addMealToCart(
+    selectedVariants: MenuVariant[],
+    selectedSelections: { addon: MenuAddon; grams: number }[],
+    mealLabel: string
+  ) {
     requestIdRef.current = null;
     setSessionEndedNotice(false);
     const batchTag = `${mealLabel} #${Date.now().toString().slice(-4)}`;
-    const addonPrice = selectedAddons.reduce((s, a) => s + a.price, 0);
-    const addonCal = selectedAddons.reduce((s, a) => s + a.calories, 0);
-    const addonProt = selectedAddons.reduce((s, a) => s + a.protein_g, 0);
-    const addonFiber = selectedAddons.reduce((s, a) => s + a.fiber_g, 0);
-    const addonIds = selectedAddons.map(a => a.id);
-    const addonsLabel = selectedAddons.map(a => a.name).join(', ');
+    const scaledTotals = selectedSelections.reduce(
+      (acc, { addon, grams }) => {
+        const s = scaleAddonNutrition(addon, grams);
+        return {
+          price: acc.price + s.price,
+          calories: acc.calories + s.calories,
+          proteinG: acc.proteinG + s.proteinG,
+          fiberG: acc.fiberG + s.fiberG
+        };
+      },
+      { price: 0, calories: 0, proteinG: 0, fiberG: 0 }
+    );
+    const addonIds = selectedSelections.map(({ addon }) => addon.id);
+    const addonSelections = selectedSelections.map(({ addon, grams }) => ({ id: addon.id, grams }));
+    const addonsLabel = selectedSelections.map(({ addon, grams }) => `${addon.name} (${grams}g)`).join(', ');
 
     setCart(prev => [
       ...prev,
@@ -260,13 +275,14 @@ export function CustomerPage({ tableCode, subView, onNavigate }: Props) {
         variantId: variant.id,
         name: variant.name,
         size: variant.size,
-        unitPrice: variant.price + (idx === 0 ? addonPrice : 0),
-        calories: variant.calories + (idx === 0 ? addonCal : 0),
-        proteinG: variant.protein_g + (idx === 0 ? addonProt : 0),
-        fiberG: variant.fiber_g + (idx === 0 ? addonFiber : 0),
+        unitPrice: variant.price + (idx === 0 ? scaledTotals.price : 0),
+        calories: variant.calories + (idx === 0 ? scaledTotals.calories : 0),
+        proteinG: variant.protein_g + (idx === 0 ? scaledTotals.proteinG : 0),
+        fiberG: variant.fiber_g + (idx === 0 ? scaledTotals.fiberG : 0),
         quantity: 1,
         mealGroup: batchTag,
         addonIds: idx === 0 && addonIds.length ? addonIds : undefined,
+        addonSelections: idx === 0 && addonSelections.length ? addonSelections : undefined,
         addonsLabel: idx === 0 && addonsLabel ? addonsLabel : undefined
       }))
     ]);
@@ -298,7 +314,8 @@ export function CustomerPage({ tableCode, subView, onNavigate }: Props) {
               id: line.variantId,
               quantity: line.quantity,
               mealGroup: line.mealGroup ?? null,
-              addonIds: line.addonIds ?? []
+              addonIds: line.addonIds ?? [],
+              addonSelections: line.addonSelections
             }))
           }
         });

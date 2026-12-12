@@ -54,6 +54,7 @@ function OptionStep({
 
       {items.map(item => {
         const on = item.id === selectedId;
+        const out = item.stock <= 0;
         return (
           <button
             key={item.id}
@@ -61,17 +62,20 @@ function OptionStep({
             className="cx-opt cx-opt-rich"
             role="radio"
             aria-checked={on}
+            disabled={out}
             onClick={() => onSelect(item.id)}
           >
             <span className={`cx-radio ${on ? 'on' : ''}`}>{on && <span />}</span>
             <span className="cx-opt-thumb" style={backgroundStyle(resolveItemImage(images, item))} />
             <span className="cx-opt-label">
-              {item.name}
+              <span>
+                {item.name} {out && <span className="cx-tag out">Out of stock</span>}
+              </span>
               <small>
                 {item.size} · {item.calories} kcal · {item.protein_g}g protein
               </small>
             </span>
-            <span className="cx-opt-price">{money(item.price)}</span>
+            <span className="cx-opt-price">{out ? 'Unavailable' : money(item.price)}</span>
           </button>
         );
       })}
@@ -148,7 +152,7 @@ export function MealBuilder({ menu, addons, craftStyles, addonSections, images, 
     return mains.filter(tab.match);
   }, [mains, baseFilter, baseTabs]);
 
-  const [mainId, setMainId] = useState<number | null>(() => mains[0]?.id ?? null);
+  const [mainId, setMainId] = useState<number | null>(() => (mains.find(m => m.stock > 0) ?? mains[0])?.id ?? null);
   const [sideId, setSideId] = useState<number | null>(null);
   const [drinkId, setDrinkId] = useState<number | null>(null);
   const [extraId, setExtraId] = useState<number | null>(null);
@@ -161,14 +165,29 @@ export function MealBuilder({ menu, addons, craftStyles, addonSections, images, 
     return ids.map(id => menu.find(m => m.id === id)).filter((v): v is MenuVariant => Boolean(v));
   }, [menu, mainId, sideId, drinkId, extraId]);
 
+  useEffect(() => {
+    const valid = (id: number | null) => {
+      if (id === null) return false;
+      const item = menu.find(m => m.id === id);
+      return Boolean(item && item.stock > 0);
+    };
+    if (mainId !== null && !valid(mainId)) {
+      setMainId(mains.find(m => m.stock > 0)?.id ?? null);
+    }
+    if (sideId !== null && !valid(sideId)) setSideId(null);
+    if (drinkId !== null && !valid(drinkId)) setDrinkId(null);
+    if (extraId !== null && !valid(extraId)) setExtraId(null);
+  }, [menu, mains, mainId, sideId, drinkId, extraId]);
+
   function selectBaseFilter(key: BaseFilter) {
     setBaseFilter(key);
     if (key !== 'all') {
       const tab = baseTabs.find(t => t.key === key);
       if (tab) {
         const nextMains = mains.filter(tab.match);
-        if (nextMains.length > 0 && !nextMains.some(m => m.id === mainId)) {
-          setMainId(nextMains[0].id);
+        const currentOk = nextMains.some(m => m.id === mainId && m.stock > 0);
+        if (!currentOk) {
+          setMainId(nextMains.find(m => m.stock > 0)?.id ?? null);
         }
       }
     }
@@ -309,6 +328,7 @@ export function MealBuilder({ menu, addons, craftStyles, addonSections, images, 
         </div>
         {filteredMains.map(item => {
           const on = item.id === mainId;
+          const out = item.stock <= 0;
           return (
             <button
               key={item.id}
@@ -316,17 +336,20 @@ export function MealBuilder({ menu, addons, craftStyles, addonSections, images, 
               className="cx-opt cx-opt-rich"
               role="radio"
               aria-checked={on}
+              disabled={out}
               onClick={() => setMainId(item.id)}
             >
               <span className={`cx-radio ${on ? 'on' : ''}`}>{on && <span />}</span>
               <span className="cx-opt-thumb" style={backgroundStyle(resolveItemImage(images, item))} />
               <span className="cx-opt-label">
-                {item.name}
+                <span>
+                  {item.name} {out && <span className="cx-tag out">Out of stock</span>}
+                </span>
                 <small>
                   {item.size} · {item.calories} kcal · {item.protein_g}g protein
                 </small>
               </span>
-              <span className="cx-opt-price">{money(item.price)}</span>
+              <span className="cx-opt-price">{out ? 'Unavailable' : money(item.price)}</span>
             </button>
           );
         })}
@@ -454,7 +477,12 @@ export function MealBuilder({ menu, addons, craftStyles, addonSections, images, 
             <small>{totals.calories} kcal</small>
             <strong>{money(totals.price)}</strong>
           </div>
-          <button type="button" className="cx-cta" disabled={busy || selected.length === 0} onClick={handleAdd}>
+          <button
+            type="button"
+            className="cx-cta"
+            disabled={busy || selected.length === 0 || selected.some(v => v.stock <= 0)}
+            onClick={handleAdd}
+          >
             {flash ? 'Added to cart' : 'Add crafted meal'}
           </button>
         </div>

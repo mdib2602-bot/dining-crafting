@@ -1,23 +1,38 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useMemo, useState } from 'react';
 import type { FormEvent } from 'react';
 import { io } from 'socket.io-client';
 import { apiFetch } from '../../shared/api';
 import { formatTime, money } from '../../shared/format';
-import type { AdministrationOverview, ReviewRow } from '../../shared/types';
+import type { AdministrationOverview, CategoryConfig, InventoryItem, ReviewRow } from '../../shared/types';
 import { StaffLayout } from '../staff/StaffLayout';
+
+const DEFAULT_UNITS = ['kg', 'g', 'liters', 'pcs', 'boxes', 'packs'];
 
 function AdministrationConsole({ token }: { token: string }) {
   const [tab, setTab] = useState<'inventory' | 'consumption' | 'pnl' | 'attendance' | 'reviews'>('inventory');
   const [data, setData] = useState<AdministrationOverview | null>(null);
   const [error, setError] = useState('');
+  const [notice, setNotice] = useState('');
   const [busy, setBusy] = useState(false);
 
-  // New inventory item
+  // Purchased supply & product type controls
+  const [typeFilter, setTypeFilter] = useState<string>('all');
+  const [invSearch, setInvSearch] = useState('');
+  const [newTypeName, setNewTypeName] = useState('');
+  const [addingTypeInline, setAddingTypeInline] = useState(false);
+  const [confirmRemoveTypeId, setConfirmRemoveTypeId] = useState<number | null>(null);
+  const [showArchivedTypes, setShowArchivedTypes] = useState(false);
+  const [showArchivedInv, setShowArchivedInv] = useState(false);
+
+  // New purchased supply item
   const [invName, setInvName] = useState('');
+  const [invType, setInvType] = useState('Proteins & Meat');
   const [invSku, setInvSku] = useState('');
   const [invUnit, setInvUnit] = useState('kg');
-  const [invQty, setInvQty] = useState('20');
+  const [invQty, setInvQty] = useState('30');
   const [invReorder, setInvReorder] = useState('5');
+  const [editingInv, setEditingInv] = useState<InventoryItem | null>(null);
+  const [confirmDeleteInvId, setConfirmDeleteInvId] = useState<string | null>(null);
 
   // Movement inputs per inventory row
   const [movQty, setMovQty] = useState<Record<string, string>>({});
@@ -64,33 +79,152 @@ function AdministrationConsole({ token }: { token: string }) {
     e.preventDefault();
     setBusy(true);
     setError('');
+    setNotice('');
     try {
       await apiFetch<void>('/api/administration/inventory', {
         method: 'POST',
         token,
         body: {
           name: invName,
+          productType: invType,
           sku: invSku,
           unit: invUnit,
           storageQuantity: Number(invQty),
           reorderLevel: Number(invReorder)
         }
       });
+      setNotice(`Added "${invName.trim()}" (${invQty} ${invUnit}) to ${invType}.`);
       setInvName('');
       setInvSku('');
       await loadOverview();
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Could not add inventory item.');
+      setError(err instanceof Error ? err.message : 'Could not add product.');
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function saveInventoryEdit(e: FormEvent) {
+    e.preventDefault();
+    if (!editingInv) return;
+    setBusy(true);
+    setError('');
+    setNotice('');
+    try {
+      await apiFetch<void>(`/api/administration/inventory/${editingInv.id}`, {
+        method: 'PATCH',
+        token,
+        body: {
+          name: editingInv.name,
+          productType: editingInv.product_type,
+          unit: editingInv.unit,
+          reorderLevel: editingInv.reorder_level
+        }
+      });
+      setNotice(`Updated "${editingInv.name}".`);
+      setEditingInv(null);
+      await loadOverview();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Could not update product.');
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function softDeleteInventory(id: string, name: string) {
+    setBusy(true);
+    setError('');
+    setNotice('');
+    try {
+      await apiFetch<void>(`/api/administration/inventory/${id}`, { method: 'DELETE', token });
+      setConfirmDeleteInvId(null);
+      setNotice(`Removed "${name}" (kept in database).`);
+      await loadOverview();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Could not remove product.');
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function restoreInventory(id: string, name: string) {
+    setBusy(true);
+    setError('');
+    setNotice('');
+    try {
+      await apiFetch<void>(`/api/administration/inventory/${id}/restore`, { method: 'POST', token });
+      setNotice(`Restored "${name}".`);
+      await loadOverview();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Could not restore product.');
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function addProductType(labelText: string): Promise<CategoryConfig | null> {
+    const clean = labelText.trim();
+    if (clean.length < 2) return null;
+    setBusy(true);
+    setError('');
+    setNotice('');
+    try {
+      const created = await apiFetch<CategoryConfig>('/api/administration/product-types', {
+        method: 'POST',
+        token,
+        body: { label: clean }
+      });
+      setNotice(`Added product type "${created.label}".`);
+      setNewTypeName('');
+      setAddingTypeInline(false);
+      await loadOverview();
+      return created;
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Could not add product type.');
+      return null;
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function removeProductType(id: number, labelText: string) {
+    setBusy(true);
+    setError('');
+    setNotice('');
+    try {
+      await apiFetch<void>(`/api/administration/product-types/${id}`, { method: 'DELETE', token });
+      setConfirmRemoveTypeId(null);
+      if (typeFilter === labelText) setTypeFilter('all');
+      setNotice(`Removed product type "${labelText}" (kept in database).`);
+      await loadOverview();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Could not remove product type.');
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function restoreProductType(id: number, labelText: string) {
+    setBusy(true);
+    setError('');
+    setNotice('');
+    try {
+      await apiFetch<void>(`/api/administration/product-types/${id}/restore`, { method: 'POST', token });
+      setNotice(`Restored product type "${labelText}".`);
+      await loadOverview();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Could not restore product type.');
     } finally {
       setBusy(false);
     }
   }
 
   async function submitMovement(itemId: string) {
-    const qty = Number(movQty[itemId] ?? '10');
+    const qty = Number(movQty[itemId] ?? '5');
     const type = movType[itemId] ?? 'restock';
     setBusy(true);
     setError('');
+    setNotice('');
     try {
       await apiFetch<void>(`/api/administration/inventory/${itemId}/movement`, {
         method: 'POST',
@@ -98,6 +232,7 @@ function AdministrationConsole({ token }: { token: string }) {
         body: { type, quantity: qty, reason: movReason[itemId] ?? '' }
       });
       setMovReason(prev => ({ ...prev, [itemId]: '' }));
+      setNotice('Updated storage stock.');
       await loadOverview();
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Stock movement failed.');
@@ -160,6 +295,24 @@ function AdministrationConsole({ token }: { token: string }) {
     }
   }
 
+  const productTypes = useMemo(() => data?.productTypes ?? [], [data?.productTypes]);
+  useEffect(() => {
+    if (productTypes.length > 0 && !productTypes.some(pt => pt.key === invType)) {
+      setInvType(productTypes[0].key);
+    }
+  }, [productTypes, invType]);
+
+  const filteredInventory = useMemo(() => {
+    const q = invSearch.trim().toLowerCase();
+    return (data?.inventory ?? []).filter(item => {
+      if (typeFilter !== 'all' && item.product_type !== typeFilter) return false;
+      if (q && !item.name.toLowerCase().includes(q) && !item.product_type.toLowerCase().includes(q)) return false;
+      return true;
+    });
+  }, [data?.inventory, typeFilter, invSearch]);
+
+  const selectedTypeRow = productTypes.find(pt => pt.key === invType);
+
   return (
     <>
       {error && (
@@ -167,6 +320,14 @@ function AdministrationConsole({ token }: { token: string }) {
           <span>{error}</span>
           <button type="button" className="retry-btn" onClick={() => void loadOverview()}>
             Retry
+          </button>
+        </div>
+      )}
+      {notice && (
+        <div className="notice-banner" role="status">
+          <span>{notice}</span>
+          <button type="button" className="ghost-light-btn" onClick={() => setNotice('')}>
+            Dismiss
           </button>
         </div>
       )}
@@ -196,52 +357,297 @@ function AdministrationConsole({ token }: { token: string }) {
       ) : tab === 'inventory' ? (
         <div className="stack">
           <article className="panel-card">
-            <p className="eyebrow">ADD STORAGE ITEM</p>
-            <h2>Register raw ingredient or supply</h2>
-            <form className="form-inline" onSubmit={e => void addInventoryItem(e)}>
-              <input placeholder="Item name" value={invName} required onChange={e => setInvName(e.target.value)} />
-              <input placeholder="SKU" value={invSku} required onChange={e => setInvSku(e.target.value)} />
-              <input placeholder="Unit (kg, liters)" value={invUnit} required onChange={e => setInvUnit(e.target.value)} />
-              <input type="number" min="0" placeholder="Storage qty" value={invQty} required onChange={e => setInvQty(e.target.value)} />
-              <input type="number" min="0" placeholder="Reorder level" value={invReorder} required onChange={e => setInvReorder(e.target.value)} />
+            <div className="catalog-head">
+              <div>
+                <p className="eyebrow">PURCHASED PRODUCT TYPES</p>
+                <h2>Supply Categories ({productTypes.length})</h2>
+              </div>
+              {(data.archivedProductTypes?.length ?? 0) > 0 && (
+                <button type="button" className="ghost-btn" onClick={() => setShowArchivedTypes(prev => !prev)}>
+                  {showArchivedTypes ? 'Hide archived types' : `Archived types (${data.archivedProductTypes?.length ?? 0})`}
+                </button>
+              )}
+            </div>
+
+            <form
+              className="form-inline"
+              style={{ marginBottom: 14 }}
+              onSubmit={e => {
+                e.preventDefault();
+                void addProductType(newTypeName);
+              }}
+            >
+              <input
+                placeholder="Add product type (e.g. Seafood, Spices, Packaging...)"
+                value={newTypeName}
+                minLength={2}
+                maxLength={40}
+                required
+                onChange={e => setNewTypeName(e.target.value)}
+              />
               <button type="submit" disabled={busy}>
-                Add item
+                + Add Type
+              </button>
+            </form>
+
+            <div className="catalog-filters" style={{ marginBottom: 0 }}>
+              <button type="button" aria-pressed={typeFilter === 'all'} onClick={() => setTypeFilter('all')}>
+                All Types ({data.inventory.length})
+              </button>
+              {productTypes.map(pt => {
+                const cnt = data.inventory.filter(i => i.product_type === pt.key).length;
+                return (
+                  <button key={pt.id} type="button" aria-pressed={typeFilter === pt.key} onClick={() => setTypeFilter(pt.key)}>
+                    {pt.label} ({cnt})
+                  </button>
+                );
+              })}
+            </div>
+
+            {showArchivedTypes && (data.archivedProductTypes?.length ?? 0) > 0 && (
+              <div className="table-wrap" style={{ marginTop: 12 }}>
+                <table>
+                  <thead>
+                    <tr>
+                      <th>Archived Product Type</th>
+                      <th>Action</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {(data.archivedProductTypes ?? []).map(pt => (
+                      <tr key={pt.id}>
+                        <td>{pt.label}</td>
+                        <td>
+                          <button type="button" className="ghost-btn" disabled={busy} onClick={() => void restoreProductType(pt.id, pt.label)}>
+                            Restore
+                          </button>
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            )}
+          </article>
+
+          <article className="panel-card">
+            <p className="eyebrow">ADD PURCHASED PRODUCT</p>
+            <h2>Register Raw Supply (Chicken, Vegetables, Fruits, etc.)</h2>
+            <form className="form-grid" onSubmit={e => void addInventoryItem(e)}>
+              <label>
+                Product name
+                <input
+                  placeholder="Chicken Breast"
+                  value={invName}
+                  minLength={2}
+                  maxLength={80}
+                  required
+                  onChange={e => setInvName(e.target.value)}
+                />
+              </label>
+
+              <div className="field-stack">
+                <span>Product type</span>
+                <div className="inline-select-row">
+                  <select aria-label="Product type" value={invType} onChange={e => setInvType(e.target.value)}>
+                    {productTypes.map(pt => (
+                      <option key={pt.id} value={pt.key}>
+                        {pt.label}
+                      </option>
+                    ))}
+                  </select>
+                  <button
+                    type="button"
+                    className="ghost-btn"
+                    disabled={busy}
+                    onClick={() => {
+                      setConfirmRemoveTypeId(null);
+                      setAddingTypeInline(prev => !prev);
+                    }}
+                  >
+                    {addingTypeInline ? 'Close' : '+ Add'}
+                  </button>
+                  <button
+                    type="button"
+                    className="danger-btn"
+                    disabled={busy || productTypes.length <= 1 || !selectedTypeRow}
+                    onClick={() => {
+                      setAddingTypeInline(false);
+                      setConfirmRemoveTypeId(prev => (prev ? null : selectedTypeRow?.id ?? null));
+                    }}
+                  >
+                    Remove
+                  </button>
+                </div>
+                {addingTypeInline && (
+                  <div className="inline-select-add">
+                    <input
+                      placeholder="New type..."
+                      value={newTypeName}
+                      onChange={e => setNewTypeName(e.target.value)}
+                    />
+                    <button
+                      type="button"
+                      disabled={busy || newTypeName.trim().length < 2}
+                      onClick={async () => {
+                        const created = await addProductType(newTypeName);
+                        if (created) setInvType(created.key);
+                      }}
+                    >
+                      Save
+                    </button>
+                  </div>
+                )}
+                {confirmRemoveTypeId && selectedTypeRow && (
+                  <div className="inline-select-add">
+                    <button
+                      type="button"
+                      className="danger-btn"
+                      disabled={busy}
+                      onClick={() => void removeProductType(selectedTypeRow.id, selectedTypeRow.label)}
+                    >
+                      Confirm remove {selectedTypeRow.label}
+                    </button>
+                    <button type="button" className="ghost-btn" onClick={() => setConfirmRemoveTypeId(null)}>
+                      Cancel
+                    </button>
+                  </div>
+                )}
+              </div>
+
+              <label>
+                Quantity in storage
+                <input type="number" min="0" value={invQty} required onChange={e => setInvQty(e.target.value)} />
+              </label>
+
+              <label>
+                Unit
+                <select value={DEFAULT_UNITS.includes(invUnit) ? invUnit : 'custom'} onChange={e => setInvUnit(e.target.value === 'custom' ? '' : e.target.value)}>
+                  {DEFAULT_UNITS.map(u => (
+                    <option key={u} value={u}>
+                      {u}
+                    </option>
+                  ))}
+                </select>
+              </label>
+
+              <label>
+                Low-stock alert level
+                <input type="number" min="0" value={invReorder} required onChange={e => setInvReorder(e.target.value)} />
+              </label>
+
+              <label>
+                Code / SKU (optional)
+                <input placeholder="Auto if empty" value={invSku} onChange={e => setInvSku(e.target.value)} />
+              </label>
+
+              <button type="submit" disabled={busy}>
+                + Add Supply
               </button>
             </form>
           </article>
 
+          {editingInv && (
+            <article className="panel-card alert-panel">
+              <p className="eyebrow">EDIT PRODUCT #{editingInv.sku}</p>
+              <h2>{editingInv.name}</h2>
+              <form className="form-inline" onSubmit={e => void saveInventoryEdit(e)}>
+                <input
+                  value={editingInv.name}
+                  required
+                  onChange={e => setEditingInv({ ...editingInv, name: e.target.value })}
+                />
+                <select
+                  value={editingInv.product_type}
+                  onChange={e => setEditingInv({ ...editingInv, product_type: e.target.value })}
+                >
+                  {productTypes.map(pt => (
+                    <option key={pt.id} value={pt.key}>
+                      {pt.label}
+                    </option>
+                  ))}
+                </select>
+                <select
+                  value={editingInv.unit}
+                  onChange={e => setEditingInv({ ...editingInv, unit: e.target.value })}
+                >
+                  {DEFAULT_UNITS.map(u => (
+                    <option key={u} value={u}>
+                      {u}
+                    </option>
+                  ))}
+                </select>
+                <input
+                  type="number"
+                  min="0"
+                  value={editingInv.reorder_level}
+                  onChange={e => setEditingInv({ ...editingInv, reorder_level: Number(e.target.value) })}
+                />
+                <button type="submit" disabled={busy}>
+                  Save
+                </button>
+                <button type="button" className="ghost-btn" onClick={() => setEditingInv(null)}>
+                  Cancel
+                </button>
+              </form>
+            </article>
+          )}
+
           <article className="panel-card">
-            <p className="eyebrow">STORAGE & KITCHEN STOCK</p>
-            <h2>Inventory levels ({data.inventory.length})</h2>
+            <div className="catalog-head">
+              <div>
+                <p className="eyebrow">WAREHOUSE &amp; KITCHEN SUPPLIES</p>
+                <h2>
+                  {typeFilter === 'all' ? 'All Purchased Supplies' : typeFilter} ({filteredInventory.length})
+                </h2>
+              </div>
+              <div className="form-inline">
+                <input
+                  type="text"
+                  placeholder="Search chicken, vegetables..."
+                  value={invSearch}
+                  onChange={e => setInvSearch(e.target.value)}
+                />
+                {(data.archivedInventory?.length ?? 0) > 0 && (
+                  <button type="button" className="ghost-btn" onClick={() => setShowArchivedInv(prev => !prev)}>
+                    {showArchivedInv ? 'Hide archived' : `Archived (${data.archivedInventory?.length ?? 0})`}
+                  </button>
+                )}
+              </div>
+            </div>
             <div className="table-wrap">
               <table>
                 <thead>
                   <tr>
-                    <th>SKU</th>
-                    <th>Item</th>
-                    <th>Storage Stock</th>
-                    <th>Kitchen Stock</th>
-                    <th>Reorder</th>
-                    <th>Record Movement</th>
+                    <th>Product</th>
+                    <th>Type</th>
+                    <th>In Storage</th>
+                    <th>Alert Level</th>
+                    <th>Update Stock</th>
+                    <th>Action</th>
                   </tr>
                 </thead>
                 <tbody>
-                  {data.inventory.map(item => {
+                  {filteredInventory.map(item => {
                     const low = item.storage_quantity <= item.reorder_level;
                     return (
                       <tr key={item.id}>
                         <td>
-                          <code>{item.sku}</code>
+                          <strong>{item.name}</strong>
+                          <div className="muted small">
+                            <code>{item.sku}</code>
+                          </div>
                         </td>
-                        <td>{item.name}</td>
+                        <td>{item.product_type}</td>
                         <td>
                           <strong>
                             {item.storage_quantity} {item.unit}
                           </strong>{' '}
                           {low && <span className="badge red">Low</span>}
                         </td>
-                        <td>{item.kitchen_stock != null ? `${item.kitchen_stock} portions` : 'Raw supply'}</td>
-                        <td>{item.reorder_level}</td>
+                        <td>
+                          {item.reorder_level} {item.unit}
+                        </td>
                         <td>
                           <div className="movement-controls">
                             <select
@@ -253,20 +659,20 @@ function AdministrationConsole({ token }: { token: string }) {
                                 }))
                               }
                             >
-                              <option value="restock">Restock storage</option>
-                              {item.variant_id && <option value="transfer_to_kitchen">Transfer to kitchen</option>}
-                              <option value="waste">Record waste</option>
-                              <option value="adjustment">Set storage count</option>
+                              <option value="restock">+ Restock storage</option>
+                              <option value="transfer_to_kitchen">- Use in kitchen</option>
+                              <option value="waste">- Record waste</option>
+                              <option value="adjustment">= Set exact count</option>
                             </select>
                             <input
                               type="number"
                               min="1"
-                              value={movQty[item.id] ?? '10'}
+                              value={movQty[item.id] ?? '5'}
                               onChange={e => setMovQty(prev => ({ ...prev, [item.id]: e.target.value }))}
                             />
                             <input
                               type="text"
-                              placeholder="Reason"
+                              placeholder="Note (optional)"
                               value={movReason[item.id] ?? ''}
                               onChange={e => setMovReason(prev => ({ ...prev, [item.id]: e.target.value }))}
                             />
@@ -275,12 +681,60 @@ function AdministrationConsole({ token }: { token: string }) {
                             </button>
                           </div>
                         </td>
+                        <td>
+                          <div className="inline-actions">
+                            <button type="button" className="ghost-btn" disabled={busy} onClick={() => setEditingInv({ ...item })}>
+                              Edit
+                            </button>
+                            {confirmDeleteInvId === item.id ? (
+                              <>
+                                <button type="button" className="danger-btn" disabled={busy} onClick={() => void softDeleteInventory(item.id, item.name)}>
+                                  Confirm
+                                </button>
+                                <button type="button" className="ghost-btn" onClick={() => setConfirmDeleteInvId(null)}>
+                                  Cancel
+                                </button>
+                              </>
+                            ) : (
+                              <button type="button" className="danger-btn" disabled={busy} onClick={() => setConfirmDeleteInvId(item.id)}>
+                                Delete
+                              </button>
+                            )}
+                          </div>
+                        </td>
                       </tr>
                     );
                   })}
                 </tbody>
               </table>
             </div>
+
+            {showArchivedInv && (data.archivedInventory?.length ?? 0) > 0 && (
+              <div className="table-wrap" style={{ marginTop: 14 }}>
+                <table>
+                  <thead>
+                    <tr>
+                      <th>Archived Product</th>
+                      <th>Type</th>
+                      <th>Action</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {(data.archivedInventory ?? []).map(item => (
+                      <tr key={item.id}>
+                        <td>{item.name}</td>
+                        <td>{item.product_type}</td>
+                        <td>
+                          <button type="button" className="ghost-btn" disabled={busy} onClick={() => void restoreInventory(item.id, item.name)}>
+                            Restore
+                          </button>
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            )}
           </article>
 
           <article className="panel-card">

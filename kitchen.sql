@@ -60,10 +60,12 @@ CREATE TABLE inventory_items (
   id bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
   name text NOT NULL UNIQUE,
   sku text NOT NULL UNIQUE,
+  product_type text NOT NULL DEFAULT 'General',
   unit text NOT NULL DEFAULT 'portions',
   storage_quantity integer NOT NULL DEFAULT 0 CHECK (storage_quantity >= 0),
   reorder_level integer NOT NULL DEFAULT 15 CHECK (reorder_level >= 0),
   variant_id int UNIQUE REFERENCES menu_variants(id),
+  deleted_at timestamptz,
   updated_at timestamptz NOT NULL DEFAULT now()
 );
 
@@ -147,9 +149,9 @@ INSERT INTO inventory_items (name, sku, unit, storage_quantity, reorder_level, v
 SELECT name || ' (' || size || ')', 'SKU-' || LPAD(id::text, 3, '0'), 'portions', 80, 15, id
 FROM menu_variants;
 
-INSERT INTO inventory_items (name, sku, unit, storage_quantity, reorder_level, variant_id) VALUES
-('Cold-Pressed Olive Oil', 'RAW-OIL-01', 'liters', 24, 6, NULL),
-('Stoneground Pizza Flour', 'RAW-FLR-02', 'kg', 95, 25, NULL);
+INSERT INTO inventory_items (name, sku, product_type, unit, storage_quantity, reorder_level, variant_id) VALUES
+('Cold-Pressed Olive Oil', 'RAW-OIL-01', 'Oils & Sauces', 'liters', 24, 6, NULL),
+('Stoneground Pizza Flour', 'RAW-FLR-02', 'Dry Goods & Breads', 'kg', 95, 25, NULL);
 
 INSERT INTO stock_movements (inventory_item_id, variant_id, movement_type, storage_delta, kitchen_delta, reason, performed_by)
 SELECT id, variant_id, 'restock', storage_quantity, COALESCE((SELECT stock FROM menu_variants m WHERE m.id = inventory_items.variant_id), 0), 'Initial opening stock', 'system'

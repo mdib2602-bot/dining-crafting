@@ -1045,6 +1045,44 @@ function AdminConsole({
     }
   }
 
+  async function toggleVariantStock(id: number, name: string, inStock: boolean) {
+    setBusy(true);
+    setError('');
+    setNotice('');
+    try {
+      await apiFetch<void>(`/api/staff/availability/variant/${id}`, {
+        method: 'PATCH',
+        token,
+        body: { inStock, stock: inStock ? 20 : 0 }
+      });
+      setNotice(inStock ? `Restocked "${name}" (20 portions).` : `Marked "${name}" as Out of Stock.`);
+      await loadOverview();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Could not update stock status.');
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function toggleAddonStock(id: number, name: string, active: boolean) {
+    setBusy(true);
+    setError('');
+    setNotice('');
+    try {
+      await apiFetch<void>(`/api/staff/availability/addon/${id}`, {
+        method: 'PATCH',
+        token,
+        body: { active }
+      });
+      setNotice(active ? `"${name}" is back in stock.` : `Marked "${name}" as Out of Stock.`);
+      await loadOverview();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Could not update ingredient status.');
+    } finally {
+      setBusy(false);
+    }
+  }
+
   async function restoreMenuItem(id: number, name: string) {
     setBusy(true);
     setError('');
@@ -1906,9 +1944,25 @@ function AdminConsole({
                                   <td>
                                     {item.minutes} min / {item.capacity} batch
                                   </td>
-                                  <td>{item.active ? 'Active' : 'Hidden'}</td>
+                                  <td>
+                                    {item.stock <= 0 ? (
+                                      <span className="badge red">Out of Stock</span>
+                                    ) : item.active ? (
+                                      <span className="badge green">{item.stock} left</span>
+                                    ) : (
+                                      'Hidden'
+                                    )}
+                                  </td>
                                   <td>
                                     <div className="inline-actions">
+                                      <button
+                                        type="button"
+                                        className={item.stock > 0 ? 'ghost-btn' : ''}
+                                        disabled={busy}
+                                        onClick={() => void toggleVariantStock(item.id, `${item.name} (${item.size})`, item.stock <= 0)}
+                                      >
+                                        {item.stock > 0 ? 'Out of Stock' : 'Restock'}
+                                      </button>
                                       <button
                                         type="button"
                                         className="ghost-btn"
@@ -2340,9 +2394,25 @@ function AdminConsole({
                                 <td>
                                   {item.minutes} min / {item.capacity} batch
                                 </td>
-                                <td>{item.active ? 'Active' : 'Hidden'}</td>
+                                <td>
+                                  {item.stock <= 0 ? (
+                                    <span className="badge red">Out of Stock</span>
+                                  ) : item.active ? (
+                                    <span className="badge green">{item.stock} left</span>
+                                  ) : (
+                                    'Hidden'
+                                  )}
+                                </td>
                                 <td>
                                   <div className="inline-actions">
+                                    <button
+                                      type="button"
+                                      className={item.stock > 0 ? 'ghost-btn' : ''}
+                                      disabled={busy}
+                                      onClick={() => void toggleVariantStock(item.id, `${item.name} (${item.size})`, item.stock <= 0)}
+                                    >
+                                      {item.stock > 0 ? 'Out of Stock' : 'Restock'}
+                                    </button>
                                     <button
                                       type="button"
                                       className="ghost-btn"
@@ -2841,9 +2911,23 @@ function AdminConsole({
                                     {addon.calories} kcal · {addon.protein_g}g P · {addon.fiber_g}g F
                                   </td>
                                   <td>{addon.minutes ? `+${addon.minutes} min` : '0 min'}</td>
-                                  <td>{addon.active === false ? 'Hidden' : 'Active'}</td>
+                                  <td>
+                                    {addon.active === false ? (
+                                      <span className="badge red">Out of Stock</span>
+                                    ) : (
+                                      <span className="badge green">Available</span>
+                                    )}
+                                  </td>
                                   <td>
                                     <div className="inline-actions">
+                                      <button
+                                        type="button"
+                                        className={addon.active === false ? '' : 'ghost-btn'}
+                                        disabled={busy}
+                                        onClick={() => void toggleAddonStock(addon.id, addon.name, addon.active === false)}
+                                      >
+                                        {addon.active === false ? 'Make Available' : 'Out of Stock'}
+                                      </button>
                                       <button
                                         type="button"
                                         className="ghost-btn"
