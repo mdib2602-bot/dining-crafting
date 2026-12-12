@@ -1915,15 +1915,12 @@ app.patch('/api/admin/categories/:id', requireRole('admin'), async (req, res) =>
   res.sendStatus(204);
 });
 
-app.post('/api/admin/categories/:id/move', requireRole('admin'), async (req, res) => {
-  if (!/^\d+$/.test(req.params.id)) fail(400, 'Invalid category id.');
-  const { direction } = req.body ?? {};
+async function moveTaxonomyEntry(id, direction) {
   if (direction !== 'up' && direction !== 'down') fail(400, 'Direction must be up or down.');
-
   await transaction(async client => {
     const { rows: [current] } = await client.query(
       'SELECT id, kind, sort_order FROM menu_categories WHERE id = $1 AND deleted_at IS NULL FOR UPDATE',
-      [Number(req.params.id)]
+      [id]
     );
     if (!current) fail(404, 'Category not found.');
     const { rows: siblings } = await client.query(
@@ -1937,7 +1934,11 @@ app.post('/api/admin/categories/:id/move', requireRole('admin'), async (req, res
     await client.query('UPDATE menu_categories SET sort_order = $2 WHERE id = $1', [current.id, other.sort_order]);
     await client.query('UPDATE menu_categories SET sort_order = $2 WHERE id = $1', [other.id, current.sort_order]);
   });
+}
 
+app.post('/api/admin/categories/:id/move', requireRole('admin'), async (req, res) => {
+  if (!/^\d+$/.test(req.params.id)) fail(400, 'Invalid category id.');
+  await moveTaxonomyEntry(Number(req.params.id), req.body?.direction);
   io.emit('menu:changed');
   emitStaff('admin');
   res.sendStatus(204);
@@ -2755,6 +2756,13 @@ app.post('/api/administration/product-types', requireRole('administration'), asy
 app.patch('/api/administration/product-types/:id', requireRole('administration'), async (req, res) => {
   if (!/^\d+$/.test(req.params.id)) fail(400, 'Invalid product type id.');
   await updateTaxonomyEntry(Number(req.params.id), req.body);
+  emitStaff('administration');
+  res.sendStatus(204);
+});
+
+app.post('/api/administration/product-types/:id/move', requireRole('administration'), async (req, res) => {
+  if (!/^\d+$/.test(req.params.id)) fail(400, 'Invalid product type id.');
+  await moveTaxonomyEntry(Number(req.params.id), req.body?.direction);
   emitStaff('administration');
   res.sendStatus(204);
 });

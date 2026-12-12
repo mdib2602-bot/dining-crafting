@@ -20,7 +20,9 @@ function AdministrationConsole({ token }: { token: string }) {
   const [invSearch, setInvSearch] = useState('');
   const [newTypeName, setNewTypeName] = useState('');
   const [addingTypeInline, setAddingTypeInline] = useState(false);
+  const [editingType, setEditingType] = useState<CategoryConfig | null>(null);
   const [confirmRemoveTypeId, setConfirmRemoveTypeId] = useState<number | null>(null);
+  const [confirmTableTypeId, setConfirmTableTypeId] = useState<number | null>(null);
   const [showArchivedTypes, setShowArchivedTypes] = useState(false);
   const [showArchivedInv, setShowArchivedInv] = useState(false);
 
@@ -182,6 +184,48 @@ function AdministrationConsole({ token }: { token: string }) {
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Could not add product type.');
       return null;
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function updateProductType(row: CategoryConfig) {
+    const clean = row.label.trim();
+    if (clean.length < 2) return;
+    setBusy(true);
+    setError('');
+    setNotice('');
+    try {
+      await apiFetch<void>(`/api/administration/product-types/${row.id}`, {
+        method: 'PATCH',
+        token,
+        body: { label: clean, blurb: '', defaultRole: 'main', defaultCategory: clean, active: true }
+      });
+      setEditingType(null);
+      if (typeFilter === row.key) setTypeFilter(clean);
+      setNotice(`Updated category to "${clean}".`);
+      await loadOverview();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Could not update category.');
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function moveProductType(id: number, labelText: string, direction: 'up' | 'down') {
+    setBusy(true);
+    setError('');
+    setNotice('');
+    try {
+      await apiFetch<void>(`/api/administration/product-types/${id}/move`, {
+        method: 'POST',
+        token,
+        body: { direction }
+      });
+      setNotice(`Moved "${labelText}" ${direction}.`);
+      await loadOverview();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Move failed.');
     } finally {
       setBusy(false);
     }
@@ -378,7 +422,8 @@ function AdministrationConsole({ token }: { token: string }) {
               }}
             >
               <input
-                placeholder="Add product type (e.g. Seafood, Spices, Packaging...)"
+                style={{ flex: '1 1 260px', minWidth: 240 }}
+                placeholder="Add category (e.g. Seafood, Spices, Packaging...)"
                 value={newTypeName}
                 minLength={2}
                 maxLength={40}
@@ -386,13 +431,13 @@ function AdministrationConsole({ token }: { token: string }) {
                 onChange={e => setNewTypeName(e.target.value)}
               />
               <button type="submit" disabled={busy}>
-                + Add Type
+                + Add Category
               </button>
             </form>
 
-            <div className="catalog-filters" style={{ marginBottom: 0 }}>
+            <div className="catalog-filters">
               <button type="button" aria-pressed={typeFilter === 'all'} onClick={() => setTypeFilter('all')}>
-                All Types ({data.inventory.length})
+                All Categories ({data.inventory.length})
               </button>
               {productTypes.map(pt => {
                 const cnt = data.inventory.filter(i => i.product_type === pt.key).length;
@@ -402,6 +447,105 @@ function AdministrationConsole({ token }: { token: string }) {
                   </button>
                 );
               })}
+            </div>
+
+            <div className="table-wrap">
+              <table>
+                <thead>
+                  <tr>
+                    <th>Category</th>
+                    <th>Products</th>
+                    <th>Action</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {productTypes.map((pt, idx) => {
+                    const cnt = data.inventory.filter(i => i.product_type === pt.key).length;
+                    const isEditing = editingType?.id === pt.id;
+                    return (
+                      <tr key={pt.id}>
+                        <td>
+                          {isEditing ? (
+                            <input
+                              value={editingType.label}
+                              minLength={2}
+                              maxLength={40}
+                              required
+                              onChange={e => setEditingType({ ...editingType, label: e.target.value })}
+                            />
+                          ) : (
+                            pt.label
+                          )}
+                        </td>
+                        <td>{cnt}</td>
+                        <td>
+                          <div className="inline-actions">
+                            {isEditing ? (
+                              <>
+                                <button type="button" disabled={busy} onClick={() => void updateProductType(editingType)}>
+                                  Save
+                                </button>
+                                <button type="button" className="ghost-btn" disabled={busy} onClick={() => setEditingType(null)}>
+                                  Cancel
+                                </button>
+                              </>
+                            ) : (
+                              <>
+                                <button
+                                  type="button"
+                                  className="ghost-btn"
+                                  disabled={idx === 0 || busy}
+                                  onClick={() => void moveProductType(pt.id, pt.label, 'up')}
+                                >
+                                  Move Up
+                                </button>
+                                <button
+                                  type="button"
+                                  className="ghost-btn"
+                                  disabled={idx === productTypes.length - 1 || busy}
+                                  onClick={() => void moveProductType(pt.id, pt.label, 'down')}
+                                >
+                                  Move Down
+                                </button>
+                                <button type="button" className="ghost-btn" disabled={busy} onClick={() => setEditingType({ ...pt })}>
+                                  Edit
+                                </button>
+                                {confirmTableTypeId === pt.id ? (
+                                  <>
+                                    <button
+                                      type="button"
+                                      className="danger-btn"
+                                      disabled={busy}
+                                      onClick={() => {
+                                        setConfirmTableTypeId(null);
+                                        void removeProductType(pt.id, pt.label);
+                                      }}
+                                    >
+                                      Confirm delete
+                                    </button>
+                                    <button type="button" className="ghost-btn" disabled={busy} onClick={() => setConfirmTableTypeId(null)}>
+                                      Cancel
+                                    </button>
+                                  </>
+                                ) : (
+                                  <button
+                                    type="button"
+                                    className="danger-btn"
+                                    disabled={productTypes.length <= 1 || busy}
+                                    onClick={() => setConfirmTableTypeId(pt.id)}
+                                  >
+                                    Delete
+                                  </button>
+                                )}
+                              </>
+                            )}
+                          </div>
+                        </td>
+                      </tr>
+                    );
+                  })}
+                </tbody>
+              </table>
             </div>
 
             {showArchivedTypes && (data.archivedProductTypes?.length ?? 0) > 0 && (

@@ -828,8 +828,15 @@ describe('DineCraft Approved QR & Dining Session Acceptance Tests', () => {
     const salmon = ops2.inventory.find(i => i.name === 'Fresh Salmon Fillet');
     assert.ok(salmon && salmon.storage_quantity === 12 && salmon.product_type === 'Seafood');
 
-    // Cannot delete product type while active supply exists -> 409
+    // Cannot delete product type while active supply exists -> 409; rename & move work cleanly
     assert.equal((await api(`/api/administration/product-types/${seafoodType.id}`, { method: 'DELETE', token: dirToken })).status, 409);
+    assert.equal((await api(`/api/administration/product-types/${seafoodType.id}/move`, {
+      method: 'POST', token: dirToken, body: { direction: 'up' }
+    })).status, 204);
+    assert.equal((await api(`/api/administration/product-types/${seafoodType.id}`, {
+      method: 'PATCH', token: dirToken, body: { label: 'Fresh Seafood' }
+    })).status, 204);
+    assert.equal((await api('/api/administration/overview', { token: dirToken })).data.inventory.find(i => i.id === salmon.id).product_type, 'Fresh Seafood');
 
     // Kitchen and Admin can mark plates/meals & Craft ingredients Out of Stock and Back in Stock
     const availRes = await api('/api/staff/availability', { token: kitchenToken });
