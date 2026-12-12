@@ -1,0 +1,247 @@
+import { useCallback, useEffect, useState } from 'react';
+import { apiFetch } from '../../shared/api';
+import { formatTime, money } from '../../shared/format';
+import type { SessionBillDetails } from '../../shared/types';
+
+export function useSessionBillModal(token: string) {
+  const [bill, setBill] = useState<SessionBillDetails | null>(null);
+  const [loading, setLoading] = useState(false);
+  const [error, setError] = useState('');
+
+  const openBill = useCallback(async (sessionId: string) => {
+    setBill(null);
+    setError('');
+    setLoading(true);
+    try {
+      const details = await apiFetch<SessionBillDetails>(`/api/staff/sessions/${sessionId}`, { token });
+      setBill(details);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Failed to load bill details.');
+    } finally {
+      setLoading(false);
+    }
+  }, [token]);
+
+  const closeBill = useCallback(() => {
+    setBill(null);
+    setError('');
+    setLoading(false);
+  }, []);
+
+  return { bill, loading, error, openBill, closeBill };
+}
+
+type Props = {
+  bill: SessionBillDetails | null;
+  loading: boolean;
+  error: string;
+  onClose: () => void;
+};
+
+export function SessionBillModal({ bill, loading, error, onClose }: Props) {
+  useEffect(() => {
+    if (!bill && !loading && !error) return;
+    function onKeyDown(e: KeyboardEvent) {
+      if (e.key === 'Escape') onClose();
+    }
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [bill, loading, error, onClose]);
+
+  if (!bill && !loading && !error) return null;
+
+  const balanceLabel = bill
+    ? bill.balanceMinor < 0
+      ? 'CHANGE / OVERPAID'
+      : bill.balanceMinor > 0
+        ? 'BALANCE DUE'
+        : 'STATUS'
+    : 'BALANCE';
+
+  const balanceValue = bill
+    ? bill.balanceMinor < 0
+      ? money(Math.abs(bill.balanceMinor))
+      : bill.balanceMinor > 0
+        ? money(bill.balanceMinor)
+        : 'Paid in full'
+    : '';
+
+  return (
+    <div
+      role="dialog"
+      aria-modal="true"
+      aria-label="Session bill details"
+      onClick={e => {
+        if (e.target === e.currentTarget) onClose();
+      }}
+      style={{
+        position: 'fixed',
+        inset: 0,
+        zIndex: 1000,
+        background: 'rgba(0, 0, 0, 0.78)',
+        backdropFilter: 'blur(6px)',
+        display: 'flex',
+        alignItems: 'center',
+        justifyContent: 'center',
+        padding: 18
+      }}
+    >
+      <div
+        className="panel-card"
+        style={{
+          width: '100%',
+          maxWidth: 780,
+          maxHeight: '88vh',
+          overflowY: 'auto',
+          margin: 0
+        }}
+      >
+        <div
+          style={{
+            display: 'flex',
+            justifyContent: 'space-between',
+            alignItems: 'flex-start',
+            gap: 12,
+            flexWrap: 'wrap',
+            marginBottom: 14
+          }}
+        >
+          <div>
+            <p className="eyebrow">ITEMIZED BILL DETAILS</p>
+            <h2>
+              {bill ? `Session #${bill.sessionId} · ${bill.tableLabel}` : 'Loading bill details...'}
+            </h2>
+            {bill && (
+              <p className="muted small">
+                Opened {formatTime(bill.openedAt)}
+                {bill.closedAt ? ` · Closed ${formatTime(bill.closedAt)}` : ' · Still open'}
+              </p>
+            )}
+          </div>
+          <div className="inline-actions">
+            {bill && (
+              <button type="button" className="ghost-btn" onClick={() => window.print()}>
+                Print receipt
+              </button>
+            )}
+            <button type="button" onClick={onClose}>
+              Close
+            </button>
+          </div>
+        </div>
+
+        {loading && <p className="muted">Loading itemized orders and payments...</p>}
+        {error && <p className="error-text">{error}</p>}
+
+        {bill && !loading && (
+          <div className="stack">
+            <div className="kpi-row">
+              <article className="kpi-card">
+                <p className="eyebrow">TOTAL BILLED</p>
+                <strong>{money(bill.totalMinor)}</strong>
+              </article>
+              <article className="kpi-card">
+                <p className="eyebrow">TOTAL PAID</p>
+                <strong>{money(bill.paidMinor)}</strong>
+              </article>
+              <article className="kpi-card">
+                <p className="eyebrow">{balanceLabel}</p>
+                <strong>{balanceValue}</strong>
+              </article>
+            </div>
+
+            <div>
+              <p className="eyebrow" style={{ marginBottom: 8 }}>
+                ORDERS ({bill.orders.length})
+              </p>
+              {bill.orders.length === 0 ? (
+                <p className="muted small">No orders recorded for this session.</p>
+              ) : (
+                <div className="stack">
+                  {bill.orders.map(order => (
+                    <div
+                      key={order.id}
+                      style={{
+                        border: '1px solid rgba(255,255,255,0.12)',
+                        borderRadius: 14,
+                        padding: 14,
+                        background: 'rgba(255,255,255,0.02)'
+                      }}
+                    >
+                      <div
+                        style={{
+                          display: 'flex',
+                          justifyContent: 'space-between',
+                          alignItems: 'center',
+                          gap: 10,
+                          marginBottom: 8
+                        }}
+                      >
+                        <div>
+                          <strong>Order #{order.id}</strong>{' '}
+                          <span className="muted small">
+                            · Placed {formatTime(order.placedAt)}
+                            {order.readyAt ? ` · Ready ${formatTime(order.readyAt)}` : ''}
+                            {order.completionStatus ? ` · ${order.completionStatus.replace('_', ' ')}` : ''}
+                          </span>
+                        </div>
+                        <strong>{money(order.orderTotalMinor)}</strong>
+                      </div>
+                      <ul className="line-list">
+                        {order.items.map(item => (
+                          <li key={item.id} className="line-row" style={{ alignItems: 'flex-start' }}>
+                            <div>
+                              <div>
+                                <strong>
+                                  {item.quantity} × {item.name}
+                                </strong>{' '}
+                                <span className="muted small">
+                                  ({item.portionSize}) · {money(item.unitPriceMinor)} each
+                                  {item.mealGroup ? ` · ${item.mealGroup}` : ''}
+                                </span>
+                              </div>
+                              {item.addonsSummary && (
+                                <p className="muted small" style={{ marginTop: 4 }}>
+                                  + {item.addonsSummary}
+                                </p>
+                              )}
+                            </div>
+                            <strong>{money(item.lineTotalMinor)}</strong>
+                          </li>
+                        ))}
+                      </ul>
+                    </div>
+                  ))}
+                </div>
+              )}
+            </div>
+
+            <div className="payments-log">
+              <p className="eyebrow" style={{ marginBottom: 8 }}>
+                RECORDED PAYMENTS ({bill.payments.length})
+              </p>
+              {bill.payments.length === 0 ? (
+                <p className="muted small">No payment transactions recorded.</p>
+              ) : (
+                <ul className="line-list">
+                  {bill.payments.map(p => (
+                    <li key={p.id} className="line-row">
+                      <span>
+                        <strong style={{ textTransform: 'capitalize' }}>{p.method}</strong>{' '}
+                        <span className="muted small">
+                          · {formatTime(p.createdAt)} · by {p.recordedBy}
+                          {p.note ? ` — ${p.note}` : ''}
+                        </span>
+                      </span>
+                      <strong>{money(p.amountMinor)}</strong>
+                    </li>
+                  ))}
+                </ul>
+              )}
+            </div>
+          </div>
+        )}
+      </div>
+    </div>
+  );
+}

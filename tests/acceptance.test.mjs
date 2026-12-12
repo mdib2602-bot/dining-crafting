@@ -868,4 +868,40 @@ describe('DineCraft Approved QR & Dining Session Acceptance Tests', () => {
     })).status, 204);
     assert.equal((await api('/api/addons')).data.some(a => a.id === targetAddon.id), true);
   });
+
+  test('AT-17: Detailed itemized session bill endpoint for Administration and Cashier', async () => {
+    const dirToken = await login('director', 'director123');
+    const cashierToken = await login('cashier', 'cashier123');
+    const kitchenToken = await login('kitchen', 'kitchen123');
+    const adminToken = await login('admin', 'admin123');
+
+    const hist = await api('/api/cashier/history', { token: cashierToken });
+    assert.equal(hist.status, 200);
+    assert.ok(Array.isArray(hist.data) && hist.data.length > 0);
+    const closed = hist.data[0];
+
+    // Administration and Cashier can fetch full itemized session bill details
+    const dirBill = await api(`/api/staff/sessions/${closed.sessionId}`, { token: dirToken });
+    assert.equal(dirBill.status, 200);
+    assert.equal(dirBill.data.sessionId, closed.sessionId);
+    assert.equal(dirBill.data.tableLabel, closed.tableLabel);
+    assert.equal(dirBill.data.totalMinor, closed.totalMinor);
+    assert.equal(dirBill.data.paidMinor, closed.paidMinor);
+    assert.ok(Array.isArray(dirBill.data.orders) && dirBill.data.orders.length > 0);
+    assert.ok(Array.isArray(dirBill.data.orders[0].items) && dirBill.data.orders[0].items.length > 0);
+    assert.ok(typeof dirBill.data.orders[0].items[0].name === 'string');
+    assert.ok(typeof dirBill.data.orders[0].items[0].lineTotalMinor === 'number');
+    assert.ok(Array.isArray(dirBill.data.payments) && dirBill.data.payments.length > 0);
+    assert.ok(typeof dirBill.data.payments[0].method === 'string');
+
+    const cashierBill = await api(`/api/staff/sessions/${closed.sessionId}`, { token: cashierToken });
+    assert.equal(cashierBill.status, 200);
+    assert.equal(cashierBill.data.orders.length, dirBill.data.orders.length);
+
+    // Kitchen, Admin, invalid ID, and missing session are rejected cleanly
+    assert.equal((await api(`/api/staff/sessions/${closed.sessionId}`, { token: kitchenToken })).status, 403);
+    assert.equal((await api(`/api/staff/sessions/${closed.sessionId}`, { token: adminToken })).status, 403);
+    assert.equal((await api('/api/staff/sessions/abc', { token: dirToken })).status, 400);
+    assert.equal((await api('/api/staff/sessions/999999', { token: dirToken })).status, 404);
+  });
 });

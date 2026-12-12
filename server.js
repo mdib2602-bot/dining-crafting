@@ -1700,6 +1700,107 @@ app.get('/api/cashier/history', requireRole('cashier'), async (_, res) => {
   })));
 });
 
+app.get('/api/staff/sessions/:id', requireRole('administration', 'cashier'), async (req, res) => {
+  const sessionId = Number(req.params.id);
+  if (!Number.isInteger(sessionId) || sessionId <= 0) {
+    fail(400, 'Invalid dining session id.');
+  }
+
+  const { rows: [sessionRow] } = await db.query(
+    `SELECT s.id AS session_id, t.label AS table_label, s.opened_at, s.closed_at,
+            COALESCE(b.total_minor, 0)::bigint AS total_minor,
+            COALESCE(b.paid_minor, 0)::bigint AS paid_minor
+     FROM dining_sessions s
+     JOIN dining_tables t ON t.id = s.table_id
+     LEFT JOIN session_bill_totals b ON b.session_id = s.id
+     WHERE s.id = $1`,
+    [sessionId]
+  );
+  if (!sessionRow) fail(404, 'Dining session not found.');
+
+  const [{ rows: orderRows }, { rows: paymentRows }] = await Promise.all([
+    db.query(
+      `SELECT id, placed_at, estimate_minutes, started_at, ready_at, completion_status
+       FROM orders
+       WHERE session_id = $1
+       ORDER BY placed_at ASC, id ASC`,
+      [sessionId]
+    ),
+    db.query(
+      `SELECT id, amount_minor, method, note, recorded_by, created_at
+       FROM payments
+       WHERE session_id = $1
+       ORDER BY created_at ASC, id ASC`,
+      [sessionId]
+    )
+  ]);
+
+  const orderIds = orderRows.map(o => o.id);
+  const { rows: itemRows } = orderIds.length
+    ? await db.query(
+        `SELECT id, order_id, item_name, portion_size, quantity, unit_price_minor, meal_group, addons_summary
+         FROM order_items
+         WHERE order_id = ANY($1::bigint[])
+         ORDER BY id ASC`,
+        [orderIds]
+      )
+    : { rows: [] };
+
+  const itemsByOrder = new Map();
+  for (const row of itemRows) {
+    const key = String(row.order_id);
+    const qty = Number(row.quantity);
+    const unitMinor = Number(row.unit_price_minor);
+    const item = {
+      id: String(row.id),
+      name: row.item_name,
+      portionSize: row.portion_size,
+      quantity: qty,
+      unitPriceMinor: unitMinor,
+      lineTotalMinor: qty * unitMinor,
+      mealGroup: row.meal_group,
+      addonsSummary: row.addons_summary || null
+    };
+    const arr = itemsByOrder.get(key) ?? [];
+    arr.push(item);
+    itemsByOrder.set(key, arr);
+  }
+
+  const totalMinor = Number(sessionRow.total_minor);
+  const paidMinor = Number(sessionRow.paid_minor);
+
+  res.json({
+    sessionId: String(sessionRow.session_id),
+    tableLabel: sessionRow.table_label,
+    openedAt: sessionRow.opened_at,
+    closedAt: sessionRow.closed_at,
+    totalMinor,
+    paidMinor,
+    balanceMinor: totalMinor - paidMinor,
+    orders: orderRows.map(o => {
+      const items = itemsByOrder.get(String(o.id)) ?? [];
+      return {
+        id: String(o.id),
+        placedAt: o.placed_at,
+        estimateMinutes: Number(o.estimate_minutes),
+        startedAt: o.started_at,
+        readyAt: o.ready_at,
+        completionStatus: o.completion_status,
+        orderTotalMinor: items.reduce((sum, item) => sum + item.lineTotalMinor, 0),
+        items
+      };
+    }),
+    payments: paymentRows.map(p => ({
+      id: String(p.id),
+      amountMinor: Number(p.amount_minor),
+      method: p.method,
+      note: p.note || null,
+      recordedBy: p.recorded_by,
+      createdAt: p.created_at
+    }))
+  });
+});
+
 /* ---------------- Admin Endpoints ---------------- */
 
 app.get('/api/admin/overview', requireRole('admin'), async (_, res) => {

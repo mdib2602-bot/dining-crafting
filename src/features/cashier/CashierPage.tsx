@@ -3,6 +3,7 @@ import { io } from 'socket.io-client';
 import { apiFetch } from '../../shared/api';
 import { formatTime, money } from '../../shared/format';
 import type { CashierHistoryRow, CashierTable, PaymentMethod, WaitlistEntry } from '../../shared/types';
+import { SessionBillModal, useSessionBillModal } from '../staff/SessionBillModal';
 import { StaffLayout } from '../staff/StaffLayout';
 
 function CashierConsole({ token }: { token: string }) {
@@ -18,6 +19,7 @@ function CashierConsole({ token }: { token: string }) {
   const [lastReplacementQr, setLastReplacementQr] = useState<Record<string, string>>({});
   const [error, setError] = useState('');
   const [busySlug, setBusySlug] = useState<string | null>(null);
+  const billModal = useSessionBillModal(token);
 
   const loadTables = useCallback(async () => {
     setError('');
@@ -396,6 +398,7 @@ function CashierConsole({ token }: { token: string }) {
                   <th>Closed</th>
                   <th>Total Billed</th>
                   <th>Total Paid</th>
+                  <th>Details</th>
                 </tr>
               </thead>
               <tbody>
@@ -407,6 +410,11 @@ function CashierConsole({ token }: { token: string }) {
                     <td>{formatTime(h.closedAt)}</td>
                     <td>{money(h.totalMinor)}</td>
                     <td>{money(h.paidMinor)}</td>
+                    <td>
+                      <button type="button" className="ghost-btn" onClick={() => void billModal.openBill(h.sessionId)}>
+                        View bill
+                      </button>
+                    </td>
                   </tr>
                 ))}
               </tbody>
@@ -414,6 +422,13 @@ function CashierConsole({ token }: { token: string }) {
           </div>
         </article>
       )}
+
+      <SessionBillModal
+        bill={billModal.bill}
+        loading={billModal.loading}
+        error={billModal.error}
+        onClose={billModal.closeBill}
+      />
     </>
   );
 }

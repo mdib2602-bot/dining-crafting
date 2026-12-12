@@ -371,3 +371,46 @@ export type AdministrationOverview = {
   staff: { id: string; name: string; username: string; role: StaffRole; active: boolean }[];
   reviews: ReviewRow[];
 };
+
+export type SessionBillItem = {
+  id: string;
+  name: string;
+  portionSize: string;
+  quantity: number;
+  unitPriceMinor: number;
+  lineTotalMinor: number;
+  mealGroup: string;
+  addonsSummary: string | null;
+};
+
+export type SessionBillOrder = {
+  id: string;
+  placedAt: string;
+  estimateMinutes: number;
+  startedAt: string | null;
+  readyAt: string | null;
+  completionStatus: string | null;
+  orderTotalMinor: number;
+  items: SessionBillItem[];
+};
+
+export type SessionBillPayment = {
+  id: string;
+  amountMinor: number;
+  method: PaymentMethod;
+  note: string | null;
+  recordedBy: string;
+  createdAt: string;
+};
+
+export type SessionBillDetails = {
+  sessionId: string;
+  tableLabel: string;
+  openedAt: string;
+  closedAt: string | null;
+  totalMinor: number;
+  paidMinor: number;
+  balanceMinor: number;
+  orders: SessionBillOrder[];
+  payments: SessionBillPayment[];
+};

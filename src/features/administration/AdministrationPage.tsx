@@ -4,6 +4,7 @@ import { io } from 'socket.io-client';
 import { apiFetch } from '../../shared/api';
 import { formatTime, money } from '../../shared/format';
 import type { AdministrationOverview, CategoryConfig, InventoryItem, ReviewRow } from '../../shared/types';
+import { SessionBillModal, useSessionBillModal } from '../staff/SessionBillModal';
 import { StaffLayout } from '../staff/StaffLayout';
 
 const DEFAULT_UNITS = ['kg', 'g', 'liters', 'pcs', 'boxes', 'packs'];
@@ -48,6 +49,7 @@ function AdministrationConsole({ token }: { token: string }) {
 
   // Reviews filter
   const [reviewFilter, setReviewFilter] = useState<'all' | ReviewRow['status']>('all');
+  const billModal = useSessionBillModal(token);
 
   const loadOverview = useCallback(async () => {
     setError('');
@@ -1007,6 +1009,7 @@ function AdministrationConsole({ token }: { token: string }) {
                     <th>Orders</th>
                     <th>Total Billed</th>
                     <th>Total Paid</th>
+                    <th>Details</th>
                   </tr>
                 </thead>
                 <tbody>
@@ -1019,6 +1022,11 @@ function AdministrationConsole({ token }: { token: string }) {
                       <td>{row.orderCount}</td>
                       <td>{money(row.totalMinor)}</td>
                       <td>{money(row.paidMinor)}</td>
+                      <td>
+                        <button type="button" className="ghost-btn" onClick={() => void billModal.openBill(row.sessionId)}>
+                          View bill
+                        </button>
+                      </td>
                     </tr>
                   ))}
                 </tbody>
@@ -1146,6 +1154,13 @@ function AdministrationConsole({ token }: { token: string }) {
           </div>
         </div>
       )}
+
+      <SessionBillModal
+        bill={billModal.bill}
+        loading={billModal.loading}
+        error={billModal.error}
+        onClose={billModal.closeBill}
+      />
     </>
   );
 }
