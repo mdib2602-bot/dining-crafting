@@ -1,31 +1,33 @@
 @layer legacy {
 /* ==========================================================================
-   DineCraft — Luxury Obsidian Dark Bistro Design System
-   Deep Black canvas with ambient photo backdrop, vivid food photography,
-   Smoked Charcoal cards, Venetian Crimson & Champagne Gold accents.
+   DineCraft — Monochrome Prism (Black, White & Rainbow) Design System
+   Pure Black obsidian canvas with crisp White contrast surfaces and
+   vivid full-spectrum Rainbow accents.
    ========================================================================== */
 
 :root {
   font-family: "Plus Jakarta Sans", -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
-  color: #f8f4ee;
-  background: #0b0a0a;
+  color: #ffffff;
+  background: #050507;
   font-size: 16px;
-  --canvas: #0b0a0a;
-  --surface: rgba(22, 19, 18, 0.92);
-  --surface-soft: #211d1b;
-  --brand: #a62633;
-  --brand-deep: #110e0d;
-  --brand-hover: #c43240;
-  --amber: #e5af52;
-  --amber-soft: rgba(229, 175, 82, 0.16);
-  --amber-text: #f3c878;
-  --ink: #f8f4ee;
-  --muted: #b3a99f;
-  --line: rgba(255, 255, 255, 0.11);
-  --danger: #e5485d;
-  --danger-bg: rgba(229, 72, 93, 0.14);
-  --shadow-sm: 0 4px 18px rgba(0, 0, 0, 0.45);
-  --shadow-md: 0 16px 40px rgba(0, 0, 0, 0.65);
+  --canvas: #050507;
+  --surface: rgba(13, 13, 17, 0.94);
+  --surface-soft: #16161d;
+  --brand: #ffffff;
+  --brand-deep: #050507;
+  --brand-hover: #e4e4eb;
+  --amber: #ffffff;
+  --amber-soft: rgba(255, 255, 255, 0.1);
+  --amber-text: #ffffff;
+  --rainbow: linear-gradient(90deg, #ff3b5c 0%, #ff8a00 20%, #facc15 40%, #10b981 60%, #0ea5e9 80%, #8b5cf6 100%);
+  --rainbow-135: linear-gradient(135deg, #ff3b5c 0%, #ff8a00 20%, #facc15 40%, #10b981 60%, #0ea5e9 80%, #8b5cf6 100%);
+  --ink: #ffffff;
+  --muted: #a1a1aa;
+  --line: rgba(255, 255, 255, 0.14);
+  --danger: #e11d48;
+  --danger-bg: rgba(225, 29, 72, 0.16);
+  --shadow-sm: 0 4px 18px rgba(0, 0, 0, 0.55);
+  --shadow-md: 0 16px 40px rgba(0, 0, 0, 0.72);
 }
 
 * {
@@ -35,16 +37,16 @@
 html {
   -webkit-text-size-adjust: 100%;
   text-size-adjust: 100%;
-  background: #0b0a0a;
+  background: #050507;
 }
 
 body {
   margin: 0;
   min-height: 100vh;
   background:
-    linear-gradient(180deg, rgba(11, 10, 10, 0.84) 0%, rgba(11, 10, 10, 0.92) 45%, rgba(11, 10, 10, 0.97) 100%),
+    linear-gradient(180deg, rgba(5, 5, 7, 0.85) 0%, rgba(5, 5, 7, 0.93) 45%, rgba(5, 5, 7, 0.98) 100%),
     url('/hero-craft.jpg') center top / cover fixed no-repeat;
-  background-color: #0b0a0a;
+  background-color: #050507;
   color: var(--ink);
   overflow-x: hidden;
   -webkit-tap-highlight-color: transparent;
@@ -56,13 +58,13 @@ svg {
 }
 
 a {
-  color: var(--amber-text);
+  color: #ffffff;
   font-weight: 600;
 }
 
 /* ---------- Header ---------- */
 header {
-  background: rgba(11, 10, 10, 0.88);
+  background: rgba(5, 5, 7, 0.9);
   backdrop-filter: blur(12px);
   color: #fff;
   display: flex;
@@ -71,7 +73,8 @@ header {
   justify-content: space-between;
   padding: max(14px, env(safe-area-inset-top)) max(4vw, 20px) 14px;
   gap: 12px;
-  border-bottom: 1px solid rgba(255, 255, 255, 0.08);
+  border-bottom: 2px solid transparent;
+  border-image: var(--rainbow) 1;
   position: sticky;
   top: 0;
   z-index: 20;
@@ -90,7 +93,10 @@ header a {
 }
 
 .brand span {
-  color: var(--amber);
+  background: var(--rainbow);
+  -webkit-background-clip: text;
+  background-clip: text;
+  color: transparent;
 }
 
 .table-pill,
@@ -98,8 +104,8 @@ header a {
   display: inline-flex;
   align-items: center;
   gap: 10px;
-  background: rgba(255, 255, 255, 0.08);
-  border: 1px solid rgba(229, 175, 82, 0.35);
+  background: linear-gradient(#0c0c10, #0c0c10) padding-box, var(--rainbow) border-box;
+  border: 1.5px solid transparent;
   padding: 6px 14px;
   border-radius: 99px;
   font-size: 13px;
@@ -108,7 +114,7 @@ header a {
 }
 
 .table-pill strong {
-  color: var(--amber);
+  color: #ffffff;
 }
 
 /* ---------- Main Layout ---------- */
@@ -145,7 +151,11 @@ h3 {
   letter-spacing: 0.14em;
   text-transform: uppercase;
   margin: 0 0 6px;
-  color: var(--amber);
+  display: inline-block;
+  background: var(--rainbow);
+  -webkit-background-clip: text;
+  background-clip: text;
+  color: transparent;
 }
 
 .muted {
@@ -161,7 +171,7 @@ h3 {
   position: relative;
   isolation: isolate;
   overflow: hidden;
-  background: #141110;
+  background: #0a0a0e;
   color: #fff;
   padding: clamp(26px, 4.5vw, 54px);
   border-radius: 24px;
@@ -171,7 +181,10 @@ h3 {
   align-items: flex-end;
   gap: 20px;
   flex-wrap: wrap;
-  border: 1px solid rgba(229, 175, 82, 0.25);
+  border: 2px solid transparent;
+  background-image: linear-gradient(125deg, #09090c 0%, #14141c 100%), var(--rainbow);
+  background-origin: border-box;
+  background-clip: padding-box, border-box;
   box-shadow: var(--shadow-md);
 }
 
@@ -181,12 +194,15 @@ h3 {
 }
 
 .hero .eyebrow {
-  color: var(--amber);
+  background: var(--rainbow);
+  -webkit-background-clip: text;
+  background-clip: text;
+  color: transparent;
 }
 
 .customer .hero {
   min-height: 360px;
-  background: #141110 url('/hero-craft.jpg') center/cover no-repeat;
+  background: #0a0a0e url('/hero-craft.jpg') center/cover no-repeat;
   align-items: flex-end;
 }
 
@@ -197,15 +213,15 @@ h3 {
   z-index: -1;
   background: linear-gradient(
     95deg,
-    rgba(11, 10, 10, 0.86) 0%,
-    rgba(11, 10, 10, 0.52) 42%,
-    rgba(11, 10, 10, 0.08) 100%
+    rgba(5, 5, 7, 0.86) 0%,
+    rgba(5, 5, 7, 0.52) 42%,
+    rgba(5, 5, 7, 0.08) 100%
   );
 }
 
 .staff-hero {
   min-height: auto;
-  background: linear-gradient(125deg, #161211 0%, #4e131b 100%);
+  background-image: linear-gradient(125deg, #09090c 0%, #14141c 100%), var(--rainbow);
 }
 
 .customer .hero h1 {
@@ -214,7 +230,7 @@ h3 {
 
 .hero-copy {
   max-width: 42ch;
-  color: rgba(255, 250, 242, 0.92);
+  color: rgba(255, 255, 255, 0.9);
   margin: 12px 0 0;
   line-height: 1.5;
   font-size: 15px;
@@ -222,29 +238,29 @@ h3 {
 }
 
 .balance {
-  background: rgba(11, 10, 10, 0.78);
+  background: rgba(5, 5, 7, 0.84);
   backdrop-filter: blur(10px);
-  border: 1px solid rgba(229, 175, 82, 0.45);
+  border: 1.5px solid rgba(255, 255, 255, 0.25);
   border-radius: 16px;
   padding: 14px 20px;
   min-width: 175px;
 }
 
 .balance small {
-  color: rgba(255, 250, 240, 0.78);
+  color: rgba(255, 255, 255, 0.75);
 }
 
 .balance strong {
   display: block;
   font-size: 26px;
-  color: var(--amber);
+  color: #ffffff;
 }
 
 .balance-sub {
   display: block;
   margin-top: 4px;
   font-size: 13px;
-  color: #fff8e7;
+  color: #e4e4e7;
 }
 
 /* ---------- Cards & Surfaces ---------- */
@@ -280,35 +296,36 @@ textarea {
 input,
 select,
 textarea {
-  border: 1px solid rgba(255, 255, 255, 0.16);
-  background: #1c1817;
+  border: 1px solid rgba(255, 255, 255, 0.18);
+  background: #0d0d12;
   color: var(--ink);
   max-width: 100%;
 }
 
 input::placeholder,
 textarea::placeholder {
-  color: #8f857c;
+  color: #71717a;
 }
 
 input:focus,
 select:focus,
 textarea:focus {
-  outline: 2px solid rgba(229, 175, 82, 0.35);
-  border-color: var(--amber);
+  outline: 2px solid rgba(56, 189, 248, 0.45);
+  border-color: #ffffff;
 }
 
 button {
-  background: var(--brand);
-  color: #fff;
-  border: 1px solid transparent;
+  background: linear-gradient(#ffffff, #ffffff) padding-box, var(--rainbow) border-box;
+  color: #050507;
+  border: 2px solid transparent;
   font-weight: 700;
   cursor: pointer;
-  transition: background 0.15s ease, transform 0.1s ease, border-color 0.15s ease;
+  transition: background 0.15s ease, transform 0.1s ease, border-color 0.15s ease, box-shadow 0.15s ease;
 }
 
 button:hover:not(:disabled) {
-  background: var(--brand-hover);
+  background: linear-gradient(#f4f4f6, #f4f4f6) padding-box, var(--rainbow) border-box;
+  box-shadow: 0 0 18px rgba(139, 92, 246, 0.35), 0 0 10px rgba(255, 59, 92, 0.22);
 }
 
 button:disabled {
@@ -317,39 +334,44 @@ button:disabled {
 }
 
 .gold-btn {
-  background: var(--amber);
-  color: #14100e;
+  background: linear-gradient(#ffffff, #ffffff) padding-box, var(--rainbow) border-box;
+  color: #050507;
 }
 
 .gold-btn:hover:not(:disabled) {
-  background: #f0be67;
+  background: var(--rainbow);
+  color: #050507;
 }
 
 .ghost-btn {
-  background: var(--surface-soft);
-  color: var(--ink);
-  border-color: var(--line);
+  background: #14141a;
+  color: #ffffff;
+  border: 1px solid rgba(255, 255, 255, 0.2);
 }
 
 .ghost-btn:hover:not(:disabled) {
-  background: #2e2926;
+  background: #1f1f28;
+  border-color: rgba(255, 255, 255, 0.42);
+  box-shadow: none;
 }
 
 .ghost-light-btn {
   background: transparent;
   color: #fff;
-  border-color: rgba(255, 255, 255, 0.3);
+  border: 1px solid rgba(255, 255, 255, 0.34);
   padding: 5px 11px;
   font-size: 13px;
 }
 
 .danger-btn {
-  background: #b4233c;
+  background: #e11d48;
+  border: 1px solid transparent;
   color: #fff;
 }
 
 .danger-btn:hover:not(:disabled) {
-  background: #d12c49;
+  background: #f43f5e;
+  box-shadow: none;
 }
 
 /* ---------- Banners ---------- */
@@ -407,10 +429,10 @@ button:disabled {
   text-align: left;
   min-height: 290px;
   padding: 0;
-  border: 1px solid rgba(255, 255, 255, 0.14);
+  border: 1px solid rgba(255, 255, 255, 0.16);
   border-radius: 22px;
   overflow: hidden;
-  background-color: #141110;
+  background-color: #09090d;
   background-size: cover;
   background-position: center;
   color: #fff;
@@ -419,24 +441,24 @@ button:disabled {
 
 .section-showcase-card:hover {
   transform: translateY(-3px);
-  border-color: rgba(229, 175, 82, 0.65);
-  background-color: #141110;
+  border-color: #ffffff;
+  background-color: #09090d;
 }
 
 .section-meal-builder {
   grid-column: 1 / -1;
   min-height: 380px;
-  border: 1.5px solid rgba(229, 175, 82, 0.65);
-  box-shadow: 0 20px 48px rgba(0, 0, 0, 0.75);
+  border: 2px solid #ffffff;
+  box-shadow: 0 20px 48px rgba(0, 0, 0, 0.8), 0 0 0 2px rgba(139, 92, 246, 0.42);
 }
 
 .section-meal-builder .section-showcase-overlay {
   padding: 34px;
   background: linear-gradient(
     95deg,
-    rgba(11, 10, 10, 0.88) 0%,
-    rgba(11, 10, 10, 0.48) 45%,
-    rgba(11, 10, 10, 0.06) 100%
+    rgba(5, 5, 7, 0.88) 0%,
+    rgba(5, 5, 7, 0.48) 45%,
+    rgba(5, 5, 7, 0.06) 100%
   );
 }
 
@@ -480,12 +502,12 @@ button:disabled {
   font-size: 11px;
   font-weight: 800;
   letter-spacing: 0.14em;
-  color: var(--amber);
-  background: rgba(11, 10, 10, 0.72);
+  color: #ffffff;
+  background: linear-gradient(rgba(5, 5, 7, 0.85), rgba(5, 5, 7, 0.85)) padding-box, var(--rainbow) border-box;
   backdrop-filter: blur(6px);
   padding: 5px 11px;
   border-radius: 99px;
-  border: 1px solid rgba(229, 175, 82, 0.3);
+  border: 1.5px solid transparent;
 }
 
 .section-count {
@@ -519,8 +541,9 @@ button:disabled {
 .section-cta {
   display: inline-flex;
   align-items: center;
-  background: var(--amber);
-  color: #14100e;
+  background: linear-gradient(#ffffff, #ffffff) padding-box, var(--rainbow) border-box;
+  border: 2px solid transparent;
+  color: #050507;
   padding: 9px 16px;
   border-radius: 99px;
   font-size: 14px;
@@ -531,12 +554,12 @@ button:disabled {
   position: relative;
   border-radius: 22px;
   overflow: hidden;
-  background-color: #141110;
+  background-color: #09090d;
   background-size: cover;
   background-position: center;
   color: #fff;
   margin-bottom: 22px;
-  border: 1px solid rgba(229, 175, 82, 0.28);
+  border: 1px solid rgba(255, 255, 255, 0.22);
   box-shadow: var(--shadow-md);
 }
 
@@ -763,7 +786,7 @@ button:disabled {
 }
 
 .stepper button:hover:not(:disabled) {
-  background: #302a27;
+  background: #23232c;
 }
 
 .stepper output {
@@ -877,7 +900,7 @@ button:disabled {
   padding: 0;
   overflow: hidden;
   text-align: left;
-  background: #1b1716;
+  background: #101016;
   color: var(--ink);
   border: 1.5px solid var(--line);
   border-radius: 16px;
@@ -885,21 +908,21 @@ button:disabled {
 }
 
 .choice-card:hover:not(:disabled) {
-  background: #221d1b;
-  border-color: rgba(229, 175, 82, 0.55);
+  background: #17171f;
+  border-color: rgba(255, 255, 255, 0.45);
   transform: translateY(-2px);
 }
 
 .choice-card.selected {
-  border-color: var(--amber);
-  background: #241d19;
-  box-shadow: 0 0 0 2px rgba(229, 175, 82, 0.25);
+  border-color: transparent;
+  background: linear-gradient(#14141b, #14141b) padding-box, var(--rainbow) border-box;
+  box-shadow: 0 0 18px rgba(139, 92, 246, 0.28);
 }
 
 .choice-thumb {
   position: relative;
   height: 128px;
-  background: #141110 center/cover no-repeat;
+  background: #0a0a0e center/cover no-repeat;
 }
 
 .choice-size {
@@ -987,12 +1010,12 @@ button:disabled {
 }
 
 .studio-addon-card:hover:not(:disabled) {
-  background: #2b2522;
+  background: #1f1f29;
 }
 
 .studio-addon-card.selected {
-  background: var(--amber-soft);
-  border-color: var(--amber);
+  background: linear-gradient(#16161e, #16161e) padding-box, var(--rainbow) border-box;
+  border-color: transparent;
 }
 
 .studio-addon-top {
@@ -1014,9 +1037,9 @@ button:disabled {
 .craft-summary-card {
   position: sticky;
   top: 84px;
-  background: linear-gradient(165deg, #1a1413 0%, #3d1218 100%);
+  background: linear-gradient(#0b0b10, #0b0b10) padding-box, var(--rainbow) border-box;
   color: #fff;
-  border: 1px solid rgba(229, 175, 82, 0.35);
+  border: 2px solid transparent;
   border-radius: 22px;
   padding: 24px;
   box-shadow: var(--shadow-md);
@@ -1325,21 +1348,21 @@ button:disabled {
   margin-top: 22px;
   padding: 15px 20px;
   border-radius: 16px;
-  background: rgba(20, 16, 15, 0.96);
+  background: linear-gradient(rgba(10, 10, 14, 0.96), rgba(10, 10, 14, 0.96)) padding-box, var(--rainbow) border-box;
   backdrop-filter: blur(12px);
-  border: 1px solid rgba(229, 175, 82, 0.45);
-  color: #fff8e7;
+  border: 2px solid transparent;
+  color: #ffffff;
   display: flex;
   justify-content: space-between;
   align-items: center;
   gap: 12px;
   flex-wrap: wrap;
-  box-shadow: 0 14px 36px rgba(0, 0, 0, 0.75);
+  box-shadow: 0 14px 36px rgba(0, 0, 0, 0.78);
 }
 
 .checkout strong {
   margin-left: 8px;
-  color: var(--amber);
+  color: #ffffff;
   font-size: 19px;
 }
 
@@ -1348,12 +1371,13 @@ button:disabled {
 }
 
 .checkout button {
-  background: var(--amber);
-  color: #14100e;
+  background: linear-gradient(#ffffff, #ffffff) padding-box, var(--rainbow) border-box;
+  color: #050507;
 }
 
 .checkout button:hover:not(:disabled) {
-  background: #f0be67;
+  background: var(--rainbow);
+  color: #050507;
 }
 
 /* ---------- Traffic Lights & Badges ---------- */
@@ -1412,9 +1436,9 @@ button:disabled {
 
 .filters-scroll button[aria-pressed="true"],
 .subnav button[aria-pressed="true"] {
-  background: var(--brand);
-  border-color: var(--brand);
-  color: #fff;
+  background: linear-gradient(#ffffff, #ffffff) padding-box, var(--rainbow) border-box;
+  border: 2px solid transparent;
+  color: #050507;
 }
 
 .staff-grid {
@@ -1531,8 +1555,8 @@ button:disabled {
   flex-wrap: wrap;
   gap: 8px;
   align-items: center;
-  background: #1c1817;
-  border: 1px solid rgba(229, 175, 82, 0.45);
+  background: #0d0d12;
+  border: 1px solid rgba(255, 255, 255, 0.25);
   border-radius: 12px;
   padding: 8px 12px;
 }
@@ -1871,9 +1895,9 @@ th {
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  background: var(--amber-soft);
-  border: 1px solid rgba(229, 175, 82, 0.45);
-  color: var(--amber-text);
+  background: linear-gradient(#09090d, #09090d) padding-box, var(--rainbow) border-box;
+  border: 1.5px solid transparent;
+  color: #ffffff;
   font-size: 12px;
   font-weight: 800;
   flex-shrink: 0;
@@ -1934,9 +1958,9 @@ th {
 }
 
 .catalog-filters button[aria-pressed="true"] {
-  background: var(--brand);
-  border-color: var(--brand);
-  color: #fff;
+  background: linear-gradient(#ffffff, #ffffff) padding-box, var(--rainbow) border-box;
+  border: 2px solid transparent;
+  color: #050507;
 }
 
 .catalog-category-list {
@@ -1946,7 +1970,7 @@ th {
 }
 
 .catalog-category-block {
-  border: 1px solid rgba(255, 255, 255, 0.1);
+  border: 1px solid rgba(255, 255, 255, 0.14);
   border-radius: 16px;
   background: rgba(255, 255, 255, 0.025);
   overflow: hidden;
@@ -1958,13 +1982,13 @@ th {
   align-items: center;
   gap: 10px;
   padding: 13px 16px;
-  background: rgba(255, 255, 255, 0.04);
-  border-bottom: 1px solid rgba(255, 255, 255, 0.08);
+  background: rgba(255, 255, 255, 0.05);
+  border-bottom: 1px solid rgba(255, 255, 255, 0.1);
 }
 
 .catalog-category-head h3 {
   font-size: 18px;
-  color: var(--amber-text);
+  color: #ffffff;
 }
 
 .catalog-section-block {
@@ -1992,9 +2016,9 @@ th {
   font-weight: 800;
   letter-spacing: 0.09em;
   text-transform: uppercase;
-  color: var(--amber);
-  background: var(--amber-soft);
-  border: 1px solid rgba(229, 175, 82, 0.35);
+  color: #ffffff;
+  background: linear-gradient(#111116, #111116) padding-box, var(--rainbow) border-box;
+  border: 1px solid transparent;
   border-radius: 99px;
   padding: 3px 10px;
 }
@@ -2003,8 +2027,8 @@ th {
   width: 44px;
   height: 44px;
   border-radius: 10px;
-  background: #1b1715 center / cover no-repeat;
-  border: 1px solid rgba(255, 255, 255, 0.14);
+  background: #0d0d12 center / cover no-repeat;
+  border: 1px solid rgba(255, 255, 255, 0.16);
   flex-shrink: 0;
 }
 
@@ -2048,9 +2072,9 @@ th {
   gap: 6px;
   padding: 8px 12px;
   border-radius: 10px;
-  background: rgba(229, 175, 82, 0.14);
-  border: 1px solid rgba(229, 175, 82, 0.42);
-  color: var(--amber-text);
+  background: linear-gradient(#121218, #121218) padding-box, var(--rainbow) border-box;
+  border: 1.5px solid transparent;
+  color: #ffffff;
   font-size: 12.5px;
   font-weight: 700;
   cursor: pointer;
@@ -2086,7 +2110,8 @@ th {
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  background: var(--brand);
+  background: linear-gradient(#09090d, #09090d) padding-box, var(--rainbow) border-box;
+  border: 1.5px solid transparent;
   color: #fff;
   font-size: 12px;
   font-weight: 800;
