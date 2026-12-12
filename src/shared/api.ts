@@ -14,9 +14,11 @@ export function setStoredStaffToken(token: string) {
 
 export class ApiError extends Error {
   status: number;
-  constructor(status: number, message: string) {
+  data?: Record<string, unknown>;
+  constructor(status: number, message: string, data?: Record<string, unknown>) {
     super(message);
     this.status = status;
+    this.data = data;
   }
 }
 
@@ -36,11 +38,15 @@ export async function apiFetch<T>(
 
   if (!response.ok) {
     let message = `Request failed (${response.status}).`;
+    let errorData: Record<string, unknown> | undefined;
     try {
       const text = await response.text();
       if (text) {
         try {
           const data = JSON.parse(text);
+          if (data && typeof data === 'object') {
+            errorData = data as Record<string, unknown>;
+          }
           if (typeof data?.error === 'string' && data.error) {
             message = data.error;
           }
@@ -53,7 +59,7 @@ export async function apiFetch<T>(
     } catch {
       /* ignore unreadable error bodies */
     }
-    throw new ApiError(response.status, message);
+    throw new ApiError(response.status, message, errorData);
   }
 
   if (response.status === 204 || response.status === 205) {

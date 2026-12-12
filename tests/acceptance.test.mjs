@@ -50,9 +50,9 @@ function emitAck(socket, event, payload) {
 function waitForEvent(socket, event, timeoutMs = 4000) {
   return new Promise((resolve, reject) => {
     const timer = setTimeout(() => reject(new Error(`Timed out waiting for ${event}`)), timeoutMs);
-    socket.once(event, () => {
+    socket.once(event, data => {
       clearTimeout(timer);
-      resolve();
+      resolve(data);
     });
   });
 }
@@ -366,10 +366,11 @@ describe('DineCraft Approved QR & Dining Session Acceptance Tests', () => {
     const ipadState = (await api('/api/ipad/table-01')).data;
     assert.equal(ipadState.currentQrToken, newQr);
 
-    // Old expired QR prompts guests (410 Gone) & rejects Socket.IO subscription
+    // Old expired QR prompts guests (410 Gone) with replacementQrToken & rejects Socket.IO subscription
     const expiredGet = await api(`/api/table/${oldQr}`);
     assert.equal(expiredGet.status, 410);
     assert.equal(expiredGet.data.expired, true);
+    assert.equal(expiredGet.data.replacementQrToken, newQr);
     assert.equal((await emitAck(oldPartySock, 'subscribe:table', oldQr)).ok, false);
 
     // Next party scans new QR -> menu opens immediately with NO session yet, 1st order creates fresh session
@@ -957,5 +958,70 @@ describe('DineCraft Approved QR & Dining Session Acceptance Tests', () => {
     })).status, 204);
     const afterAck = (await api('/api/administration/overview', { token: dirToken })).data;
     assert.equal(afterAck.kitchenAlerts.some(a => a.id === alert.id), false);
+  });
+
+  test('AT-19: Online payment closes session without cashier permission and renews QR directly', async () => {
+    const kitchenToken = await login('kitchen', 'kitchen123');
+    const cashierToken = await login('cashier', 'cashier123');
+
+    const startIpad = (await api('/api/ipad/table-02')).data;
+    const oldQr = startIpad.currentQrToken;
+
+    const ipadSock = await connectSocket();
+    const guestSock = await connectSocket();
+    assert.equal((await emitAck(ipadSock, 'subscribe:ipad', 'table-02')).ok, true);
+    assert.equal((await emitAck(guestSock, 'subscribe:table', oldQr)).ok, true);
+
+    // Guest places order on Table 02 -> creates session
+    assert.equal((await api(`/api/table/${oldQr}/orders`, {
+      method: 'POST',
+      body: { sessionId: null, requestId: randomUUID(), items: [{ id: 1, quantity: 1 }] }
+    })).status, 204);
+    const activeSessionId = (await api(`/api/table/${oldQr}`)).data.session;
+    assert.ok(activeSessionId);
+
+    // Kitchen finishes all pending orders on Table 02
+    const t2Orders = (await api('/api/kitchen/orders', { token: kitchenToken })).data.filter(o => o.qr_slug === 'table-02' && !o.ready_at);
+    assert.ok(t2Orders.length > 0);
+    for (const o of t2Orders) {
+      if (!o.started_at) {
+        assert.equal((await api(`/api/kitchen/orders/${o.id}`, { method: 'POST', token: kitchenToken, body: { action: 'start' } })).status, 204);
+      }
+      assert.equal((await api(`/api/kitchen/orders/${o.id}`, { method: 'POST', token: kitchenToken, body: { action: 'ready' } })).status, 204);
+    }
+
+    // Customer pays online directly -> closes session WITHOUT cashier click and renews QR immediately
+    const waitIpad = waitForEvent(ipadSock, 'ipad:changed');
+    const waitExpired = waitForEvent(guestSock, 'qr:expired');
+    const payRes = await api(`/api/table/${oldQr}/apple-pay-demo`, {
+      method: 'POST',
+      body: { sessionId: activeSessionId }
+    });
+    assert.equal(payRes.status, 200);
+    const renewedQr = payRes.data.replacementQrToken;
+    assert.ok(renewedQr && renewedQr !== oldQr);
+
+    const [, expiredPayload] = await Promise.all([waitIpad, waitExpired]);
+    assert.equal(expiredPayload?.replacementQrToken, renewedQr);
+
+    // iPad immediately updated to renewedQr
+    assert.equal((await api('/api/ipad/table-02')).data.currentQrToken, renewedQr);
+
+    // Old QR returns 410 + replacementQrToken so same browser page can switch directly
+    const oldCheck = await api(`/api/table/${oldQr}`);
+    assert.equal(oldCheck.status, 410);
+    assert.equal(oldCheck.data.replacementQrToken, renewedQr);
+
+    // Closed session appears in Cashier history immediately without manual cashier close
+    const hist = (await api('/api/cashier/history', { token: cashierToken })).data;
+    assert.ok(hist.some(h => h.sessionId === activeSessionId));
+
+    // Renewed QR starts fresh ready for next guest with no session
+    const nextGuest = (await api(`/api/table/${renewedQr}`)).data;
+    assert.equal(nextGuest.session, null);
+    assert.equal(nextGuest.totalMinor, 0);
+
+    ipadSock.disconnect();
+    guestSock.disconnect();
   });
 });

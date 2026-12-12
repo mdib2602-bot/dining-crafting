@@ -232,7 +232,7 @@ export function OrdersView({
                   </button>
                   {allOrdersReady && table.applePay.demoSimulation && (
                     <p className="cx-muted small">
-                      Demo simulation only. It records a simulated payment and locks further orders.
+                      Online payment settles the bill, closes the dining session without cashier confirmation, and renews the table QR automatically.
                     </p>
                   )}
                 </div>

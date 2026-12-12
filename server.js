@@ -624,9 +624,9 @@ function emitTable(qrToken) {
   if (qrToken) io.to(`qr:${qrToken}`).emit('table:changed');
 }
 
-function emitQrExpired(qrToken) {
+function emitQrExpired(qrToken, replacementQrToken) {
   if (!qrToken) return;
-  io.to(`qr:${qrToken}`).emit('qr:expired');
+  io.to(`qr:${qrToken}`).emit('qr:expired', replacementQrToken ? { replacementQrToken } : undefined);
   io.in(`qr:${qrToken}`).socketsLeave(`qr:${qrToken}`);
 }
 
@@ -640,6 +640,22 @@ function emitStaff(role) {
 
 function generateQrToken(slug) {
   return `${slug}-${randomBytes(4).toString('hex')}`;
+}
+
+async function closeSessionAndRotateQr(client, table, sessionId) {
+  const oldQrToken = table.current_qr_token;
+  const replacementQrToken = generateQrToken(table.qr_slug);
+  await client.query('UPDATE table_qr_tokens SET expired_at = now() WHERE token = $1 AND expired_at IS NULL', [oldQrToken]);
+  await client.query('INSERT INTO table_qr_tokens(token, table_id) VALUES ($1, $2)', [replacementQrToken, table.id]);
+  await client.query(
+    "UPDATE dining_tables SET current_qr_token = $2, qr_rotated_at = now(), assigned_party = '' WHERE id = $1",
+    [table.id, replacementQrToken]
+  );
+  await client.query(
+    'UPDATE dining_sessions SET closed_at = COALESCE(closed_at, now()), replacement_qr_token = $2 WHERE id = $1',
+    [sessionId, replacementQrToken]
+  );
+  return { oldQrToken, replacementQrToken, tableSlug: table.qr_slug };
 }
 
 function getLanIp() {
@@ -864,7 +880,7 @@ app.get('/api/table/:tableCode', async (req, res) => {
 
   if (!table) {
     const { rows: [expired] } = await db.query(
-      `SELECT q.token, t.label FROM table_qr_tokens q
+      `SELECT q.token, t.label, t.current_qr_token, t.active FROM table_qr_tokens q
        JOIN dining_tables t ON t.id = q.table_id
        WHERE q.token = $1`,
       [token]
@@ -873,7 +889,8 @@ app.get('/api/table/:tableCode', async (req, res) => {
       return res.status(410).json({
         error: 'This QR code has expired. Please scan the current QR code on the table iPad.',
         expired: true,
-        tableLabel: expired.label
+        tableLabel: expired.label,
+        replacementQrToken: expired.active ? expired.current_qr_token : null
       });
     }
     fail(404, 'Table not found.');
@@ -1144,7 +1161,7 @@ app.post('/api/table/:tableCode/apple-pay-demo', async (req, res) => {
     fail(400, 'Invalid session.');
   }
 
-  const qrToken = await transaction(async client => {
+  const outcome = await transaction(async client => {
     const { table, session } = await lockTableByQr(client, req.params.tableCode);
     if (!session || String(session.id) !== sessionId) {
       fail(409, 'This dining session has ended.');
@@ -1172,13 +1189,16 @@ app.post('/api/table/:tableCode/apple-pay-demo', async (req, res) => {
       'UPDATE dining_sessions SET payment_confirmed_at = COALESCE(payment_confirmed_at, now()) WHERE id = $1',
       [session.id]
     );
-    return table.current_qr_token;
+    return closeSessionAndRotateQr(client, table, session.id);
   });
 
-  emitTable(qrToken);
+  emitQrExpired(outcome.oldQrToken, outcome.replacementQrToken);
+  emitIpad(outcome.tableSlug);
   emitStaff('cashier');
+  emitStaff('kitchen');
+  emitStaff('admin');
   emitStaff('administration');
-  res.sendStatus(204);
+  res.json({ replacementQrToken: outcome.replacementQrToken });
 });
 
 app.post('/api/table/:tableCode/bill-request', async (req, res) => {
@@ -1644,25 +1664,12 @@ app.post('/api/cashier/tables/:slug/session', requireRole('cashier'), async (req
       fail(409, 'Collect the remaining bill balance before closing the table.');
     }
 
-    const oldQrToken = table.current_qr_token;
-    const replacementQrToken = generateQrToken(table.qr_slug);
-
-    await client.query('UPDATE table_qr_tokens SET expired_at = now() WHERE token = $1 AND expired_at IS NULL', [oldQrToken]);
-    await client.query('INSERT INTO table_qr_tokens(token, table_id) VALUES ($1, $2)', [replacementQrToken, table.id]);
-    await client.query(
-      "UPDATE dining_tables SET current_qr_token = $2, qr_rotated_at = now(), assigned_party = '' WHERE id = $1",
-      [table.id, replacementQrToken]
-    );
-    await client.query(
-      'UPDATE dining_sessions SET closed_at = now(), replacement_qr_token = $2 WHERE id = $1',
-      [session.id, replacementQrToken]
-    );
-
-    return { alreadyClosed: false, replacementQrToken, oldQrToken, tableSlug: table.qr_slug };
+    const rotated = await closeSessionAndRotateQr(client, table, session.id);
+    return { alreadyClosed: false, ...rotated };
   });
 
   if (!outcome.alreadyClosed) {
-    emitQrExpired(outcome.oldQrToken);
+    emitQrExpired(outcome.oldQrToken, outcome.replacementQrToken);
     emitIpad(outcome.tableSlug);
     emitStaff('cashier');
     emitStaff('kitchen');

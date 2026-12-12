@@ -37,7 +37,11 @@ export function TableIpadPage({ tableSlug }: { tableSlug: string }) {
     socket.on('ipad:changed', () => {
       void loadIpad();
     });
+    const poll = setInterval(() => {
+      void loadIpad();
+    }, 5000);
     return () => {
+      clearInterval(poll);
       socket.disconnect();
     };
   }, [tableSlug, loadIpad]);

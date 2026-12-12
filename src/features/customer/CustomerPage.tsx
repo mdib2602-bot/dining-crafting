@@ -57,7 +57,14 @@ export function CustomerPage({ tableCode, subView, onNavigate }: Props) {
   const [joinedSession, setJoinedSession] = useState<string | null>(() =>
     sessionStorage.getItem(`dinecraft.joined.${tableCode}`)
   );
-  const [sessionEndedNotice, setSessionEndedNotice] = useState(false);
+  const [sessionEndedNotice, setSessionEndedNotice] = useState(() => {
+    const flag = sessionStorage.getItem(`dinecraft.renewed.${tableCode}`);
+    if (flag) {
+      sessionStorage.removeItem(`dinecraft.renewed.${tableCode}`);
+      return true;
+    }
+    return false;
+  });
   const [justConfirmed, setJustConfirmed] = useState(false);
   const [cart, setCart] = useState<CartLine[]>(() => loadCart(tableCode));
   const [error, setError] = useState('');
@@ -69,6 +76,21 @@ export function CustomerPage({ tableCode, subView, onNavigate }: Props) {
 
   const basePath = `/table/${encodeURIComponent(tableCode)}`;
   const go = useCallback((path: string) => onNavigate(`${basePath}${path}`), [onNavigate, basePath]);
+
+  const switchToRenewedQr = useCallback(
+    (nextToken: unknown) => {
+      if (typeof nextToken === 'string' && nextToken.trim() && nextToken !== tableCode) {
+        sessionStorage.removeItem(cartStorageKey(tableCode));
+        sessionStorage.removeItem(`dinecraft.joined.${tableCode}`);
+        sessionStorage.setItem(`dinecraft.renewed.${nextToken}`, '1');
+        requestIdRef.current = null;
+        onNavigate(`/table/${encodeURIComponent(nextToken)}`);
+        return true;
+      }
+      return false;
+    },
+    [onNavigate, tableCode]
+  );
 
   const loadData = useCallback(async () => {
     setError('');
@@ -97,6 +119,9 @@ export function CustomerPage({ tableCode, subView, onNavigate }: Props) {
       retryFnRef.current = null;
     } catch (err) {
       if (err instanceof ApiError && err.status === 410) {
+        if (switchToRenewedQr(err.data?.replacementQrToken)) {
+          return;
+        }
         setQrExpired(true);
         setTable(null);
         setCart([]);
@@ -111,7 +136,7 @@ export function CustomerPage({ tableCode, subView, onNavigate }: Props) {
         void loadData();
       };
     }
-  }, [tableCode]);
+  }, [tableCode, switchToRenewedQr]);
 
   useEffect(() => {
     const controller = new AbortController();
@@ -138,14 +163,11 @@ export function CustomerPage({ tableCode, subView, onNavigate }: Props) {
     socket.on('table:changed', () => {
       void loadData();
     });
-    socket.on('qr:expired', () => {
-      setQrExpired(true);
-      setTable(null);
-      setCart([]);
-      sessionStorage.removeItem(cartStorageKey(tableCode));
-      sessionStorage.removeItem(`dinecraft.joined.${tableCode}`);
-      setJoinedSession(null);
-      requestIdRef.current = null;
+    socket.on('qr:expired', (payload?: { replacementQrToken?: string }) => {
+      if (switchToRenewedQr(payload?.replacementQrToken)) {
+        return;
+      }
+      void loadData();
     });
     socket.on('menu:changed', () => {
       void loadData();
@@ -153,7 +175,7 @@ export function CustomerPage({ tableCode, subView, onNavigate }: Props) {
     return () => {
       socket.disconnect();
     };
-  }, [tableCode, loadData]);
+  }, [tableCode, loadData, switchToRenewedQr]);
 
   useEffect(() => {
     const timer = setInterval(() => setNow(Date.now()), 1000);
@@ -332,6 +354,9 @@ export function CustomerPage({ tableCode, subView, onNavigate }: Props) {
           setCart([]);
           sessionStorage.removeItem(cartStorageKey(tableCode));
           if (err.status === 410) {
+            if (switchToRenewedQr(err.data?.replacementQrToken)) {
+              return;
+            }
             setQrExpired(true);
             setTable(null);
             return;
@@ -372,10 +397,13 @@ export function CustomerPage({ tableCode, subView, onNavigate }: Props) {
     setBusy(true);
     setError('');
     try {
-      await apiFetch<void>(`/api/table/${encodeURIComponent(tableCode)}/apple-pay-demo`, {
+      const res = await apiFetch<{ replacementQrToken?: string }>(`/api/table/${encodeURIComponent(tableCode)}/apple-pay-demo`, {
         method: 'POST',
         body: { sessionId: joinedSession }
       });
+      if (switchToRenewedQr(res?.replacementQrToken)) {
+        return;
+      }
       await loadData();
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Apple Pay simulation failed.');
