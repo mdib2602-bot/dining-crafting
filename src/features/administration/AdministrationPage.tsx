@@ -358,6 +358,24 @@ function AdministrationConsole({ token }: { token: string }) {
   }, [data?.inventory, typeFilter, invSearch]);
 
   const selectedTypeRow = productTypes.find(pt => pt.key === invType);
+  const kitchenAlerts = data?.kitchenAlerts ?? [];
+
+  async function acknowledgeKitchenAlert(movementId?: string) {
+    setBusy(true);
+    setError('');
+    try {
+      await apiFetch<void>('/api/administration/kitchen-alerts/acknowledge', {
+        method: 'POST',
+        token,
+        body: movementId ? { movementId } : {}
+      });
+      await loadOverview();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Failed to acknowledge alert.');
+    } finally {
+      setBusy(false);
+    }
+  }
 
   return (
     <>
@@ -378,9 +396,52 @@ function AdministrationConsole({ token }: { token: string }) {
         </div>
       )}
 
+      {kitchenAlerts.length > 0 && (
+        <article className="panel-card alert-panel" style={{ marginBottom: 18 }}>
+          <div className="catalog-head">
+            <div>
+              <p className="eyebrow">KITCHEN STORAGE WITHDRAWALS</p>
+              <h2>Kitchen took from stock ({kitchenAlerts.length} new)</h2>
+            </div>
+            <button type="button" className="ghost-btn" disabled={busy} onClick={() => void acknowledgeKitchenAlert()}>
+              Mark all seen
+            </button>
+          </div>
+          <ul className="line-list" style={{ marginTop: 10 }}>
+            {kitchenAlerts.map(alert => (
+              <li key={alert.id} className="line-row">
+                <span>
+                  <strong>
+                    {alert.quantity_taken} {alert.unit} of {alert.item_name}
+                  </strong>{' '}
+                  {alert.remaining_quantity != null && (
+                    <span className="muted small">
+                      · Remaining: {alert.remaining_quantity} {alert.unit}
+                    </span>
+                  )}{' '}
+                  {alert.low_stock && <span className="badge red">Low stock</span>}
+                  <div className="muted small">
+                    {formatTime(alert.created_at)} · by {alert.performed_by}
+                    {alert.reason ? ` — ${alert.reason}` : ''}
+                  </div>
+                </span>
+                <button
+                  type="button"
+                  className="ghost-btn"
+                  disabled={busy}
+                  onClick={() => void acknowledgeKitchenAlert(alert.id)}
+                >
+                  Mark seen
+                </button>
+              </li>
+            ))}
+          </ul>
+        </article>
+      )}
+
       <div className="subnav" role="tablist">
         <button type="button" aria-pressed={tab === 'inventory'} onClick={() => setTab('inventory')}>
-          Inventory & Stock Movements
+          Inventory & Stock Movements{kitchenAlerts.length > 0 ? ` (${kitchenAlerts.length} Kitchen)` : ''}
         </button>
         <button type="button" aria-pressed={tab === 'consumption'} onClick={() => setTab('consumption')}>
           Consumption Reports
@@ -812,7 +873,8 @@ function AdministrationConsole({ token }: { token: string }) {
                             </select>
                             <input
                               type="number"
-                              min="1"
+                              step="any"
+                              min="0.01"
                               value={movQty[item.id] ?? '5'}
                               onChange={e => setMovQty(prev => ({ ...prev, [item.id]: e.target.value }))}
                             />
@@ -907,10 +969,21 @@ function AdministrationConsole({ token }: { token: string }) {
                       <td>
                         <code>{m.movement_type}</code>
                       </td>
-                      <td>{m.storage_delta > 0 ? `+${m.storage_delta}` : m.storage_delta}</td>
+                      <td>
+                        {m.storage_delta > 0 ? `+${m.storage_delta}` : m.storage_delta}
+                        {m.unit ? ` ${m.unit}` : ''}
+                      </td>
                       <td>{m.kitchen_delta > 0 ? `+${m.kitchen_delta}` : m.kitchen_delta}</td>
                       <td>{m.performed_by}</td>
-                      <td>{m.reason}</td>
+                      <td>
+                        {m.reason}
+                        {m.movement_type === 'transfer_to_kitchen' && !m.acknowledged_at && (
+                          <>
+                            {' '}
+                            <span className="badge yellow">New kitchen alert</span>
+                          </>
+                        )}
+                      </td>
                     </tr>
                   ))}
                 </tbody>

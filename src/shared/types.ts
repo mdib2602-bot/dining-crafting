@@ -275,6 +275,48 @@ export type StockMovement = {
   performed_by: string;
   created_at: string;
   item_name: string;
+  unit?: string | null;
+  acknowledged_at?: string | null;
+};
+
+export type KitchenSupply = {
+  id: string;
+  name: string;
+  sku: string;
+  product_type: string;
+  unit: string;
+  storage_quantity: number;
+  reorder_level: number;
+  updated_at: string;
+};
+
+export type KitchenSupplyTake = {
+  id: string;
+  inventory_item_id: string;
+  item_name: string;
+  unit: string;
+  quantity_taken: number;
+  reason: string;
+  performed_by: string;
+  created_at: string;
+  acknowledged_at: string | null;
+};
+
+export type KitchenSuppliesOverview = {
+  supplies: KitchenSupply[];
+  recentTakes: KitchenSupplyTake[];
+};
+
+export type KitchenStockAlert = {
+  id: string;
+  item_name: string;
+  unit: string;
+  quantity_taken: number;
+  remaining_quantity: number | null;
+  low_stock: boolean;
+  reason: string;
+  performed_by: string;
+  created_at: string;
 };
 
 export type ConsumptionRow = {
@@ -345,6 +387,7 @@ export type AdministrationOverview = {
   productTypes?: CategoryConfig[];
   archivedProductTypes?: CategoryConfig[];
   movements: StockMovement[];
+  kitchenAlerts?: KitchenStockAlert[];
   consumption: ConsumptionRow[];
   summary: {
     totalOrders: number;

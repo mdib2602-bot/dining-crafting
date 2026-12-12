@@ -904,4 +904,58 @@ describe('DineCraft Approved QR & Dining Session Acceptance Tests', () => {
     assert.equal((await api('/api/staff/sessions/abc', { token: dirToken })).status, 400);
     assert.equal((await api('/api/staff/sessions/999999', { token: dirToken })).status, 404);
   });
+
+  test('AT-18: Kitchen takes raw supplies from storage and informs Administration', async () => {
+    const dirToken = await login('director', 'director123');
+    const kitchenToken = await login('kitchen', 'kitchen123');
+    const cashierToken = await login('cashier', 'cashier123');
+
+    // Administration adds Fresh Tomatoes (25 kg) in Vegetables
+    assert.equal((await api('/api/administration/inventory', {
+      method: 'POST',
+      token: dirToken,
+      body: { name: 'Fresh Tomatoes', productType: 'Vegetables', unit: 'kg', storageQuantity: 25, reorderLevel: 5 }
+    })).status, 201);
+
+    // Kitchen lists raw supplies & sees Fresh Tomatoes
+    const kSuppliesRes = await api('/api/kitchen/supplies', { token: kitchenToken });
+    assert.equal(kSuppliesRes.status, 200);
+    const tomatoes = kSuppliesRes.data.supplies.find(s => s.name === 'Fresh Tomatoes');
+    assert.ok(tomatoes && tomatoes.storage_quantity === 25 && tomatoes.unit === 'kg');
+
+    // Non-kitchen role cannot report kitchen take
+    assert.equal((await api('/api/kitchen/supplies', { token: cashierToken })).status, 403);
+    assert.equal((await api(`/api/kitchen/supplies/${tomatoes.id}/take`, {
+      method: 'POST', token: cashierToken, body: { quantity: 5 }
+    })).status, 403);
+
+    // Over-taking beyond storage fails cleanly with 409
+    assert.equal((await api(`/api/kitchen/supplies/${tomatoes.id}/take`, {
+      method: 'POST', token: kitchenToken, body: { quantity: 100 }
+    })).status, 409);
+
+    // Kitchen reports taking 5 kg of Fresh Tomatoes
+    const takeRes = await api(`/api/kitchen/supplies/${tomatoes.id}/take`, {
+      method: 'POST',
+      token: kitchenToken,
+      body: { quantity: 5, reason: 'Morning salad prep' }
+    });
+    assert.equal(takeRes.status, 201);
+    assert.equal(takeRes.data.remainingQuantity, 20);
+
+    // Administration immediately sees reduced storage (20 kg) + unacknowledged kitchen alert + audit movement
+    const adminOps = (await api('/api/administration/overview', { token: dirToken })).data;
+    const updatedTomatoes = adminOps.inventory.find(i => i.id === tomatoes.id);
+    assert.ok(updatedTomatoes && updatedTomatoes.storage_quantity === 20);
+    const alert = adminOps.kitchenAlerts.find(a => a.item_name === 'Fresh Tomatoes' && a.quantity_taken === 5);
+    assert.ok(alert && alert.remaining_quantity === 20 && alert.reason === 'Morning salad prep');
+    assert.ok(adminOps.movements.some(m => m.id === alert.id && m.storage_delta === -5 && m.performed_by === 'kitchen'));
+
+    // Administration acknowledges the alert -> clears from kitchenAlerts
+    assert.equal((await api('/api/administration/kitchen-alerts/acknowledge', {
+      method: 'POST', token: dirToken, body: { movementId: alert.id }
+    })).status, 204);
+    const afterAck = (await api('/api/administration/overview', { token: dirToken })).data;
+    assert.equal(afterAck.kitchenAlerts.some(a => a.id === alert.id), false);
+  });
 });

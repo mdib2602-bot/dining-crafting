@@ -2,15 +2,20 @@ import { useCallback, useEffect, useMemo, useState } from 'react';
 import { io } from 'socket.io-client';
 import { apiFetch } from '../../shared/api';
 import { formatTime, timing } from '../../shared/format';
-import type { AvailabilityOverview, KitchenOrder } from '../../shared/types';
+import type { AvailabilityOverview, KitchenOrder, KitchenSuppliesOverview, KitchenSupply } from '../../shared/types';
 import { StaffLayout } from '../staff/StaffLayout';
 
 function KitchenConsole({ token }: { token: string }) {
-  const [tab, setTab] = useState<'queue' | 'stock'>('queue');
+  const [tab, setTab] = useState<'queue' | 'stock' | 'storage'>('queue');
   const [orders, setOrders] = useState<KitchenOrder[]>([]);
   const [availability, setAvailability] = useState<AvailabilityOverview | null>(null);
+  const [suppliesData, setSuppliesData] = useState<KitchenSuppliesOverview | null>(null);
   const [stockFilter, setStockFilter] = useState<'all' | 'out' | 'main' | 'craft' | 'addons'>('all');
   const [stockSearch, setStockSearch] = useState('');
+  const [supplySearch, setSupplySearch] = useState('');
+  const [supplyTypeFilter, setSupplyTypeFilter] = useState('all');
+  const [takeQty, setTakeQty] = useState<Record<string, string>>({});
+  const [takeReason, setTakeReason] = useState<Record<string, string>>({});
   const [customQty, setCustomQty] = useState<Record<number, string>>({});
   const [now, setNow] = useState(Date.now());
   const [error, setError] = useState('');
@@ -20,12 +25,14 @@ function KitchenConsole({ token }: { token: string }) {
   const loadOrders = useCallback(async () => {
     setError('');
     try {
-      const [rows, avail] = await Promise.all([
+      const [rows, avail, supplies] = await Promise.all([
         apiFetch<KitchenOrder[]>('/api/kitchen/orders', { token }),
-        apiFetch<AvailabilityOverview>('/api/staff/availability', { token }).catch(() => null)
+        apiFetch<AvailabilityOverview>('/api/staff/availability', { token }).catch(() => null),
+        apiFetch<KitchenSuppliesOverview>('/api/kitchen/supplies', { token }).catch(() => null)
       ]);
       setOrders(rows);
       if (avail) setAvailability(avail);
+      if (supplies) setSuppliesData(supplies);
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Failed to load kitchen queue.');
     }
@@ -113,6 +120,37 @@ function KitchenConsole({ token }: { token: string }) {
     }
   }
 
+  async function reportTakeFromStorage(supply: KitchenSupply) {
+    const qty = Number(takeQty[supply.id] ?? '');
+    if (!Number.isFinite(qty) || qty <= 0) {
+      setError(`Enter a valid quantity of ${supply.name} to take.`);
+      return;
+    }
+    setBusyId(`take-${supply.id}`);
+    setError('');
+    setNotice('');
+    try {
+      const res = await apiFetch<{ remainingQuantity: number }>(`/api/kitchen/supplies/${supply.id}/take`, {
+        method: 'POST',
+        token,
+        body: {
+          quantity: qty,
+          reason: takeReason[supply.id] ?? ''
+        }
+      });
+      setNotice(
+        `Reported ${qty} ${supply.unit} of "${supply.name}" taken — Administration notified (${res.remainingQuantity} ${supply.unit} left in storage).`
+      );
+      setTakeQty(prev => ({ ...prev, [supply.id]: '' }));
+      setTakeReason(prev => ({ ...prev, [supply.id]: '' }));
+      await loadOrders();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Could not report stock usage.');
+    } finally {
+      setBusyId(null);
+    }
+  }
+
   const outVariantsCount = useMemo(
     () => (availability?.variants ?? []).filter(v => v.stock <= 0 || !v.active).length,
     [availability]
@@ -153,6 +191,25 @@ function KitchenConsole({ token }: { token: string }) {
     });
   }, [availability, stockFilter, stockSearch]);
 
+  const supplyTypes = useMemo(() => {
+    const set = new Set<string>();
+    for (const s of suppliesData?.supplies ?? []) {
+      if (s.product_type) set.add(s.product_type);
+    }
+    return Array.from(set);
+  }, [suppliesData]);
+
+  const filteredSupplies = useMemo(() => {
+    const q = supplySearch.trim().toLowerCase();
+    return (suppliesData?.supplies ?? []).filter(s => {
+      if (supplyTypeFilter !== 'all' && s.product_type !== supplyTypeFilter) return false;
+      if (q && !s.name.toLowerCase().includes(q) && !s.product_type.toLowerCase().includes(q) && !s.sku.toLowerCase().includes(q)) {
+        return false;
+      }
+      return true;
+    });
+  }, [suppliesData, supplyTypeFilter, supplySearch]);
+
   return (
     <>
       {error && (
@@ -178,6 +235,9 @@ function KitchenConsole({ token }: { token: string }) {
         </button>
         <button type="button" aria-pressed={tab === 'stock'} onClick={() => setTab('stock')}>
           Plates &amp; Meals Stock {totalOutCount > 0 ? `(${totalOutCount} Out)` : ''}
+        </button>
+        <button type="button" aria-pressed={tab === 'storage'} onClick={() => setTab('storage')}>
+          Take from Storage ({suppliesData?.supplies.length ?? 0})
         </button>
       </div>
 
@@ -252,7 +312,7 @@ function KitchenConsole({ token }: { token: string }) {
             })}
           </div>
         )
-      ) : (
+      ) : tab === 'stock' ? (
         <div className="stack">
           <article className="panel-card">
             <div className="catalog-head">
@@ -422,6 +482,155 @@ function KitchenConsole({ token }: { token: string }) {
               </div>
             )}
           </article>
+        </div>
+      ) : (
+        <div className="stack">
+          <article className="panel-card">
+            <div className="catalog-head">
+              <div>
+                <p className="eyebrow">RAW SUPPLIES &amp; INGREDIENTS</p>
+                <h2>Take from Storage &amp; Inform Administration</h2>
+              </div>
+              <input
+                type="text"
+                placeholder="Search tomatoes, chicken, oil..."
+                value={supplySearch}
+                onChange={e => setSupplySearch(e.target.value)}
+              />
+            </div>
+
+            <div className="catalog-filters">
+              <button
+                type="button"
+                aria-pressed={supplyTypeFilter === 'all'}
+                onClick={() => setSupplyTypeFilter('all')}
+              >
+                All Types ({suppliesData?.supplies.length ?? 0})
+              </button>
+              {supplyTypes.map(pt => (
+                <button
+                  key={pt}
+                  type="button"
+                  aria-pressed={supplyTypeFilter === pt}
+                  onClick={() => setSupplyTypeFilter(pt)}
+                >
+                  {pt}
+                </button>
+              ))}
+            </div>
+
+            {filteredSupplies.length === 0 ? (
+              <p className="muted small">No storage products match your filter.</p>
+            ) : (
+              <div className="table-wrap">
+                <table>
+                  <thead>
+                    <tr>
+                      <th>Product</th>
+                      <th>Category</th>
+                      <th>Available in Storage</th>
+                      <th>Take Amount &amp; Notify Administration</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {filteredSupplies.map(s => {
+                      const low = s.storage_quantity <= s.reorder_level;
+                      const rowBusy = busyId === `take-${s.id}`;
+                      return (
+                        <tr key={s.id}>
+                          <td>
+                            <strong>{s.name}</strong>
+                            <div className="muted small">
+                              <code>{s.sku}</code>
+                            </div>
+                          </td>
+                          <td>{s.product_type}</td>
+                          <td>
+                            <strong>
+                              {s.storage_quantity} {s.unit}
+                            </strong>{' '}
+                            {low && <span className="badge red">Low</span>}
+                          </td>
+                          <td>
+                            <div className="movement-controls">
+                              <input
+                                type="number"
+                                step="any"
+                                min="0.01"
+                                max={Math.max(s.storage_quantity, 0.01)}
+                                placeholder={`Qty (${s.unit})`}
+                                style={{ width: 96 }}
+                                value={takeQty[s.id] ?? ''}
+                                onChange={e => setTakeQty(prev => ({ ...prev, [s.id]: e.target.value }))}
+                              />
+                              <input
+                                type="text"
+                                placeholder="Note (e.g. Morning prep)"
+                                value={takeReason[s.id] ?? ''}
+                                onChange={e => setTakeReason(prev => ({ ...prev, [s.id]: e.target.value }))}
+                              />
+                              <button
+                                type="button"
+                                disabled={rowBusy || s.storage_quantity <= 0}
+                                onClick={() => void reportTakeFromStorage(s)}
+                              >
+                                {rowBusy ? 'Sending...' : 'Take & Notify Admin'}
+                              </button>
+                            </div>
+                          </td>
+                        </tr>
+                      );
+                    })}
+                  </tbody>
+                </table>
+              </div>
+            )}
+          </article>
+
+          {(suppliesData?.recentTakes.length ?? 0) > 0 && (
+            <article className="panel-card">
+              <p className="eyebrow">SENT TO ADMINISTRATION</p>
+              <h2>Recent storage withdrawals by kitchen</h2>
+              <div className="table-wrap">
+                <table>
+                  <thead>
+                    <tr>
+                      <th>Time</th>
+                      <th>Product</th>
+                      <th>Taken</th>
+                      <th>Note</th>
+                      <th>By</th>
+                      <th>Admin Status</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {suppliesData!.recentTakes.map(t => (
+                      <tr key={t.id}>
+                        <td>{formatTime(t.created_at)}</td>
+                        <td>
+                          <strong>{t.item_name}</strong>
+                        </td>
+                        <td>
+                          <strong>
+                            {t.quantity_taken} {t.unit}
+                          </strong>
+                        </td>
+                        <td>{t.reason}</td>
+                        <td>{t.performed_by}</td>
+                        <td>
+                          {t.acknowledged_at ? (
+                            <span className="badge green">Seen by Admin</span>
+                          ) : (
+                            <span className="badge yellow">Notified · Pending</span>
+                          )}
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            </article>
+          )}
         </div>
       )}
     </>

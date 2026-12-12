@@ -40,6 +40,10 @@ const SCHEMA_COLUMNS_SQL = `
   ALTER TABLE menu_variants ADD COLUMN IF NOT EXISTS deleted_at timestamptz;
   ALTER TABLE inventory_items ADD COLUMN IF NOT EXISTS product_type text NOT NULL DEFAULT 'General';
   ALTER TABLE inventory_items ADD COLUMN IF NOT EXISTS deleted_at timestamptz;
+  ALTER TABLE inventory_items ALTER COLUMN storage_quantity TYPE numeric(12,2);
+  ALTER TABLE inventory_items ALTER COLUMN reorder_level TYPE numeric(12,2);
+  ALTER TABLE stock_movements ADD COLUMN IF NOT EXISTS acknowledged_at timestamptz;
+  ALTER TABLE stock_movements ALTER COLUMN storage_delta TYPE numeric(12,2);
   CREATE TABLE IF NOT EXISTS menu_categories (
     id integer GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
     kind text NOT NULL CHECK (kind IN ('menu_category', 'craft_base', 'addon_section', 'product_type')),
@@ -1396,6 +1400,97 @@ app.patch('/api/staff/availability/addon/:id', requireRole('kitchen', 'admin'), 
   res.sendStatus(204);
 });
 
+app.get('/api/kitchen/supplies', requireRole('kitchen'), async (_, res) => {
+  const [supRes, movRes] = await Promise.all([
+    db.query(
+      `SELECT id, name, sku, product_type, unit, storage_quantity, reorder_level, updated_at
+       FROM inventory_items
+       WHERE variant_id IS NULL AND deleted_at IS NULL
+       ORDER BY product_type, name, id`
+    ),
+    db.query(
+      `SELECT m.id, m.inventory_item_id, i.name AS item_name, i.unit, m.storage_delta,
+              m.reason, m.performed_by, m.created_at, m.acknowledged_at
+       FROM stock_movements m
+       JOIN inventory_items i ON i.id = m.inventory_item_id
+       WHERE m.variant_id IS NULL AND m.movement_type = 'transfer_to_kitchen'
+       ORDER BY m.id DESC
+       LIMIT 25`
+    )
+  ]);
+
+  res.json({
+    supplies: supRes.rows.map(r => ({
+      id: String(r.id),
+      name: r.name,
+      sku: r.sku,
+      product_type: r.product_type,
+      unit: r.unit,
+      storage_quantity: Number(r.storage_quantity),
+      reorder_level: Number(r.reorder_level),
+      updated_at: r.updated_at
+    })),
+    recentTakes: movRes.rows.map(r => ({
+      id: String(r.id),
+      inventory_item_id: String(r.inventory_item_id),
+      item_name: r.item_name,
+      unit: r.unit,
+      quantity_taken: Math.abs(Number(r.storage_delta)),
+      reason: r.reason,
+      performed_by: r.performed_by,
+      created_at: r.created_at,
+      acknowledged_at: r.acknowledged_at
+    }))
+  });
+});
+
+app.post('/api/kitchen/supplies/:id/take', requireRole('kitchen'), async (req, res) => {
+  if (!/^\d+$/.test(req.params.id)) fail(400, 'Invalid supply item id.');
+  const rawQty = Number(req.body?.quantity);
+  const qty = Math.round(rawQty * 100) / 100;
+  if (!Number.isFinite(qty) || qty <= 0 || qty > 10000) {
+    fail(400, 'Enter a positive quantity taken from storage.');
+  }
+  const cleanReason = typeof req.body?.reason === 'string' && req.body.reason.trim()
+    ? req.body.reason.trim().slice(0, 140)
+    : 'Taken from storage by kitchen';
+
+  const result = await transaction(async client => {
+    const { rows: [item] } = await client.query(
+      'SELECT * FROM inventory_items WHERE id = $1 AND variant_id IS NULL AND deleted_at IS NULL FOR UPDATE',
+      [req.params.id]
+    );
+    if (!item) fail(404, 'Storage product not found.');
+    const available = Number(item.storage_quantity);
+    if (available < qty) {
+      fail(409, `Only ${available} ${item.unit} of ${item.name} remaining in storage.`);
+    }
+    const nextQty = Math.round((available - qty) * 100) / 100;
+    await client.query(
+      'UPDATE inventory_items SET storage_quantity = $2, updated_at = now() WHERE id = $1',
+      [item.id, nextQty]
+    );
+    const { rows: [mov] } = await client.query(
+      `INSERT INTO stock_movements(inventory_item_id, variant_id, movement_type, storage_delta, kitchen_delta, reason, performed_by, acknowledged_at)
+       VALUES ($1, NULL, 'transfer_to_kitchen', $2, 0, $3, $4, NULL)
+       RETURNING id, created_at`,
+      [item.id, -qty, cleanReason, req.staff.username]
+    );
+    return {
+      movementId: String(mov.id),
+      createdAt: mov.created_at,
+      itemName: item.name,
+      unit: item.unit,
+      quantityTaken: qty,
+      remainingQuantity: nextQty
+    };
+  });
+
+  emitStaff('administration');
+  emitStaff('kitchen');
+  res.status(201).json(result);
+});
+
 /* ---------------- Cashier Endpoints ---------------- */
 
 app.get('/api/cashier/tables', requireRole('cashier'), async (_, res) => {
@@ -2739,6 +2834,7 @@ app.get('/api/administration/overview', requireRole('administration'), async (_,
     getTaxonomyRows({ includeArchived: true }),
     db.query(
       `SELECT m.id, m.movement_type, m.storage_delta, m.kitchen_delta, m.reason, m.performed_by, m.created_at,
+              m.acknowledged_at, i.unit,
               COALESCE(i.name, mv.name || ' (' || mv.size || ')') AS item_name
        FROM stock_movements m
        LEFT JOIN inventory_items i ON i.id = m.inventory_item_id
@@ -2815,11 +2911,42 @@ app.get('/api/administration/overview', requireRole('administration'), async (_,
   const grossMarginPct = revenueMinor > 0 ? Math.round((grossProfitMinor / revenueMinor) * 1000) / 10 : 0;
 
   res.json({
-    inventory: invRes.rows.map(r => ({ ...r, id: String(r.id) })),
-    archivedInventory: archivedInvRes.rows.map(r => ({ ...r, id: String(r.id) })),
+    inventory: invRes.rows.map(r => ({
+      ...r,
+      id: String(r.id),
+      storage_quantity: Number(r.storage_quantity),
+      reorder_level: Number(r.reorder_level)
+    })),
+    archivedInventory: archivedInvRes.rows.map(r => ({
+      ...r,
+      id: String(r.id),
+      storage_quantity: Number(r.storage_quantity),
+      reorder_level: Number(r.reorder_level)
+    })),
     productTypes: allTaxonomies.filter(c => c.kind === 'product_type' && !c.deleted_at),
     archivedProductTypes: allTaxonomies.filter(c => c.kind === 'product_type' && Boolean(c.deleted_at)),
-    movements: movRes.rows.map(r => ({ ...r, id: String(r.id) })),
+    movements: movRes.rows.map(r => ({
+      ...r,
+      id: String(r.id),
+      storage_delta: Number(r.storage_delta),
+      kitchen_delta: Number(r.kitchen_delta)
+    })),
+    kitchenAlerts: movRes.rows
+      .filter(r => r.movement_type === 'transfer_to_kitchen' && !r.acknowledged_at && Number(r.storage_delta) < 0)
+      .map(r => {
+        const inv = invRes.rows.find(i => i.name === r.item_name);
+        return {
+          id: String(r.id),
+          item_name: r.item_name,
+          unit: r.unit ?? inv?.unit ?? 'units',
+          quantity_taken: Math.abs(Number(r.storage_delta)),
+          remaining_quantity: inv ? Number(inv.storage_quantity) : null,
+          low_stock: inv ? Number(inv.storage_quantity) <= Number(inv.reorder_level) : false,
+          reason: r.reason,
+          performed_by: r.performed_by,
+          created_at: r.created_at
+        };
+      }),
     consumption: consRes.rows.map(r => ({ ...r, revenue_minor: Number(r.revenue_minor) })),
     summary: {
       totalOrders: revSummaryRes.rows[0]?.total_orders ?? 0,
@@ -2894,26 +3021,30 @@ app.post('/api/administration/inventory', requireRole('administration'), async (
   const cleanSku = typeof sku === 'string' && sku.trim()
     ? sku.trim().toUpperCase().slice(0, 30)
     : `RAW-${cleanName.replace(/[^a-zA-Z0-9]/g, '').toUpperCase().slice(0, 4) || 'SUP'}-${Date.now().toString(36).slice(-4).toUpperCase()}`;
+  const qtyNum = Number(storageQuantity);
+  const reorderNum = Number(reorderLevel);
   if (
     cleanName.length < 2 || cleanName.length > 80
     || !cleanUnit || cleanUnit.length > 24
-    || !Number.isInteger(storageQuantity) || storageQuantity < 0
-    || !Number.isInteger(reorderLevel) || reorderLevel < 0
+    || !Number.isFinite(qtyNum) || qtyNum < 0
+    || !Number.isFinite(reorderNum) || reorderNum < 0
   ) {
     fail(400, 'Provide valid product name, unit, quantity, and low-stock alert level.');
   }
+  const cleanQty = Math.round(qtyNum * 100) / 100;
+  const cleanReorder = Math.round(reorderNum * 100) / 100;
   try {
     await transaction(async client => {
       const { rows: [item] } = await client.query(
         `INSERT INTO inventory_items(name, sku, product_type, unit, storage_quantity, reorder_level)
          VALUES ($1, $2, $3, $4, $5, $6) RETURNING id`,
-        [cleanName, cleanSku, cleanType, cleanUnit, storageQuantity, reorderLevel]
+        [cleanName, cleanSku, cleanType, cleanUnit, cleanQty, cleanReorder]
       );
-      if (storageQuantity > 0) {
+      if (cleanQty > 0) {
         await client.query(
-          `INSERT INTO stock_movements(inventory_item_id, movement_type, storage_delta, kitchen_delta, reason, performed_by)
-           VALUES ($1, 'restock', $2, 0, 'Initial storage entry', $3)`,
-          [item.id, storageQuantity, req.staff.username]
+          `INSERT INTO stock_movements(inventory_item_id, movement_type, storage_delta, kitchen_delta, reason, performed_by, acknowledged_at)
+           VALUES ($1, 'restock', $2, 0, 'Initial storage entry', $3, now())`,
+          [item.id, cleanQty, req.staff.username]
         );
       }
     });
@@ -2922,6 +3053,7 @@ app.post('/api/administration/inventory', requireRole('administration'), async (
     throw err;
   }
   emitStaff('administration');
+  emitStaff('kitchen');
   res.status(201).json({ ok: true });
 });
 
@@ -2931,16 +3063,19 @@ app.patch('/api/administration/inventory/:id', requireRole('administration'), as
   const cleanName = typeof name === 'string' ? name.trim().replace(/\s+/g, ' ') : '';
   const cleanType = typeof productType === 'string' && productType.trim() ? productType.trim() : 'General';
   const cleanUnit = typeof unit === 'string' ? unit.trim() : '';
-  if (cleanName.length < 2 || cleanName.length > 80 || !cleanUnit || !Number.isInteger(reorderLevel) || reorderLevel < 0) {
+  const reorderNum = Number(reorderLevel);
+  if (cleanName.length < 2 || cleanName.length > 80 || !cleanUnit || !Number.isFinite(reorderNum) || reorderNum < 0) {
     fail(400, 'Provide valid supply details.');
   }
+  const cleanReorder = Math.round(reorderNum * 100) / 100;
   const { rowCount } = await db.query(
     `UPDATE inventory_items SET name = $2, product_type = $3, unit = $4, reorder_level = $5, updated_at = now()
      WHERE id = $1 AND variant_id IS NULL AND deleted_at IS NULL`,
-    [req.params.id, cleanName, cleanType, cleanUnit, reorderLevel]
+    [req.params.id, cleanName, cleanType, cleanUnit, cleanReorder]
   );
   if (!rowCount) fail(404, 'Product not found.');
   emitStaff('administration');
+  emitStaff('kitchen');
   res.sendStatus(204);
 });
 
@@ -2952,6 +3087,7 @@ app.delete('/api/administration/inventory/:id', requireRole('administration'), a
   );
   if (!rowCount) fail(404, 'Product not found.');
   emitStaff('administration');
+  emitStaff('kitchen');
   res.sendStatus(204);
 });
 
@@ -2963,15 +3099,37 @@ app.post('/api/administration/inventory/:id/restore', requireRole('administratio
   );
   if (!rowCount) fail(404, 'Archived product not found.');
   emitStaff('administration');
+  emitStaff('kitchen');
+  res.sendStatus(204);
+});
+
+app.post('/api/administration/kitchen-alerts/acknowledge', requireRole('administration'), async (req, res) => {
+  const movementId = req.body?.movementId;
+  if (movementId != null && !/^\d+$/.test(String(movementId))) {
+    fail(400, 'Invalid movement id.');
+  }
+  if (movementId != null) {
+    await db.query(
+      'UPDATE stock_movements SET acknowledged_at = COALESCE(acknowledged_at, now()) WHERE id = $1',
+      [movementId]
+    );
+  } else {
+    await db.query(
+      "UPDATE stock_movements SET acknowledged_at = now() WHERE movement_type = 'transfer_to_kitchen' AND variant_id IS NULL AND acknowledged_at IS NULL"
+    );
+  }
+  emitStaff('administration');
+  emitStaff('kitchen');
   res.sendStatus(204);
 });
 
 app.post('/api/administration/inventory/:id/movement', requireRole('administration'), async (req, res) => {
   if (!/^\d+$/.test(req.params.id)) fail(400, 'Invalid inventory item id.');
   const { type, quantity, reason } = req.body ?? {};
+  const qty = Math.round(Number(quantity) * 100) / 100;
   if (
     !['restock', 'transfer_to_kitchen', 'adjustment', 'waste'].includes(type)
-    || !Number.isInteger(quantity) || quantity <= 0 || quantity > 10000
+    || !Number.isFinite(qty) || qty <= 0 || qty > 10000
   ) {
     fail(400, 'Choose a valid movement type and positive quantity.');
   }
@@ -2986,47 +3144,48 @@ app.post('/api/administration/inventory/:id/movement', requireRole('administrati
     );
     if (!item) fail(404, 'Inventory item not found.');
 
+    const currentStorage = Number(item.storage_quantity);
     let storageDelta = 0;
     let kitchenDelta = 0;
 
     if (type === 'restock') {
-      storageDelta = quantity;
+      storageDelta = qty;
       await client.query(
         'UPDATE inventory_items SET storage_quantity = storage_quantity + $2, updated_at = now() WHERE id = $1',
-        [item.id, quantity]
+        [item.id, qty]
       );
     } else if (type === 'transfer_to_kitchen') {
-      if (item.storage_quantity < quantity) fail(409, 'Not enough storage stock for this movement.');
-      storageDelta = -quantity;
+      if (currentStorage < qty) fail(409, 'Not enough storage stock for this movement.');
+      storageDelta = -qty;
       await client.query(
         'UPDATE inventory_items SET storage_quantity = storage_quantity - $2, updated_at = now() WHERE id = $1',
-        [item.id, quantity]
+        [item.id, qty]
       );
       if (item.variant_id) {
-        kitchenDelta = quantity;
+        kitchenDelta = qty;
         await client.query(
           'UPDATE menu_variants SET stock = stock + $2 WHERE id = $1',
-          [item.variant_id, quantity]
+          [item.variant_id, qty]
         );
       }
     } else if (type === 'waste') {
-      if (item.storage_quantity < quantity) fail(409, 'Waste quantity exceeds available storage stock.');
-      storageDelta = -quantity;
+      if (currentStorage < qty) fail(409, 'Waste quantity exceeds available storage stock.');
+      storageDelta = -qty;
       await client.query(
         'UPDATE inventory_items SET storage_quantity = storage_quantity - $2, updated_at = now() WHERE id = $1',
-        [item.id, quantity]
+        [item.id, qty]
       );
     } else if (type === 'adjustment') {
-      storageDelta = quantity - item.storage_quantity;
+      storageDelta = Math.round((qty - currentStorage) * 100) / 100;
       await client.query(
         'UPDATE inventory_items SET storage_quantity = $2, updated_at = now() WHERE id = $1',
-        [item.id, quantity]
+        [item.id, qty]
       );
     }
 
     await client.query(
-      `INSERT INTO stock_movements(inventory_item_id, variant_id, movement_type, storage_delta, kitchen_delta, reason, performed_by)
-       VALUES ($1, $2, $3, $4, $5, $6, $7)`,
+      `INSERT INTO stock_movements(inventory_item_id, variant_id, movement_type, storage_delta, kitchen_delta, reason, performed_by, acknowledged_at)
+       VALUES ($1, $2, $3, $4, $5, $6, $7, now())`,
       [item.id, item.variant_id, type, storageDelta, kitchenDelta, cleanReason, req.staff.username]
     );
   });
