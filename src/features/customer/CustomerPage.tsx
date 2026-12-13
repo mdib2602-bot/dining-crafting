@@ -1,5 +1,4 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import QRCode from 'qrcode';
 import { io } from 'socket.io-client';
 import type { CustomerSubView } from '../../main';
 import { ApiError, apiFetch } from '../../shared/api';
@@ -53,8 +52,6 @@ export function CustomerPage({ tableCode, subView, onNavigate }: Props) {
   const [addonSectionsCfg, setAddonSectionsCfg] = useState<CategoryConfig[]>([]);
   const [table, setTable] = useState<TableState | null>(null);
   const [qrExpired, setQrExpired] = useState(false);
-  const [renewedQrToken, setRenewedQrToken] = useState<string | null>(null);
-  const [renewedQrSvg, setRenewedQrSvg] = useState('');
   const [menu, setMenu] = useState<MenuVariant[]>([]);
   const [addons, setAddons] = useState<MenuAddon[]>([]);
   const [joinedSession, setJoinedSession] = useState<string | null>(() =>
@@ -74,21 +71,15 @@ export function CustomerPage({ tableCode, subView, onNavigate }: Props) {
   const basePath = `/table/${encodeURIComponent(tableCode)}`;
   const go = useCallback((path: string) => onNavigate(`${basePath}${path}`), [onNavigate, basePath]);
 
-  const markQrExpired = useCallback(
-    (replacementToken?: unknown) => {
-      setQrExpired(true);
-      setTable(null);
-      setCart([]);
-      sessionStorage.removeItem(cartStorageKey(tableCode));
-      sessionStorage.removeItem(`dinecraft.joined.${tableCode}`);
-      setJoinedSession(null);
-      requestIdRef.current = null;
-      if (typeof replacementToken === 'string' && replacementToken.trim() && replacementToken !== tableCode) {
-        setRenewedQrToken(replacementToken);
-      }
-    },
-    [tableCode]
-  );
+  const markQrExpired = useCallback(() => {
+    setQrExpired(true);
+    setTable(null);
+    setCart([]);
+    sessionStorage.removeItem(cartStorageKey(tableCode));
+    sessionStorage.removeItem(`dinecraft.joined.${tableCode}`);
+    setJoinedSession(null);
+    requestIdRef.current = null;
+  }, [tableCode]);
 
   const loadData = useCallback(async () => {
     setError('');
@@ -107,8 +98,6 @@ export function CustomerPage({ tableCode, subView, onNavigate }: Props) {
       ]);
       setTable(tableData);
       setQrExpired(false);
-      setRenewedQrToken(null);
-      setRenewedQrSvg('');
       setMenu(menuData);
       setAddons(addonData);
       if (cfgData?.images) setImages(cfgData.images);
@@ -119,7 +108,7 @@ export function CustomerPage({ tableCode, subView, onNavigate }: Props) {
       retryFnRef.current = null;
     } catch (err) {
       if (err instanceof ApiError && err.status === 410) {
-        markQrExpired(err.data?.replacementQrToken);
+        markQrExpired();
         return;
       }
       setError(err instanceof Error ? err.message : 'Unable to connect to DineCraft.');
@@ -154,8 +143,8 @@ export function CustomerPage({ tableCode, subView, onNavigate }: Props) {
     socket.on('table:changed', () => {
       void loadData();
     });
-    socket.on('qr:expired', (payload?: { replacementQrToken?: string }) => {
-      markQrExpired(payload?.replacementQrToken);
+    socket.on('qr:expired', () => {
+      markQrExpired();
     });
     socket.on('menu:changed', () => {
       void loadData();
@@ -164,40 +153,6 @@ export function CustomerPage({ tableCode, subView, onNavigate }: Props) {
       socket.disconnect();
     };
   }, [tableCode, loadData, markQrExpired]);
-
-  useEffect(() => {
-    if (!qrExpired) {
-      setRenewedQrSvg('');
-      return;
-    }
-    if (!renewedQrToken) {
-      const slugGuess = tableCode.replace(/-[0-9a-f]{8}$/i, '');
-      if (slugGuess) {
-        apiFetch<{ currentQrToken?: string }>(`/api/ipad/${encodeURIComponent(slugGuess)}`)
-          .then(data => {
-            if (data?.currentQrToken && data.currentQrToken !== tableCode) {
-              setRenewedQrToken(data.currentQrToken);
-            }
-          })
-          .catch(() => {
-            /* ignore fallback errors */
-          });
-      }
-      return;
-    }
-    let mounted = true;
-    const nextUrl = `${window.location.origin}/table/${encodeURIComponent(renewedQrToken)}`;
-    QRCode.toString(nextUrl, { type: 'svg', margin: 2, width: 240 })
-      .then(output => {
-        if (mounted) setRenewedQrSvg(output);
-      })
-      .catch(() => {
-        if (mounted) setRenewedQrSvg('');
-      });
-    return () => {
-      mounted = false;
-    };
-  }, [qrExpired, renewedQrToken, tableCode]);
 
   useEffect(() => {
     const timer = setInterval(() => setNow(Date.now()), 1000);
@@ -376,7 +331,7 @@ export function CustomerPage({ tableCode, subView, onNavigate }: Props) {
           setCart([]);
           sessionStorage.removeItem(cartStorageKey(tableCode));
           if (err.status === 410) {
-            markQrExpired(err.data?.replacementQrToken);
+            markQrExpired();
             return;
           }
           setSessionEndedNotice(true);
@@ -415,7 +370,7 @@ export function CustomerPage({ tableCode, subView, onNavigate }: Props) {
     setBusy(true);
     setError('');
     try {
-      const res = await apiFetch<{ closed?: boolean; replacementQrToken?: string }>(
+      await apiFetch<{ closed?: boolean }>(
         `/api/table/${encodeURIComponent(tableCode)}/apple-pay-demo`,
         {
           method: 'POST',
@@ -423,7 +378,7 @@ export function CustomerPage({ tableCode, subView, onNavigate }: Props) {
         }
       );
       setJustPaidOnline(true);
-      markQrExpired(res?.replacementQrToken);
+      markQrExpired();
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Apple Pay simulation failed.');
     } finally {
@@ -489,41 +444,17 @@ export function CustomerPage({ tableCode, subView, onNavigate }: Props) {
     if (qrExpired) {
       return (
         <div className="cx-empty-state" style={{ maxWidth: 460 }}>
-          <p className="cx-eyebrow">{justPaidOnline ? 'Payment complete · Session closed' : 'Session finished · Renewed QR ready'}</p>
+          <p className="cx-eyebrow">{justPaidOnline ? 'Payment complete · Session closed' : 'QR code expired'}</p>
           <h2>
-            {renewedQrToken
-              ? 'Scan the renewed QR code below for the next session.'
-              : 'Please scan the renewed QR code on the table iPad.'}
+            {justPaidOnline
+              ? 'Thank you! This dining session is now closed.'
+              : 'Please scan the renewed QR code on the table tablet.'}
           </h2>
           <p className="cx-muted">
             {justPaidOnline
-              ? 'Your online payment settled the bill and closed this session automatically. New customers can scan the renewed QR code below.'
-              : 'The previous dining session has finished. New customers can scan the renewed QR code below to start a new order.'}
+              ? 'Your online payment settled the bill and renewed the QR code on the restaurant table tablet for the next guests.'
+              : 'The previous dining session has finished. New guests can scan the renewed QR code displayed on the restaurant table tablet.'}
           </p>
-          {renewedQrSvg && (
-            <div
-              className="cx-qr-box"
-              style={{ margin: '18px auto 12px', display: 'inline-block' }}
-              dangerouslySetInnerHTML={{ __html: renewedQrSvg }}
-            />
-          )}
-          {renewedQrToken && (
-            <>
-              <p className="cx-muted small" style={{ marginBottom: 14 }}>
-                Renewed token: <code>{renewedQrToken}</code>
-              </p>
-              <a
-                className="cx-cta inline"
-                href={`/table/${encodeURIComponent(renewedQrToken)}`}
-                onClick={e => {
-                  e.preventDefault();
-                  onNavigate(`/table/${encodeURIComponent(renewedQrToken)}`);
-                }}
-              >
-                Open Renewed Menu
-              </a>
-            </>
-          )}
         </div>
       );
     }
