@@ -12,10 +12,14 @@ type IpadState = {
   lanHost: string | null;
 };
 
-export function TableIpadPage({ tableSlug }: { tableSlug: string }) {
+export function TableIpadPage({ tableSlug, onNavigate }: { tableSlug: string; onNavigate?: (path: string) => void }) {
   const [state, setState] = useState<IpadState | null>(null);
   const [svg, setSvg] = useState('');
   const [error, setError] = useState('');
+
+  useEffect(() => {
+    sessionStorage.removeItem('dinecraft.tablet_slug');
+  }, [tableSlug]);
 
   const loadIpad = useCallback(async () => {
     setError('');
@@ -99,7 +103,17 @@ export function TableIpadPage({ tableSlug }: { tableSlug: string }) {
               <p className="cx-muted small cx-qr-meta">
                 Active token: <code>{state.currentQrToken}</code> · Updated {formatTime(state.qrRotatedAt)}
               </p>
-              <a className="cx-cta inline" href={`/table/${encodeURIComponent(state.currentQrToken)}`}>
+              <a
+                className="cx-cta inline"
+                href={`/table/${encodeURIComponent(state.currentQrToken)}`}
+                onClick={e => {
+                  sessionStorage.setItem('dinecraft.tablet_slug', state.qrSlug);
+                  if (onNavigate) {
+                    e.preventDefault();
+                    onNavigate(`/table/${encodeURIComponent(state.currentQrToken)}`);
+                  }
+                }}
+              >
                 Open Menu Directly
               </a>
             </>

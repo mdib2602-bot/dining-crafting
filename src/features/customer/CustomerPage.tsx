@@ -72,14 +72,20 @@ export function CustomerPage({ tableCode, subView, onNavigate }: Props) {
   const go = useCallback((path: string) => onNavigate(`${basePath}${path}`), [onNavigate, basePath]);
 
   const markQrExpired = useCallback(() => {
-    setQrExpired(true);
-    setTable(null);
-    setCart([]);
     sessionStorage.removeItem(cartStorageKey(tableCode));
     sessionStorage.removeItem(`dinecraft.joined.${tableCode}`);
     setJoinedSession(null);
     requestIdRef.current = null;
-  }, [tableCode]);
+    const tabletSlug = sessionStorage.getItem('dinecraft.tablet_slug');
+    if (tabletSlug) {
+      sessionStorage.removeItem('dinecraft.tablet_slug');
+      onNavigate(`/ipad/${encodeURIComponent(tabletSlug)}`);
+      return;
+    }
+    setQrExpired(true);
+    setTable(null);
+    setCart([]);
+  }, [onNavigate, tableCode]);
 
   const loadData = useCallback(async () => {
     setError('');

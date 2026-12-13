@@ -87,7 +87,7 @@ function RouterApp() {
     );
   }
   if (route.kind === 'ipad') {
-    return <TableIpadPage key={route.tableSlug} tableSlug={route.tableSlug} />;
+    return <TableIpadPage key={route.tableSlug} tableSlug={route.tableSlug} onNavigate={navigate} />;
   }
   if (route.kind === 'kitchen') {
     return <KitchenPage onNavigate={navigate} />;
