@@ -26,7 +26,7 @@ async function api(path, { method = 'GET', token, body } = {}) {
   } catch {
     data = text;
   }
-  return { status: res.status, data };
+  return { status: res.status, data, headers: res.headers };
 }
 
 async function login(username, passcode) {
@@ -1026,5 +1026,47 @@ describe('DineCraft Approved QR & Dining Session Acceptance Tests', () => {
 
     ipadSock.disconnect();
     guestSock.disconnect();
+  });
+
+  test('AT-20: Catalog cache serves HITs and invalidates immediately on stock or menu changes', async () => {
+    const kitchenToken = await login('kitchen', 'kitchen123');
+
+    // Prime caches (prior tests may have already hit them, so second read must always be HIT)
+    await api('/api/menu');
+    const menuHit = await api('/api/menu');
+    assert.equal(menuHit.status, 200);
+    assert.equal(menuHit.headers.get('x-cache'), 'HIT');
+
+    await api('/api/addons');
+    const addonsHit = await api('/api/addons');
+    assert.equal(addonsHit.status, 200);
+    assert.equal(addonsHit.headers.get('x-cache'), 'HIT');
+
+    await api('/api/customer-config');
+    const cfgHit = await api('/api/customer-config');
+    assert.equal(cfgHit.status, 200);
+    assert.equal(cfgHit.headers.get('x-cache'), 'HIT');
+
+    // Mutate variant stock from Kitchen -> immediately invalidates cache (next fetch is MISS with new stock)
+    const sample = menuHit.data.find(m => m.stock > 0);
+    assert.ok(sample);
+    const prevStock = sample.stock;
+    assert.equal((await api(`/api/staff/availability/variant/${sample.id}`, {
+      method: 'PATCH', token: kitchenToken, body: { inStock: false }
+    })).status, 204);
+
+    const afterOut = await api('/api/menu');
+    assert.equal(afterOut.headers.get('x-cache'), 'MISS');
+    assert.equal(afterOut.data.find(m => m.id === sample.id).stock, 0);
+
+    // Subsequent fetch hits cache again cleanly
+    assert.equal((await api('/api/menu')).headers.get('x-cache'), 'HIT');
+
+    // Restore stock back
+    assert.equal((await api(`/api/staff/availability/variant/${sample.id}`, {
+      method: 'PATCH', token: kitchenToken, body: { inStock: true, stock: prevStock }
+    })).status, 204);
+    assert.equal((await api('/api/menu')).headers.get('x-cache'), 'MISS');
+    assert.equal((await api('/api/menu')).data.find(m => m.id === sample.id).stock, prevStock);
   });
 });

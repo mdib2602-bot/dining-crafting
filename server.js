@@ -17,6 +17,7 @@ if (!DATABASE_URL || !STAFF_KEY) {
 const TOKEN_TTL_MS = 12 * 60 * 60 * 1000;
 const LOGIN_WINDOW_MS = 5 * 60 * 1000;
 const LOGIN_MAX_FAILURES = 5;
+const LOGIN_CACHE_MAX = 2000;
 const STAFF_ROLES = new Set(['kitchen', 'cashier', 'admin', 'administration']);
 const RESERVED_USERNAMES = new Set(['system', 'root', 'guest', 'customer', 'table', 'staff', 'null', 'undefined', 'all']);
 const RESERVED_TABLE_SLUGS = new Set(['admin', 'administration', 'cashier', 'kitchen', 'api', 'ipad', 'table', 'assets']);
@@ -388,13 +389,62 @@ app.use(express.json({ limit: '32kb' }));
 
 const loginFailures = new Map();
 
+const catalogCache = {
+  baseImages: null,
+  menu: null,
+  addons: null,
+  customerConfig: null,
+  inflight: new Map()
+};
+
 function readBaseMenuImages() {
+  if (catalogCache.baseImages) return catalogCache.baseImages;
   try {
     const fileUrl = new URL('./public/menu-images.json', import.meta.url);
-    return JSON.parse(readFileSync(fileUrl, 'utf8'));
+    catalogCache.baseImages = JSON.parse(readFileSync(fileUrl, 'utf8'));
+    return catalogCache.baseImages;
   } catch {
     return {};
   }
+}
+
+function invalidateCatalogCache() {
+  catalogCache.menu = null;
+  catalogCache.addons = null;
+  catalogCache.customerConfig = null;
+  for (const pending of catalogCache.inflight.values()) {
+    pending._invalidate?.();
+  }
+  catalogCache.inflight.clear();
+}
+
+async function fetchCatalogCached(key, loader) {
+  if (catalogCache[key]) {
+    return { data: catalogCache[key], hit: true };
+  }
+  const existing = catalogCache.inflight.get(key);
+  if (existing) {
+    return { data: await existing, hit: false };
+  }
+  let invalidated = false;
+  const run = Promise.resolve()
+    .then(loader)
+    .then(result => {
+      if (!invalidated) {
+        catalogCache[key] = result;
+      }
+      return result;
+    })
+    .finally(() => {
+      if (catalogCache.inflight.get(key) === run) {
+        catalogCache.inflight.delete(key);
+      }
+    });
+  run._invalidate = () => {
+    invalidated = true;
+  };
+  catalogCache.inflight.set(key, run);
+  return { data: await run, hit: false };
 }
 
 function isValidImageUrl(value) {
@@ -435,7 +485,7 @@ async function getActiveTaxonomySet(kind) {
   return new Set(rows.map(r => r.key));
 }
 
-async function getCustomerConfig() {
+async function loadCustomerConfigFromDb() {
   const [settingsRes, taxRows] = await Promise.all([
     db.query("SELECT key, value FROM app_settings WHERE key IN ('menu_images', 'top_dishes')"),
     getTaxonomyRows()
@@ -452,6 +502,10 @@ async function getCustomerConfig() {
     craftStyles: taxRows.filter(r => r.kind === 'craft_base'),
     addonSections: taxRows.filter(r => r.kind === 'addon_section')
   };
+}
+
+function getCustomerConfig() {
+  return fetchCatalogCached('customerConfig', loadCustomerConfigFromDb).then(entry => entry.data);
 }
 
 async function setItemImageOverride(itemKey, variantId, rawUrl) {
@@ -522,6 +576,16 @@ function getLoginThrottleKey(req, cleanUsername) {
   return `${req.ip || 'local'}:${cleanUsername.toLowerCase()}`;
 }
 
+function pruneLoginFailures(now = Date.now()) {
+  for (const [k, entry] of loginFailures) {
+    if (now - entry.firstAt > LOGIN_WINDOW_MS) {
+      loginFailures.delete(k);
+    }
+  }
+}
+
+setInterval(() => pruneLoginFailures(), LOGIN_WINDOW_MS).unref();
+
 function checkLoginThrottle(key) {
   const entry = loginFailures.get(key);
   if (!entry) return;
@@ -538,6 +602,13 @@ function checkLoginThrottle(key) {
 
 function recordLoginFailure(key) {
   const now = Date.now();
+  if (loginFailures.size >= LOGIN_CACHE_MAX) {
+    pruneLoginFailures(now);
+    if (loginFailures.size >= LOGIN_CACHE_MAX) {
+      const oldestKey = loginFailures.keys().next().value;
+      if (oldestKey !== undefined) loginFailures.delete(oldestKey);
+    }
+  }
   const entry = loginFailures.get(key);
   if (!entry || now - entry.firstAt > LOGIN_WINDOW_MS) {
     loginFailures.set(key, { count: 1, firstAt: now });
@@ -636,6 +707,11 @@ function emitIpad(tableSlug) {
 
 function emitStaff(role) {
   if (role) io.to(`staff:${role}`).emit(`${role}:changed`);
+}
+
+function emitMenuChanged() {
+  invalidateCatalogCache();
+  io.emit('menu:changed');
 }
 
 function generateQrToken(slug) {
@@ -824,29 +900,39 @@ app.get('/api/staff/me', async (req, res) => {
 /* ---------------- Customer Endpoints ---------------- */
 
 app.get('/api/menu', async (_, res) => {
-  const { rows } = await db.query(
-    `SELECT mv.id, mv.item_key, mv.category, mv.name, mv.description, mv.size, mv.price, mv.calories, mv.protein_g, mv.fiber_g,
-            mv.minutes, mv.capacity, mv.stock, mv.meal_role, mv.craft_base, mv.sort_order
-     FROM menu_variants mv
-     LEFT JOIN menu_categories mc ON mc.kind = 'menu_category' AND mc.key = mv.category
-     WHERE mv.active = true AND mv.deleted_at IS NULL
-     ORDER BY COALESCE(mc.sort_order, 999), mv.sort_order, mv.id`
-  );
-  res.json(rows);
+  const { data, hit } = await fetchCatalogCached('menu', async () => {
+    const { rows } = await db.query(
+      `SELECT mv.id, mv.item_key, mv.category, mv.name, mv.description, mv.size, mv.price, mv.calories, mv.protein_g, mv.fiber_g,
+              mv.minutes, mv.capacity, mv.stock, mv.meal_role, mv.craft_base, mv.sort_order
+       FROM menu_variants mv
+       LEFT JOIN menu_categories mc ON mc.kind = 'menu_category' AND mc.key = mv.category
+       WHERE mv.active = true AND mv.deleted_at IS NULL
+       ORDER BY COALESCE(mc.sort_order, 999), mv.sort_order, mv.id`
+    );
+    return rows;
+  });
+  res.set('X-Cache', hit ? 'HIT' : 'MISS');
+  res.json(data);
 });
 
 app.get('/api/addons', async (_, res) => {
-  const { rows } = await db.query(
-    `SELECT id, name, price, calories, protein_g, fiber_g, section, minutes, craft_bases, sort_order
-     FROM menu_addons
-     WHERE active = true AND deleted_at IS NULL
-     ORDER BY sort_order, id`
-  );
-  res.json(rows);
+  const { data, hit } = await fetchCatalogCached('addons', async () => {
+    const { rows } = await db.query(
+      `SELECT id, name, price, calories, protein_g, fiber_g, section, minutes, craft_bases, sort_order
+       FROM menu_addons
+       WHERE active = true AND deleted_at IS NULL
+       ORDER BY sort_order, id`
+    );
+    return rows;
+  });
+  res.set('X-Cache', hit ? 'HIT' : 'MISS');
+  res.json(data);
 });
 
 app.get('/api/customer-config', async (_, res) => {
-  res.json(await getCustomerConfig());
+  const { data, hit } = await fetchCatalogCached('customerConfig', loadCustomerConfigFromDb);
+  res.set('X-Cache', hit ? 'HIT' : 'MISS');
+  res.json(data);
 });
 
 app.get('/api/ipad/:tableSlug', async (req, res) => {
@@ -1280,7 +1366,7 @@ app.post('/api/kitchen/orders/:id', requireRole('kitchen'), async (req, res) => 
     fail(400, 'Invalid kitchen action.');
   }
 
-  const qrToken = await transaction(async client => {
+  const outcome = await transaction(async client => {
     const { rows: [order] } = await client.query(
       `SELECT o.*, t.current_qr_token
        FROM orders o
@@ -1291,6 +1377,7 @@ app.post('/api/kitchen/orders/:id', requireRole('kitchen'), async (req, res) => 
     );
     if (!order) fail(404, 'Order not found.');
 
+    let stockChanged = false;
     if (action === 'start' && !order.started_at) {
       const { rows } = await client.query(
         `SELECT variant_id, SUM(quantity)::int AS quantity
@@ -1308,6 +1395,7 @@ app.post('/api/kitchen/orders/:id', requireRole('kitchen'), async (req, res) => 
         if (!result.rowCount) {
           fail(409, 'Insufficient stock. Order is still waiting.');
         }
+        stockChanged = true;
         const { rows: [inv] } = await client.query(
           'SELECT id FROM inventory_items WHERE variant_id = $1',
           [line.variant_id]
@@ -1337,10 +1425,11 @@ app.post('/api/kitchen/orders/:id', requireRole('kitchen'), async (req, res) => 
         );
       }
     }
-    return order.current_qr_token;
+    return { qrToken: order.current_qr_token, stockChanged };
   });
 
-  emitTable(qrToken);
+  if (outcome.stockChanged) emitMenuChanged();
+  emitTable(outcome.qrToken);
   emitStaff('kitchen');
   emitStaff('cashier');
   emitStaff('administration');
@@ -1399,7 +1488,7 @@ app.patch('/api/staff/availability/variant/:id', requireRole('kitchen', 'admin')
     }
   });
 
-  io.emit('menu:changed');
+  emitMenuChanged();
   emitStaff('kitchen');
   emitStaff('admin');
   emitStaff('administration');
@@ -1415,7 +1504,7 @@ app.patch('/api/staff/availability/addon/:id', requireRole('kitchen', 'admin'), 
     [Number(req.params.id), active]
   );
   if (!rowCount) fail(404, 'Ingredient not found.');
-  io.emit('menu:changed');
+  emitMenuChanged();
   emitStaff('kitchen');
   emitStaff('admin');
   res.sendStatus(204);
@@ -2106,7 +2195,7 @@ async function deleteTaxonomyEntry(id) {
 
 app.post('/api/admin/categories', requireRole('admin'), async (req, res) => {
   const created = await createTaxonomyEntry(req.body);
-  io.emit('menu:changed');
+  emitMenuChanged();
   emitStaff('admin');
   res.status(201).json(created);
 });
@@ -2114,7 +2203,7 @@ app.post('/api/admin/categories', requireRole('admin'), async (req, res) => {
 app.patch('/api/admin/categories/:id', requireRole('admin'), async (req, res) => {
   if (!/^\d+$/.test(req.params.id)) fail(400, 'Invalid category id.');
   await updateTaxonomyEntry(Number(req.params.id), req.body);
-  io.emit('menu:changed');
+  emitMenuChanged();
   emitStaff('admin');
   res.sendStatus(204);
 });
@@ -2143,7 +2232,7 @@ async function moveTaxonomyEntry(id, direction) {
 app.post('/api/admin/categories/:id/move', requireRole('admin'), async (req, res) => {
   if (!/^\d+$/.test(req.params.id)) fail(400, 'Invalid category id.');
   await moveTaxonomyEntry(Number(req.params.id), req.body?.direction);
-  io.emit('menu:changed');
+  emitMenuChanged();
   emitStaff('admin');
   res.sendStatus(204);
 });
@@ -2151,7 +2240,7 @@ app.post('/api/admin/categories/:id/move', requireRole('admin'), async (req, res
 app.delete('/api/admin/categories/:id', requireRole('admin'), async (req, res) => {
   if (!/^\d+$/.test(req.params.id)) fail(400, 'Invalid category id.');
   await deleteTaxonomyEntry(Number(req.params.id));
-  io.emit('menu:changed');
+  emitMenuChanged();
   emitStaff('admin');
   res.sendStatus(204);
 });
@@ -2163,7 +2252,7 @@ app.post('/api/admin/categories/:id/restore', requireRole('admin'), async (req, 
     [Number(req.params.id)]
   );
   if (!rowCount) fail(404, 'Archived category not found.');
-  io.emit('menu:changed');
+  emitMenuChanged();
   emitStaff('admin');
   res.sendStatus(204);
 });
@@ -2230,7 +2319,7 @@ app.post('/api/admin/menu', requireRole('admin'), async (req, res) => {
     await pinDishInTopDishes(createdVariant.item_key, true);
   }
 
-  io.emit('menu:changed');
+  emitMenuChanged();
   emitStaff('admin');
   emitStaff('kitchen');
   emitStaff('administration');
@@ -2301,7 +2390,7 @@ app.patch('/api/admin/menu/:id', requireRole('admin'), async (req, res) => {
     [updated.id]
   );
 
-  io.emit('menu:changed');
+  emitMenuChanged();
   emitStaff('admin');
   emitStaff('kitchen');
   res.sendStatus(204);
@@ -2336,7 +2425,7 @@ app.post('/api/admin/menu/:id/move', requireRole('admin'), async (req, res) => {
     await client.query('UPDATE menu_variants SET sort_order = $2 WHERE id = $1', [other.id, current.sort_order]);
   });
 
-  io.emit('menu:changed');
+  emitMenuChanged();
   emitStaff('admin');
   res.sendStatus(204);
 });
@@ -2360,7 +2449,7 @@ app.delete('/api/admin/menu/:id', requireRole('admin'), async (req, res) => {
   if (!deleted.hasActiveSibling) {
     await pinDishInTopDishes(deleted.itemKey, false);
   }
-  io.emit('menu:changed');
+  emitMenuChanged();
   emitStaff('admin');
   res.sendStatus(204);
 });
@@ -2372,7 +2461,7 @@ app.post('/api/admin/menu/:id/restore', requireRole('admin'), async (req, res) =
     [Number(req.params.id)]
   );
   if (!rowCount) fail(404, 'Archived menu item not found.');
-  io.emit('menu:changed');
+  emitMenuChanged();
   emitStaff('admin');
   res.sendStatus(204);
 });
@@ -2419,7 +2508,7 @@ app.post('/api/admin/addons', requireRole('admin'), async (req, res) => {
     if (err.code === '23505') fail(409, 'An ingredient with that name already exists (check Archived if previously deleted).');
     throw err;
   }
-  io.emit('menu:changed');
+  emitMenuChanged();
   emitStaff('admin');
   emitStaff('kitchen');
   res.status(201).json({ ok: true });
@@ -2459,7 +2548,7 @@ app.patch('/api/admin/addons/:id', requireRole('admin'), async (req, res) => {
     if (err.code === '23505') fail(409, 'Another ingredient already uses that name.');
     throw err;
   }
-  io.emit('menu:changed');
+  emitMenuChanged();
   emitStaff('admin');
   emitStaff('kitchen');
   res.sendStatus(204);
@@ -2488,7 +2577,7 @@ app.post('/api/admin/addons/:id/move', requireRole('admin'), async (req, res) =>
     await client.query('UPDATE menu_addons SET sort_order = $2 WHERE id = $1', [other.id, current.sort_order]);
   });
 
-  io.emit('menu:changed');
+  emitMenuChanged();
   emitStaff('admin');
   res.sendStatus(204);
 });
@@ -2500,7 +2589,7 @@ app.delete('/api/admin/addons/:id', requireRole('admin'), async (req, res) => {
     [Number(req.params.id)]
   );
   if (!rowCount) fail(404, 'Ingredient not found.');
-  io.emit('menu:changed');
+  emitMenuChanged();
   emitStaff('admin');
   res.sendStatus(204);
 });
@@ -2512,7 +2601,7 @@ app.post('/api/admin/addons/:id/restore', requireRole('admin'), async (req, res)
     [Number(req.params.id)]
   );
   if (!rowCount) fail(404, 'Archived ingredient not found.');
-  io.emit('menu:changed');
+  emitMenuChanged();
   emitStaff('admin');
   res.sendStatus(204);
 });
@@ -2546,7 +2635,7 @@ app.put('/api/admin/top-dishes', requireRole('admin'), async (req, res) => {
      ON CONFLICT (key) DO UPDATE SET value = $1::jsonb, updated_at = now()`,
     [JSON.stringify(unique)]
   );
-  io.emit('menu:changed');
+  emitMenuChanged();
   emitStaff('admin');
   res.json({ topDishKeys: unique });
 });
@@ -2567,7 +2656,7 @@ app.post('/api/admin/top-dishes/sync-ordered', requireRole('admin'), async (_, r
      ON CONFLICT (key) DO UPDATE SET value = $1::jsonb, updated_at = now()`,
     [JSON.stringify(topDishKeys)]
   );
-  io.emit('menu:changed');
+  emitMenuChanged();
   emitStaff('admin');
   res.json({ topDishKeys });
 });
@@ -2605,7 +2694,7 @@ app.put('/api/admin/images', requireRole('admin'), async (req, res) => {
     [JSON.stringify(next)]
   );
   const config = await getCustomerConfig();
-  io.emit('menu:changed');
+  emitMenuChanged();
   emitStaff('admin');
   res.json({ images: config.images });
 });
@@ -3145,7 +3234,7 @@ app.post('/api/administration/inventory/:id/movement', requireRole('administrati
     ? reason.trim().slice(0, 140)
     : (type === 'transfer_to_kitchen' ? 'Used in kitchen prep' : type.replace(/_/g, ' '));
 
-  await transaction(async client => {
+  const updatedVariant = await transaction(async client => {
     const { rows: [item] } = await client.query(
       'SELECT * FROM inventory_items WHERE id = $1 AND deleted_at IS NULL FOR UPDATE',
       [req.params.id]
@@ -3196,8 +3285,10 @@ app.post('/api/administration/inventory/:id/movement', requireRole('administrati
        VALUES ($1, $2, $3, $4, $5, $6, $7, now())`,
       [item.id, item.variant_id, type, storageDelta, kitchenDelta, cleanReason, req.staff.username]
     );
+    return Boolean(item.variant_id && kitchenDelta !== 0);
   });
 
+  if (updatedVariant) emitMenuChanged();
   emitStaff('administration');
   emitStaff('kitchen');
   res.sendStatus(204);
@@ -3242,8 +3333,16 @@ app.get('/api/health', (_, res) => {
 
 const distDir = fileURLToPath(new URL('./dist', import.meta.url));
 if (existsSync(distDir)) {
-  app.use(express.static(distDir));
+  app.use('/assets', express.static(join(distDir, 'assets'), { maxAge: '1y', immutable: true }));
+  app.use(express.static(distDir, {
+    setHeaders(res, filePath) {
+      if (filePath.endsWith('index.html')) {
+        res.setHeader('Cache-Control', 'no-cache');
+      }
+    }
+  }));
   app.get(/^(?!\/api(?:\/|$)|\/socket\.io(?:\/|$)).*/, (_, res) => {
+    res.setHeader('Cache-Control', 'no-cache');
     res.sendFile(join(distDir, 'index.html'));
   });
 }
