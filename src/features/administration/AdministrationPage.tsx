@@ -4,7 +4,14 @@ import { io } from 'socket.io-client';
 import { apiFetch } from '../../shared/api';
 import { formatDate, formatDateTime, matchesDateFilter, money } from '../../shared/format';
 import type { DateFilterPreset } from '../../shared/format';
-import type { AdministrationOverview, CategoryConfig, InventoryItem, ReviewRow } from '../../shared/types';
+import type {
+  AdministrationOverview,
+  CategoryConfig,
+  ConsumptionLogRow,
+  ConsumptionRow,
+  InventoryItem,
+  ReviewRow
+} from '../../shared/types';
 import { DateRangeFilterBar } from '../staff/DateRangeFilterBar';
 import { SessionBillModal, useSessionBillModal } from '../staff/SessionBillModal';
 import { RecipeEditor } from '../staff/RecipeEditor';
@@ -70,6 +77,17 @@ function AdministrationConsole({ token }: { token: string }) {
   const [reviewDatePreset, setReviewDatePreset] = useState<DateFilterPreset>('all');
   const [reviewFromDate, setReviewFromDate] = useState('');
   const [reviewToDate, setReviewToDate] = useState('');
+
+  // Consumption report date & time filter (backed by /api/administration/consumption)
+  const [consPreset, setConsPreset] = useState<DateFilterPreset>('all');
+  const [consFromDt, setConsFromDt] = useState('');
+  const [consToDt, setConsToDt] = useState('');
+  const [consReport, setConsReport] = useState<{
+    consumption: ConsumptionRow[];
+    summary: AdministrationOverview['summary'];
+    consumptionLog: ConsumptionLogRow[];
+  } | null>(null);
+  const [consLoading, setConsLoading] = useState(false);
 
   const billModal = useSessionBillModal(token);
 
@@ -424,6 +442,60 @@ function AdministrationConsole({ token }: { token: string }) {
 
   const selectedTypeRow = productTypes.find(pt => pt.key === invType);
   const kitchenAlerts = data?.kitchenAlerts ?? [];
+
+  const consRange = useMemo(() => {
+    if (consPreset === 'all') return { fromIso: null as string | null, toIso: null as string | null };
+    const now = new Date();
+    const startOfToday = new Date(now.getFullYear(), now.getMonth(), now.getDate(), 0, 0, 0, 0);
+    const endOfToday = new Date(now.getFullYear(), now.getMonth(), now.getDate(), 23, 59, 59, 999);
+    if (consPreset === 'today') {
+      return { fromIso: startOfToday.toISOString(), toIso: endOfToday.toISOString() };
+    }
+    if (consPreset === '7d') {
+      const from = new Date(startOfToday.getTime() - 6 * 86_400_000);
+      return { fromIso: from.toISOString(), toIso: endOfToday.toISOString() };
+    }
+    if (consPreset === '30d') {
+      const from = new Date(startOfToday.getTime() - 29 * 86_400_000);
+      return { fromIso: from.toISOString(), toIso: endOfToday.toISOString() };
+    }
+    const parsedFrom = consFromDt ? new Date(consFromDt) : null;
+    const parsedTo = consToDt ? new Date(consToDt) : null;
+    const fromIso = parsedFrom && !Number.isNaN(parsedFrom.getTime()) ? parsedFrom.toISOString() : null;
+    const toIso = parsedTo && !Number.isNaN(parsedTo.getTime()) ? parsedTo.toISOString() : null;
+    return { fromIso, toIso };
+  }, [consPreset, consFromDt, consToDt]);
+
+  useEffect(() => {
+    if (tab !== 'consumption') return;
+    if (!consRange.fromIso && !consRange.toIso) {
+      setConsReport(null);
+      setConsLoading(false);
+      return;
+    }
+    let cancelled = false;
+    setConsLoading(true);
+    const params = new URLSearchParams();
+    if (consRange.fromIso) params.set('from', consRange.fromIso);
+    if (consRange.toIso) params.set('to', consRange.toIso);
+    apiFetch<{
+      consumption: ConsumptionRow[];
+      summary: AdministrationOverview['summary'];
+      consumptionLog: ConsumptionLogRow[];
+    }>(`/api/administration/consumption?${params.toString()}`, { token })
+      .then(report => {
+        if (!cancelled) setConsReport(report);
+      })
+      .catch(err => {
+        if (!cancelled) setError(err instanceof Error ? err.message : 'Failed to filter consumption report.');
+      })
+      .finally(() => {
+        if (!cancelled) setConsLoading(false);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [tab, consRange.fromIso, consRange.toIso, token, data]);
 
   async function acknowledgeKitchenAlert(movementId?: string) {
     setBusy(true);
@@ -1092,59 +1164,193 @@ function AdministrationConsole({ token }: { token: string }) {
       ) : tab === 'recipes' ? (
         <RecipeEditor token={token} />
       ) : tab === 'consumption' ? (
-        <div className="stack">
-          <div className="kpi-row">
-            <article className="kpi-card">
-              <p className="eyebrow">TOTAL ORDERS</p>
-              <strong>{data.summary.totalOrders}</strong>
-            </article>
-            <article className="kpi-card">
-              <p className="eyebrow">BILLED REVENUE</p>
-              <strong>{money(data.summary.billedMinor)}</strong>
-            </article>
-            <article className="kpi-card">
-              <p className="eyebrow">COLLECTED PAYMENTS</p>
-              <strong>{money(data.summary.collectedMinor)}</strong>
-            </article>
-          </div>
+        (() => {
+          const hasConsFilter = Boolean(consRange.fromIso || consRange.toIso);
+          const effectiveSummary = hasConsFilter && consReport ? consReport.summary : data.summary;
+          const effectiveConsumption = hasConsFilter && consReport ? consReport.consumption : data.consumption;
+          const effectiveLog = hasConsFilter && consReport ? consReport.consumptionLog : (data.consumptionLog ?? []);
+          const periodLabel = !hasConsFilter
+            ? 'Showing All time'
+            : `Period: ${consRange.fromIso ? formatDateTime(consRange.fromIso) : 'Any start'} → ${consRange.toIso ? formatDateTime(consRange.toIso) : 'Now'}`;
 
-          <article className="panel-card">
-            <p className="eyebrow">CONSUMPTION & SLA BREAKDOWN</p>
-            <h2>Portions consumed & kitchen timing</h2>
-            <div className="table-wrap">
-              <table>
-                <thead>
-                  <tr>
-                    <th>Category</th>
-                    <th>Dish</th>
-                    <th>Size</th>
-                    <th>Ordered</th>
-                    <th>Revenue</th>
-                    <th>Kitchen Stock</th>
-                    <th>Early / On Time / Late</th>
-                  </tr>
-                </thead>
-                <tbody>
-                  {data.consumption.map(row => (
-                    <tr key={row.id}>
-                      <td>{row.category}</td>
-                      <td>{row.name}</td>
-                      <td>{row.size}</td>
-                      <td>{row.portions_ordered}</td>
-                      <td>{money(row.revenue_minor)}</td>
-                      <td>{row.kitchen_stock}</td>
-                      <td>
-                        <span className="badge green">{row.early_count}</span>{' '}
-                        <span className="badge yellow">{row.on_time_count}</span>{' '}
-                        <span className="badge red">{row.late_count}</span>
-                      </td>
-                    </tr>
-                  ))}
-                </tbody>
-              </table>
+          return (
+            <div className="stack">
+              <div className="date-filter-bar" style={{ marginTop: 0, marginBottom: 0 }}>
+                <div className="date-filter-controls">
+                  <div className="filters-scroll" role="group" aria-label="Filter consumption report by date and time" style={{ marginBottom: 0 }}>
+                    {(
+                      [
+                        { value: 'all', label: 'All time' },
+                        { value: 'today', label: 'Today' },
+                        { value: '7d', label: 'Last 7 days' },
+                        { value: '30d', label: 'Last 30 days' },
+                        { value: 'custom', label: 'Custom date & time' }
+                      ] as const
+                    ).map(opt => (
+                      <button
+                        key={opt.value}
+                        type="button"
+                        aria-pressed={consPreset === opt.value}
+                        onClick={() => setConsPreset(opt.value)}
+                      >
+                        {opt.label}
+                      </button>
+                    ))}
+                  </div>
+
+                  {consPreset === 'custom' && (
+                    <div className="date-filter-range">
+                      <input
+                        type="datetime-local"
+                        aria-label="From date and time"
+                        value={consFromDt}
+                        onChange={e => setConsFromDt(e.target.value)}
+                      />
+                      <span className="muted small">to</span>
+                      <input
+                        type="datetime-local"
+                        aria-label="To date and time"
+                        value={consToDt}
+                        onChange={e => setConsToDt(e.target.value)}
+                      />
+                      {(consFromDt || consToDt) && (
+                        <button
+                          type="button"
+                          className="ghost-btn"
+                          onClick={() => {
+                            setConsFromDt('');
+                            setConsToDt('');
+                          }}
+                        >
+                          Reset
+                        </button>
+                      )}
+                    </div>
+                  )}
+                </div>
+
+                <p className="date-filter-meta muted small">
+                  {periodLabel}
+                  {consLoading ? ' · Updating...' : ''}
+                </p>
+              </div>
+
+              <div className="kpi-row">
+                <article className="kpi-card">
+                  <p className="eyebrow">TOTAL ORDERS</p>
+                  <strong>{effectiveSummary.totalOrders}</strong>
+                </article>
+                <article className="kpi-card">
+                  <p className="eyebrow">BILLED REVENUE</p>
+                  <strong>{money(effectiveSummary.billedMinor)}</strong>
+                </article>
+                <article className="kpi-card">
+                  <p className="eyebrow">COLLECTED PAYMENTS</p>
+                  <strong>{money(effectiveSummary.collectedMinor)}</strong>
+                </article>
+              </div>
+
+              <article className="panel-card">
+                <p className="eyebrow">CONSUMPTION &amp; SLA BREAKDOWN</p>
+                <h2>Portions consumed &amp; kitchen timing</h2>
+                <div className="table-wrap">
+                  <table>
+                    <thead>
+                      <tr>
+                        <th>Category</th>
+                        <th>Dish</th>
+                        <th>Size</th>
+                        <th>Ordered</th>
+                        <th>Revenue</th>
+                        <th>Kitchen Stock</th>
+                        <th>Last Ordered</th>
+                        <th>Early / On Time / Late</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {effectiveConsumption.map(row => (
+                        <tr key={row.id}>
+                          <td>{row.category}</td>
+                          <td>{row.name}</td>
+                          <td>{row.size}</td>
+                          <td>{row.portions_ordered}</td>
+                          <td>{money(row.revenue_minor)}</td>
+                          <td>{row.kitchen_stock}</td>
+                          <td style={{ whiteSpace: 'nowrap' }}>{formatDateTime(row.last_ordered_at)}</td>
+                          <td>
+                            <span className="badge green">{row.early_count}</span>{' '}
+                            <span className="badge yellow">{row.on_time_count}</span>{' '}
+                            <span className="badge red">{row.late_count}</span>
+                          </td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+              </article>
+
+              <article className="panel-card">
+                <p className="eyebrow">ITEMIZED CONSUMPTION LOG</p>
+                <h2>Orders by date &amp; time ({effectiveLog.length})</h2>
+                <div className="table-wrap">
+                  <table>
+                    <thead>
+                      <tr>
+                        <th>Date &amp; Time</th>
+                        <th>Order</th>
+                        <th>Table</th>
+                        <th>Dish</th>
+                        <th>Qty</th>
+                        <th>Revenue</th>
+                        <th>Ready At</th>
+                        <th>Timing</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {effectiveLog.length === 0 ? (
+                        <tr>
+                          <td colSpan={8} className="muted small">
+                            No consumption records match the selected date &amp; time range.
+                          </td>
+                        </tr>
+                      ) : (
+                        effectiveLog.map(row => (
+                          <tr key={row.id}>
+                            <td style={{ whiteSpace: 'nowrap' }}>{formatDateTime(row.placed_at)}</td>
+                            <td>#{row.order_id}</td>
+                            <td>{row.table_label}</td>
+                            <td>
+                              <strong>
+                                {row.item_name} ({row.portion_size})
+                              </strong>
+                              {row.addons_summary && (
+                                <div className="muted small">+ {row.addons_summary}</div>
+                              )}
+                            </td>
+                            <td>{row.quantity}</td>
+                            <td>{money(row.line_total_minor)}</td>
+                            <td style={{ whiteSpace: 'nowrap' }}>{formatDateTime(row.ready_at)}</td>
+                            <td>
+                              {row.completion_status === 'early' ? (
+                                <span className="badge green">Early</span>
+                              ) : row.completion_status === 'on_time' ? (
+                                <span className="badge yellow">On time</span>
+                              ) : row.completion_status === 'late' ? (
+                                <span className="badge red">Late</span>
+                              ) : (
+                                <span className="badge gray">In progress</span>
+                              )}
+                            </td>
+                          </tr>
+                        ))
+                      )}
+                    </tbody>
+                  </table>
+                </div>
+              </article>
             </div>
-          </article>
-        </div>
+          );
+        })()
       ) : tab === 'tax' ? (
         <TaxBillingPanel
           token={token}

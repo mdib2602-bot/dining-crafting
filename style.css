@@ -2176,9 +2176,14 @@ th {
   margin: 0;
 }
 
-.staff-shell input[type="date"] {
+.staff-shell input[type="date"],
+.staff-shell input[type="datetime-local"] {
   color-scheme: dark;
   min-width: 150px;
+}
+
+.staff-shell input[type="datetime-local"] {
+  min-width: 210px;
 }
 
 }

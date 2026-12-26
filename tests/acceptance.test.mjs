@@ -1333,4 +1333,50 @@ describe('DineCraft Approved QR & Dining Session Acceptance Tests', () => {
     assert.equal(matchesDateFilter('2026-04-12T12:00:00.000Z', 'custom', '2026-04-09', '2026-04-11', nowMs), false);
     assert.equal(matchesDateFilter('2026-04-14', 'custom', '2026-04-14', '2026-04-14', nowMs), true);
   });
+
+  test('AT-24: Administration consumption report includes last_ordered_at, chronological log, and date/time range filtering', async () => {
+    const dirToken = await login('director', 'director123');
+
+    const overviewRes = await api('/api/administration/overview', { token: dirToken });
+    assert.equal(overviewRes.status, 200);
+    assert.ok(Array.isArray(overviewRes.data.consumption));
+    assert.ok(Array.isArray(overviewRes.data.consumptionLog));
+    assert.ok(overviewRes.data.consumptionLog.length > 0);
+
+    const orderedRow = overviewRes.data.consumption.find(r => r.portions_ordered > 0);
+    assert.ok(orderedRow, 'expected at least one ordered dish in consumption');
+    assert.ok(orderedRow.last_ordered_at, 'expected last_ordered_at on ordered dish');
+
+    const firstLog = overviewRes.data.consumptionLog[0];
+    assert.ok(firstLog.placed_at);
+    assert.ok(firstLog.order_id);
+    assert.ok(firstLog.table_label);
+    assert.ok(firstLog.item_name);
+    assert.equal(typeof firstLog.line_total_minor, 'number');
+
+    const now = new Date();
+    const startToday = new Date(now.getFullYear(), now.getMonth(), now.getDate(), 0, 0, 0, 0).toISOString();
+    const endToday = new Date(now.getFullYear(), now.getMonth(), now.getDate(), 23, 59, 59, 999).toISOString();
+    const todayRes = await api(
+      `/api/administration/consumption?from=${encodeURIComponent(startToday)}&to=${encodeURIComponent(endToday)}`,
+      { token: dirToken }
+    );
+    assert.equal(todayRes.status, 200);
+    assert.ok(todayRes.data.summary.totalOrders > 0);
+    assert.ok(todayRes.data.consumptionLog.length > 0);
+
+    const emptyRes = await api(
+      '/api/administration/consumption?from=2020-01-01T00:00:00.000Z&to=2020-01-02T00:00:00.000Z',
+      { token: dirToken }
+    );
+    assert.equal(emptyRes.status, 200);
+    assert.equal(emptyRes.data.summary.totalOrders, 0);
+    assert.equal(emptyRes.data.summary.billedMinor, 0);
+    assert.equal(emptyRes.data.summary.collectedMinor, 0);
+    assert.equal(emptyRes.data.consumptionLog.length, 0);
+    assert.ok(emptyRes.data.consumption.every(r => r.portions_ordered === 0 && r.last_ordered_at === null));
+
+    const badRes = await api('/api/administration/consumption?from=not-a-date', { token: dirToken });
+    assert.equal(badRes.status, 400);
+  });
 });

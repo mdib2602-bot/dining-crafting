@@ -3101,8 +3101,101 @@ app.post('/api/admin/staff/:id/restore', requireRole('admin'), async (req, res) 
 
 /* ---------------- Administration Endpoints ---------------- */
 
+async function loadConsumptionReport(fromIso = null, toIso = null) {
+  const [consRes, revSummaryRes, logRes] = await Promise.all([
+    db.query(
+      `SELECT mv.id, mv.name, mv.size, mv.category, mv.stock AS kitchen_stock,
+              COALESCE(SUM(x.quantity), 0)::int AS portions_ordered,
+              COALESCE(SUM(x.quantity::bigint * x.unit_price_minor), 0)::bigint AS revenue_minor,
+              COUNT(DISTINCT x.order_id) FILTER (WHERE x.completion_status = 'early')::int AS early_count,
+              COUNT(DISTINCT x.order_id) FILTER (WHERE x.completion_status = 'on_time')::int AS on_time_count,
+              COUNT(DISTINCT x.order_id) FILTER (WHERE x.completion_status = 'late')::int AS late_count,
+              MAX(x.placed_at) AS last_ordered_at
+       FROM menu_variants mv
+       LEFT JOIN (
+         SELECT oi.variant_id, oi.quantity, oi.unit_price_minor,
+                o.id AS order_id, o.placed_at, o.completion_status
+         FROM order_items oi
+         JOIN orders o ON o.id = oi.order_id
+         WHERE ($1::timestamptz IS NULL OR o.placed_at >= $1)
+           AND ($2::timestamptz IS NULL OR o.placed_at <= $2)
+       ) x ON x.variant_id = mv.id
+       GROUP BY mv.id
+       ORDER BY portions_ordered DESC, last_ordered_at DESC NULLS LAST, mv.id`,
+      [fromIso, toIso]
+    ),
+    db.query(
+      `SELECT
+         (SELECT COUNT(*)::int FROM orders o
+          WHERE ($1::timestamptz IS NULL OR o.placed_at >= $1)
+            AND ($2::timestamptz IS NULL OR o.placed_at <= $2)) AS total_orders,
+         COALESCE((SELECT SUM(p.amount_minor) FROM payments p
+          WHERE ($1::timestamptz IS NULL OR p.created_at >= $1)
+            AND ($2::timestamptz IS NULL OR p.created_at <= $2)), 0)::bigint AS collected_minor,
+         COALESCE((SELECT SUM(b.total_minor) FROM session_bill_totals b
+          JOIN dining_sessions s ON s.id = b.session_id
+          WHERE ($1::timestamptz IS NULL OR s.opened_at >= $1)
+            AND ($2::timestamptz IS NULL OR s.opened_at <= $2)), 0)::bigint AS billed_minor`,
+      [fromIso, toIso]
+    ),
+    db.query(
+      `SELECT oi.id, o.id AS order_id, t.label AS table_label,
+              o.placed_at, o.ready_at, o.completion_status,
+              COALESCE(mv.category, 'Menu') AS category,
+              oi.item_name, oi.portion_size, oi.quantity,
+              (oi.quantity::bigint * oi.unit_price_minor)::bigint AS line_total_minor,
+              oi.addons_summary
+       FROM order_items oi
+       JOIN orders o ON o.id = oi.order_id
+       JOIN dining_sessions s ON s.id = o.session_id
+       JOIN dining_tables t ON t.id = s.table_id
+       LEFT JOIN menu_variants mv ON mv.id = oi.variant_id
+       WHERE ($1::timestamptz IS NULL OR o.placed_at >= $1)
+         AND ($2::timestamptz IS NULL OR o.placed_at <= $2)
+       ORDER BY o.placed_at DESC, oi.id DESC
+       LIMIT 150`,
+      [fromIso, toIso]
+    )
+  ]);
+
+  return {
+    consumption: consRes.rows.map(r => ({
+      ...r,
+      revenue_minor: Number(r.revenue_minor),
+      last_ordered_at: r.last_ordered_at ?? null
+    })),
+    summary: {
+      totalOrders: revSummaryRes.rows[0]?.total_orders ?? 0,
+      collectedMinor: Number(revSummaryRes.rows[0]?.collected_minor ?? 0),
+      billedMinor: Number(revSummaryRes.rows[0]?.billed_minor ?? 0)
+    },
+    consumptionLog: logRes.rows.map(r => ({
+      ...r,
+      id: String(r.id),
+      order_id: String(r.order_id),
+      line_total_minor: Number(r.line_total_minor),
+      ready_at: r.ready_at ?? null,
+      completion_status: r.completion_status ?? null,
+      addons_summary: r.addons_summary ?? ''
+    }))
+  };
+}
+
+app.get('/api/administration/consumption', requireRole('administration'), async (req, res) => {
+  const parseTs = raw => {
+    if (typeof raw !== 'string' || !raw.trim()) return null;
+    const d = new Date(raw.trim());
+    if (Number.isNaN(d.getTime())) fail(400, 'Invalid date/time filter.');
+    return d.toISOString();
+  };
+  const fromIso = parseTs(req.query.from);
+  const toIso = parseTs(req.query.to);
+  const report = await loadConsumptionReport(fromIso, toIso);
+  res.json({ ...report, from: fromIso, to: toIso });
+});
+
 app.get('/api/administration/overview', requireRole('administration'), async (_, res) => {
-  const [invRes, archivedInvRes, allTaxonomies, movRes, consRes, revSummaryRes, attRes, staffRes, revRes, histRes, pnlRes, billingSettings, openSesRes] = await Promise.all([
+  const [invRes, archivedInvRes, allTaxonomies, movRes, consumptionReport, attRes, staffRes, revRes, histRes, pnlRes, billingSettings, openSesRes] = await Promise.all([
     db.query(
       `SELECT i.id, i.name, i.sku, i.product_type, i.unit, i.storage_quantity, i.reorder_level, i.variant_id, i.updated_at,
               NULL::int AS kitchen_stock, NULL::text AS category, NULL::text AS size
@@ -3128,25 +3221,7 @@ app.get('/api/administration/overview', requireRole('administration'), async (_,
        ORDER BY m.id DESC
        LIMIT 100`
     ),
-    db.query(
-      `SELECT mv.id, mv.name, mv.size, mv.category, mv.stock AS kitchen_stock,
-              COALESCE(SUM(oi.quantity), 0)::int AS portions_ordered,
-              COALESCE(SUM(oi.quantity::bigint * oi.unit_price_minor), 0)::bigint AS revenue_minor,
-              COUNT(DISTINCT o.id) FILTER (WHERE o.completion_status = 'early')::int AS early_count,
-              COUNT(DISTINCT o.id) FILTER (WHERE o.completion_status = 'on_time')::int AS on_time_count,
-              COUNT(DISTINCT o.id) FILTER (WHERE o.completion_status = 'late')::int AS late_count
-       FROM menu_variants mv
-       LEFT JOIN order_items oi ON oi.variant_id = mv.id
-       LEFT JOIN orders o ON o.id = oi.order_id
-       GROUP BY mv.id
-       ORDER BY portions_ordered DESC, mv.id`
-    ),
-    db.query(
-      `SELECT COUNT(DISTINCT o.id)::int AS total_orders,
-              COALESCE((SELECT SUM(amount_minor) FROM payments), 0)::bigint AS collected_minor,
-              COALESCE((SELECT SUM(total_minor) FROM session_bill_totals), 0)::bigint AS billed_minor
-       FROM orders o`
-    ),
+    loadConsumptionReport(null, null),
     db.query(
       `SELECT a.id, a.staff_id, s.name AS staff_name, s.username, s.role,
               a.shift_date, a.clock_in, a.clock_out, a.status, a.notes
@@ -3255,12 +3330,9 @@ app.get('/api/administration/overview', requireRole('administration'), async (_,
           created_at: r.created_at
         };
       }),
-    consumption: consRes.rows.map(r => ({ ...r, revenue_minor: Number(r.revenue_minor) })),
-    summary: {
-      totalOrders: revSummaryRes.rows[0]?.total_orders ?? 0,
-      collectedMinor: Number(revSummaryRes.rows[0]?.collected_minor ?? 0),
-      billedMinor: Number(revSummaryRes.rows[0]?.billed_minor ?? 0)
-    },
+    consumption: consumptionReport.consumption,
+    summary: consumptionReport.summary,
+    consumptionLog: consumptionReport.consumptionLog,
     orderHistory: histRes.rows.map(r => ({
       sessionId: String(r.session_id),
       tableLabel: r.table_label,

@@ -357,6 +357,22 @@ export type ConsumptionRow = {
   early_count: number;
   on_time_count: number;
   late_count: number;
+  last_ordered_at: string | null;
+};
+
+export type ConsumptionLogRow = {
+  id: string;
+  order_id: string;
+  table_label: string;
+  placed_at: string;
+  ready_at: string | null;
+  completion_status: CompletionStatus | null;
+  category: Category;
+  item_name: string;
+  portion_size: string;
+  quantity: number;
+  line_total_minor: number;
+  addons_summary: string;
 };
 
 export type AttendanceRow = {
@@ -416,6 +432,7 @@ export type AdministrationOverview = {
   movements: StockMovement[];
   kitchenAlerts?: KitchenStockAlert[];
   consumption: ConsumptionRow[];
+  consumptionLog?: ConsumptionLogRow[];
   summary: {
     totalOrders: number;
     collectedMinor: number;
