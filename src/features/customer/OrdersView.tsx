@@ -1,5 +1,5 @@
 import { useState } from 'react';
-import { formatTime, money, timing } from '../../shared/format';
+import { formatDateTime, money, timing } from '../../shared/format';
 import type { TableOrder, TableState } from '../../shared/types';
 
 type Review = { rating: number; foodRating: number; serviceRating: number; comment: string };
@@ -48,7 +48,7 @@ function OrderCard({
         <span className={`cx-st ${status.tone}`}>{status.label}</span>
       </div>
       <p className="cx-muted small">
-        Placed {formatTime(order.placed_at)} · Est. {order.estimate_minutes} min · {status.clock}
+        Placed {formatDateTime(order.placed_at)} · Est. {order.estimate_minutes} min · {status.clock}
       </p>
       <ul className="cx-order-items">
         {order.items.map(item => (
@@ -174,6 +174,11 @@ export function OrdersView({
                 <h2>Shared bill</h2>
                 <span className="cx-optional">{table.label}</span>
               </div>
+              {table.openedAt && (
+                <p className="cx-muted small" style={{ marginBottom: 10 }}>
+                  Session opened {formatDateTime(table.openedAt)}
+                </p>
+              )}
               {table.orders.flatMap(order =>
                 order.items.map(item => (
                   <div key={`${order.id}-${item.id}`} className="cx-bill-row">
@@ -240,11 +245,11 @@ export function OrdersView({
 
               {table.paymentConfirmedAt ? (
                 <div className="cx-banner ok">
-                  Payment confirmed at {formatTime(table.paymentConfirmedAt)}. New orders are closed for this session.
+                  Payment confirmed on {formatDateTime(table.paymentConfirmedAt)}. New orders are closed for this session.
                 </div>
               ) : table.billRequestedAt ? (
                 <div className="cx-banner ok">
-                  Bill requested at {formatTime(table.billRequestedAt)}. A waiter is on the way.
+                  Bill requested on {formatDateTime(table.billRequestedAt)}. A waiter is on the way.
                 </div>
               ) : (
                 <div className="cx-bill-request">

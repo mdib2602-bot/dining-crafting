@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import { io } from 'socket.io-client';
 import { apiFetch } from '../../shared/api';
-import { formatTime, timing } from '../../shared/format';
+import { formatDateTime, timing } from '../../shared/format';
 import type { AvailabilityOverview, KitchenOrder, KitchenSuppliesOverview, KitchenSupply } from '../../shared/types';
 import { StaffLayout } from '../staff/StaffLayout';
 
@@ -257,7 +257,7 @@ function KitchenConsole({ token }: { token: string }) {
                     <p className="eyebrow">
                       {order.label} · ORDER #{order.id}
                     </p>
-                    <span className="muted small">Placed {formatTime(order.placed_at)}</span>
+                    <span className="muted small">Placed {formatDateTime(order.placed_at)}</span>
                   </div>
 
                   <div className="ticket">
@@ -595,7 +595,7 @@ function KitchenConsole({ token }: { token: string }) {
                 <table>
                   <thead>
                     <tr>
-                      <th>Time</th>
+                      <th>Date &amp; Time</th>
                       <th>Product</th>
                       <th>Taken</th>
                       <th>Note</th>
@@ -606,7 +606,7 @@ function KitchenConsole({ token }: { token: string }) {
                   <tbody>
                     {suppliesData!.recentTakes.map(t => (
                       <tr key={t.id}>
-                        <td>{formatTime(t.created_at)}</td>
+                        <td style={{ whiteSpace: 'nowrap' }}>{formatDateTime(t.created_at)}</td>
                         <td>
                           <strong>{t.item_name}</strong>
                         </td>
@@ -619,7 +619,12 @@ function KitchenConsole({ token }: { token: string }) {
                         <td>{t.performed_by}</td>
                         <td>
                           {t.acknowledged_at ? (
-                            <span className="badge green">Seen by Admin</span>
+                            <>
+                              <span className="badge green">Seen by Admin</span>
+                              <div className="muted small" style={{ whiteSpace: 'nowrap', marginTop: 2 }}>
+                                {formatDateTime(t.acknowledged_at)}
+                              </div>
+                            </>
                           ) : (
                             <span className="badge yellow">Notified · Pending</span>
                           )}

@@ -2,8 +2,10 @@ import { useCallback, useEffect, useMemo, useState } from 'react';
 import type { FormEvent } from 'react';
 import { io } from 'socket.io-client';
 import { apiFetch } from '../../shared/api';
-import { formatTime, money } from '../../shared/format';
+import { formatDate, formatDateTime, matchesDateFilter, money } from '../../shared/format';
+import type { DateFilterPreset } from '../../shared/format';
 import type { AdministrationOverview, CategoryConfig, InventoryItem, ReviewRow } from '../../shared/types';
+import { DateRangeFilterBar } from '../staff/DateRangeFilterBar';
 import { SessionBillModal, useSessionBillModal } from '../staff/SessionBillModal';
 import { RecipeEditor } from '../staff/RecipeEditor';
 import { StaffLayout } from '../staff/StaffLayout';
@@ -51,6 +53,24 @@ function AdministrationConsole({ token }: { token: string }) {
 
   // Reviews filter
   const [reviewFilter, setReviewFilter] = useState<'all' | ReviewRow['status']>('all');
+
+  // Date range filters for history & audit logs
+  const [movDatePreset, setMovDatePreset] = useState<DateFilterPreset>('all');
+  const [movFromDate, setMovFromDate] = useState('');
+  const [movToDate, setMovToDate] = useState('');
+
+  const [historyDatePreset, setHistoryDatePreset] = useState<DateFilterPreset>('all');
+  const [historyFromDate, setHistoryFromDate] = useState('');
+  const [historyToDate, setHistoryToDate] = useState('');
+
+  const [attDatePreset, setAttDatePreset] = useState<DateFilterPreset>('all');
+  const [attFromDate, setAttFromDate] = useState('');
+  const [attToDate, setAttToDate] = useState('');
+
+  const [reviewDatePreset, setReviewDatePreset] = useState<DateFilterPreset>('all');
+  const [reviewFromDate, setReviewFromDate] = useState('');
+  const [reviewToDate, setReviewToDate] = useState('');
+
   const billModal = useSessionBillModal(token);
 
   const loadOverview = useCallback(async () => {
@@ -359,6 +379,49 @@ function AdministrationConsole({ token }: { token: string }) {
     });
   }, [data?.inventory, typeFilter, invSearch]);
 
+  const filteredMovements = useMemo(
+    () => (data?.movements ?? []).filter(m => matchesDateFilter(m.created_at, movDatePreset, movFromDate, movToDate)),
+    [data?.movements, movDatePreset, movFromDate, movToDate]
+  );
+
+  const filteredOrderHistory = useMemo(
+    () =>
+      (data?.orderHistory ?? []).filter(row =>
+        matchesDateFilter(row.closedAt || row.openedAt, historyDatePreset, historyFromDate, historyToDate)
+      ),
+    [data?.orderHistory, historyDatePreset, historyFromDate, historyToDate]
+  );
+
+  const filteredOrderTotals = useMemo(
+    () =>
+      filteredOrderHistory.reduce(
+        (acc, row) => ({
+          billedMinor: acc.billedMinor + row.totalMinor,
+          paidMinor: acc.paidMinor + row.paidMinor
+        }),
+        { billedMinor: 0, paidMinor: 0 }
+      ),
+    [filteredOrderHistory]
+  );
+
+  const filteredAttendance = useMemo(
+    () =>
+      (data?.attendance ?? []).filter(row =>
+        matchesDateFilter(row.clock_in || row.shift_date, attDatePreset, attFromDate, attToDate)
+      ),
+    [data?.attendance, attDatePreset, attFromDate, attToDate]
+  );
+
+  const filteredReviews = useMemo(
+    () =>
+      (data?.reviews ?? []).filter(
+        r =>
+          (reviewFilter === 'all' || r.status === reviewFilter) &&
+          matchesDateFilter(r.created_at, reviewDatePreset, reviewFromDate, reviewToDate)
+      ),
+    [data?.reviews, reviewFilter, reviewDatePreset, reviewFromDate, reviewToDate]
+  );
+
   const selectedTypeRow = productTypes.find(pt => pt.key === invType);
   const kitchenAlerts = data?.kitchenAlerts ?? [];
 
@@ -423,7 +486,7 @@ function AdministrationConsole({ token }: { token: string }) {
                   )}{' '}
                   {alert.low_stock && <span className="badge red">Low stock</span>}
                   <div className="muted small">
-                    {formatTime(alert.created_at)} · by {alert.performed_by}
+                    {formatDateTime(alert.created_at)} · by {alert.performed_by}
                     {alert.reason ? ` — ${alert.reason}` : ''}
                   </div>
                 </span>
@@ -850,7 +913,7 @@ function AdministrationConsole({ token }: { token: string }) {
                         <td>
                           <strong>{item.name}</strong>
                           <div className="muted small">
-                            <code>{item.sku}</code>
+                            <code>{item.sku}</code> · Updated {formatDateTime(item.updated_at)}
                           </div>
                         </td>
                         <td>{item.product_type}</td>
@@ -932,6 +995,7 @@ function AdministrationConsole({ token }: { token: string }) {
                     <tr>
                       <th>Archived Product</th>
                       <th>Type</th>
+                      <th>Deleted At</th>
                       <th>Action</th>
                     </tr>
                   </thead>
@@ -940,6 +1004,7 @@ function AdministrationConsole({ token }: { token: string }) {
                       <tr key={item.id}>
                         <td>{item.name}</td>
                         <td>{item.product_type}</td>
+                        <td style={{ whiteSpace: 'nowrap' }}>{formatDateTime(item.deleted_at)}</td>
                         <td>
                           <button type="button" className="ghost-btn" disabled={busy} onClick={() => void restoreInventory(item.id, item.name)}>
                             Restore
@@ -956,11 +1021,22 @@ function AdministrationConsole({ token }: { token: string }) {
           <article className="panel-card">
             <p className="eyebrow">AUDIT LOG</p>
             <h2>Recent stock movements</h2>
+            <DateRangeFilterBar
+              preset={movDatePreset}
+              fromDate={movFromDate}
+              toDate={movToDate}
+              onPresetChange={setMovDatePreset}
+              onFromChange={setMovFromDate}
+              onToChange={setMovToDate}
+              totalCount={data.movements.length}
+              filteredCount={filteredMovements.length}
+              itemLabel="movements"
+            />
             <div className="table-wrap">
               <table>
                 <thead>
                   <tr>
-                    <th>Time</th>
+                    <th>Date &amp; Time</th>
                     <th>Item</th>
                     <th>Type</th>
                     <th>Storage Δ</th>
@@ -970,36 +1046,44 @@ function AdministrationConsole({ token }: { token: string }) {
                   </tr>
                 </thead>
                 <tbody>
-                  {data.movements.map(m => (
-                    <tr key={m.id}>
-                      <td>{formatTime(m.created_at)}</td>
-                      <td>{m.item_name}</td>
-                      <td>
-                        <code>{m.movement_type}</code>
-                      </td>
-                      <td>
-                        {m.storage_delta > 0 ? `+${m.storage_delta}` : m.storage_delta}
-                        {m.unit ? ` ${m.unit}` : ''}
-                      </td>
-                      <td>{m.kitchen_delta > 0 ? `+${m.kitchen_delta}` : m.kitchen_delta}</td>
-                      <td>{m.performed_by}</td>
-                      <td>
-                        {m.reason}
-                        {m.reason.includes('short by') && (
-                          <>
-                            {' '}
-                            <span className="badge red">Out of supply</span>
-                          </>
-                        )}
-                        {m.movement_type === 'transfer_to_kitchen' && !m.acknowledged_at && (
-                          <>
-                            {' '}
-                            <span className="badge yellow">New kitchen alert</span>
-                          </>
-                        )}
+                  {filteredMovements.length === 0 ? (
+                    <tr>
+                      <td colSpan={7} className="muted small">
+                        No stock movements match the selected date range.
                       </td>
                     </tr>
-                  ))}
+                  ) : (
+                    filteredMovements.map(m => (
+                      <tr key={m.id}>
+                        <td style={{ whiteSpace: 'nowrap' }}>{formatDateTime(m.created_at)}</td>
+                        <td>{m.item_name}</td>
+                        <td>
+                          <code>{m.movement_type}</code>
+                        </td>
+                        <td>
+                          {m.storage_delta > 0 ? `+${m.storage_delta}` : m.storage_delta}
+                          {m.unit ? ` ${m.unit}` : ''}
+                        </td>
+                        <td>{m.kitchen_delta > 0 ? `+${m.kitchen_delta}` : m.kitchen_delta}</td>
+                        <td>{m.performed_by}</td>
+                        <td>
+                          {m.reason}
+                          {m.reason.includes('short by') && (
+                            <>
+                              {' '}
+                              <span className="badge red">Out of supply</span>
+                            </>
+                          )}
+                          {m.movement_type === 'transfer_to_kitchen' && !m.acknowledged_at && (
+                            <>
+                              {' '}
+                              <span className="badge yellow">New kitchen alert</span>
+                            </>
+                          )}
+                        </td>
+                      </tr>
+                    ))
+                  )}
                 </tbody>
               </table>
             </div>
@@ -1120,6 +1204,18 @@ function AdministrationConsole({ token }: { token: string }) {
                 Tax &amp; Billing: {formatBillingSummaryBadge(data.billingSettings)}
               </button>
             </div>
+            <DateRangeFilterBar
+              preset={historyDatePreset}
+              fromDate={historyFromDate}
+              toDate={historyToDate}
+              onPresetChange={setHistoryDatePreset}
+              onFromChange={setHistoryFromDate}
+              onToChange={setHistoryToDate}
+              totalCount={data.orderHistory.length}
+              filteredCount={filteredOrderHistory.length}
+              itemLabel="sessions"
+              summary={`Billed: ${money(filteredOrderTotals.billedMinor)} · Paid: ${money(filteredOrderTotals.paidMinor)}`}
+            />
             <div className="table-wrap">
               <table>
                 <thead>
@@ -1135,22 +1231,30 @@ function AdministrationConsole({ token }: { token: string }) {
                   </tr>
                 </thead>
                 <tbody>
-                  {data.orderHistory.map(row => (
-                    <tr key={row.sessionId}>
-                      <td>#{row.sessionId}</td>
-                      <td>{row.tableLabel}</td>
-                      <td>{formatTime(row.openedAt)}</td>
-                      <td>{formatTime(row.closedAt)}</td>
-                      <td>{row.orderCount}</td>
-                      <td>{money(row.totalMinor)}</td>
-                      <td>{money(row.paidMinor)}</td>
-                      <td>
-                        <button type="button" className="ghost-btn" onClick={() => void billModal.openBill(row.sessionId)}>
-                          View bill
-                        </button>
+                  {filteredOrderHistory.length === 0 ? (
+                    <tr>
+                      <td colSpan={8} className="muted small">
+                        No completed sessions match the selected date range.
                       </td>
                     </tr>
-                  ))}
+                  ) : (
+                    filteredOrderHistory.map(row => (
+                      <tr key={row.sessionId}>
+                        <td>#{row.sessionId}</td>
+                        <td>{row.tableLabel}</td>
+                        <td style={{ whiteSpace: 'nowrap' }}>{formatDateTime(row.openedAt)}</td>
+                        <td style={{ whiteSpace: 'nowrap' }}>{formatDateTime(row.closedAt)}</td>
+                        <td>{row.orderCount}</td>
+                        <td>{money(row.totalMinor)}</td>
+                        <td>{money(row.paidMinor)}</td>
+                        <td>
+                          <button type="button" className="ghost-btn" onClick={() => void billModal.openBill(row.sessionId)}>
+                            View bill
+                          </button>
+                        </td>
+                      </tr>
+                    ))
+                  )}
                 </tbody>
               </table>
             </div>
@@ -1183,6 +1287,17 @@ function AdministrationConsole({ token }: { token: string }) {
           <article className="panel-card">
             <p className="eyebrow">ATTENDANCE LOG</p>
             <h2>Recent shifts</h2>
+            <DateRangeFilterBar
+              preset={attDatePreset}
+              fromDate={attFromDate}
+              toDate={attToDate}
+              onPresetChange={setAttDatePreset}
+              onFromChange={setAttFromDate}
+              onToChange={setAttToDate}
+              totalCount={data.attendance.length}
+              filteredCount={filteredAttendance.length}
+              itemLabel="shifts"
+            />
             <div className="table-wrap">
               <table>
                 <thead>
@@ -1198,28 +1313,36 @@ function AdministrationConsole({ token }: { token: string }) {
                   </tr>
                 </thead>
                 <tbody>
-                  {data.attendance.map(row => (
-                    <tr key={row.id}>
-                      <td>{row.staff_name}</td>
-                      <td>{row.role}</td>
-                      <td>{row.shift_date.slice(0, 10)}</td>
-                      <td>{formatTime(row.clock_in)}</td>
-                      <td>{formatTime(row.clock_out)}</td>
-                      <td>
-                        <span className={`badge ${row.status === 'present' ? 'green' : row.status === 'late' ? 'yellow' : 'gray'}`}>
-                          {row.status}
-                        </span>
-                      </td>
-                      <td>{row.notes || '—'}</td>
-                      <td>
-                        {!row.clock_out && (
-                          <button type="button" className="ghost-btn" disabled={busy} onClick={() => void clockOut(row.id)}>
-                            Clock out
-                          </button>
-                        )}
+                  {filteredAttendance.length === 0 ? (
+                    <tr>
+                      <td colSpan={8} className="muted small">
+                        No attendance records match the selected date range.
                       </td>
                     </tr>
-                  ))}
+                  ) : (
+                    filteredAttendance.map(row => (
+                      <tr key={row.id}>
+                        <td>{row.staff_name}</td>
+                        <td>{row.role}</td>
+                        <td style={{ whiteSpace: 'nowrap' }}>{formatDate(row.shift_date)}</td>
+                        <td style={{ whiteSpace: 'nowrap' }}>{formatDateTime(row.clock_in)}</td>
+                        <td style={{ whiteSpace: 'nowrap' }}>{formatDateTime(row.clock_out)}</td>
+                        <td>
+                          <span className={`badge ${row.status === 'present' ? 'green' : row.status === 'late' ? 'yellow' : 'gray'}`}>
+                            {row.status}
+                          </span>
+                        </td>
+                        <td>{row.notes || '—'}</td>
+                        <td>
+                          {!row.clock_out && (
+                            <button type="button" className="ghost-btn" disabled={busy} onClick={() => void clockOut(row.id)}>
+                              Clock out
+                            </button>
+                          )}
+                        </td>
+                      </tr>
+                    ))
+                  )}
                 </tbody>
               </table>
             </div>
@@ -1235,14 +1358,29 @@ function AdministrationConsole({ token }: { token: string }) {
             ))}
           </div>
 
+          <DateRangeFilterBar
+            preset={reviewDatePreset}
+            fromDate={reviewFromDate}
+            toDate={reviewToDate}
+            onPresetChange={setReviewDatePreset}
+            onFromChange={setReviewFromDate}
+            onToChange={setReviewToDate}
+            totalCount={data.reviews.length}
+            filteredCount={filteredReviews.length}
+            itemLabel="reviews"
+          />
+
           <div className="staff-grid">
-            {data.reviews
-              .filter(r => reviewFilter === 'all' || r.status === reviewFilter)
-              .map(review => (
+            {filteredReviews.length === 0 ? (
+              <article className="panel-card">
+                <p className="muted small">No customer reviews match the selected filters.</p>
+              </article>
+            ) : (
+              filteredReviews.map(review => (
                 <article key={review.id} className="panel-card">
                   <div className="ticket-head">
                     <p className="eyebrow">
-                      {review.table_label ?? 'Table'} · {formatTime(review.created_at)}
+                      {review.table_label ?? 'Table'} · {formatDateTime(review.created_at)}
                     </p>
                     <span className={`badge ${review.status === 'new' ? 'yellow' : review.status === 'reviewed' ? 'green' : 'gray'}`}>
                       {review.status}
@@ -1272,7 +1410,8 @@ function AdministrationConsole({ token }: { token: string }) {
                     </button>
                   </div>
                 </article>
-              ))}
+              ))
+            )}
           </div>
         </div>
       )}

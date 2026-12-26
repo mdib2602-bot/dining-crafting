@@ -97,3 +97,83 @@ export function formatTime(iso: string | null): string {
   const date = new Date(iso);
   return Number.isNaN(date.getTime()) ? '—' : date.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
 }
+
+export type DateFilterPreset = 'all' | 'today' | '7d' | '30d' | 'custom';
+
+const DATE_ONLY_RE = /^(\d{4})-(\d{2})-(\d{2})(?:$|T00:00:00(?:\.000)?Z?$)/;
+
+function parseDateValue(iso: string | null | undefined): Date | null {
+  if (!iso) return null;
+  const match = DATE_ONLY_RE.exec(iso.trim());
+  const date = match
+    ? new Date(Number(match[1]), Number(match[2]) - 1, Number(match[3]))
+    : new Date(iso);
+  return Number.isNaN(date.getTime()) ? null : date;
+}
+
+export function formatDateTime(iso: string | null | undefined): string {
+  if (!iso) return '—';
+  const date = new Date(iso);
+  return Number.isNaN(date.getTime())
+    ? '—'
+    : date.toLocaleString(undefined, {
+        month: 'short',
+        day: '2-digit',
+        year: 'numeric',
+        hour: '2-digit',
+        minute: '2-digit'
+      });
+}
+
+export function formatDate(iso: string | null | undefined): string {
+  const date = parseDateValue(iso);
+  return date
+    ? date.toLocaleDateString(undefined, {
+        month: 'short',
+        day: '2-digit',
+        year: 'numeric'
+      })
+    : '—';
+}
+
+export function matchesDateFilter(
+  iso: string | null | undefined,
+  preset: DateFilterPreset,
+  fromDate = '',
+  toDate = '',
+  nowMs = Date.now()
+): boolean {
+  if (preset === 'all') return true;
+  const date = parseDateValue(iso);
+  if (!date) return false;
+
+  const now = new Date(nowMs);
+  const startOfToday = new Date(now.getFullYear(), now.getMonth(), now.getDate()).getTime();
+  const time = date.getTime();
+
+  if (preset === 'today') {
+    return (
+      date.getFullYear() === now.getFullYear() &&
+      date.getMonth() === now.getMonth() &&
+      date.getDate() === now.getDate()
+    );
+  }
+  if (preset === '7d') {
+    return time >= startOfToday - 6 * 86_400_000;
+  }
+  if (preset === '30d') {
+    return time >= startOfToday - 29 * 86_400_000;
+  }
+
+  const fromMatch = /^(\d{4})-(\d{2})-(\d{2})$/.exec(fromDate.trim());
+  if (fromMatch) {
+    const startMs = new Date(Number(fromMatch[1]), Number(fromMatch[2]) - 1, Number(fromMatch[3]), 0, 0, 0, 0).getTime();
+    if (time < startMs) return false;
+  }
+  const toMatch = /^(\d{4})-(\d{2})-(\d{2})$/.exec(toDate.trim());
+  if (toMatch) {
+    const endMs = new Date(Number(toMatch[1]), Number(toMatch[2]) - 1, Number(toMatch[3]), 23, 59, 59, 999).getTime();
+    if (time > endMs) return false;
+  }
+  return true;
+}

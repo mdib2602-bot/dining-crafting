@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react';
 import type { FormEvent } from 'react';
 import { apiFetch } from '../../shared/api';
-import { formatTime, money } from '../../shared/format';
+import { formatDateTime, money } from '../../shared/format';
 import type { BillingSettings, SessionBilling, TaxMode } from '../../shared/types';
 
 type OpenSessionRow = {
@@ -355,7 +355,7 @@ export function TaxBillingPanel({ token, settings, openSessions, onSaved, onErro
                     <tr key={s.sessionId}>
                       <td>
                         #{s.sessionId}
-                        <div className="muted small">{formatTime(s.openedAt)}</div>
+                        <div className="muted small">{formatDateTime(s.openedAt)}</div>
                       </td>
                       <td>
                         <strong>{s.tableLabel}</strong>

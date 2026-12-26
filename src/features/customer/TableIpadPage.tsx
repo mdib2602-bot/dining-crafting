@@ -2,7 +2,7 @@ import { useCallback, useEffect, useState } from 'react';
 import QRCode from 'qrcode';
 import { io } from 'socket.io-client';
 import { apiFetch } from '../../shared/api';
-import { formatTime } from '../../shared/format';
+import { formatDateTime } from '../../shared/format';
 
 type IpadState = {
   label: string;
@@ -101,7 +101,7 @@ export function TableIpadPage({ tableSlug, onNavigate }: { tableSlug: string; on
           {state && (
             <>
               <p className="cx-muted small cx-qr-meta">
-                Active token: <code>{state.currentQrToken}</code> · Updated {formatTime(state.qrRotatedAt)}
+                Active token: <code>{state.currentQrToken}</code> · Updated {formatDateTime(state.qrRotatedAt)}
               </p>
               <a
                 className="cx-cta inline"

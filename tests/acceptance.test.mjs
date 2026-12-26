@@ -4,7 +4,7 @@ import { randomUUID } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { after, before, describe, test } from 'node:test';
 import { io } from 'socket.io-client';
-import { timing } from '../src/shared/format.ts';
+import { formatDate, formatDateTime, matchesDateFilter, timing } from '../src/shared/format.ts';
 
 const TEST_PORT = 3111;
 const API_BASE = `http://127.0.0.1:${TEST_PORT}`;
@@ -1296,5 +1296,41 @@ describe('DineCraft Approved QR & Dining Session Acceptance Tests', () => {
     });
     assert.equal(freeRes.status, 200);
     assert.equal(freeRes.data.billingSettings.taxMode, 'tax_free');
+  });
+
+  test('AT-23: Date & time formatting and date-range filtering helpers', () => {
+    assert.equal(formatDateTime(null), '—');
+    assert.equal(formatDateTime('not-a-date'), '—');
+    const formattedDt = formatDateTime('2026-04-14T13:18:00.000Z');
+    assert.match(formattedDt, /2026/);
+    assert.match(formattedDt, /\d{1,2}:\d{2}/);
+
+    const dateOnly = formatDate('2026-04-14');
+    const dateIsoMidnight = formatDate('2026-04-14T00:00:00.000Z');
+    assert.equal(dateOnly, dateIsoMidnight);
+    assert.match(dateOnly, /14/);
+    assert.match(dateOnly, /2026/);
+    assert.equal(formatDate(null), '—');
+    assert.equal(formatDate('invalid'), '—');
+
+    const nowMs = new Date(2026, 3, 14, 15, 0, 0).getTime();
+    const todayIso = new Date(2026, 3, 14, 9, 30, 0).toISOString();
+    const sixDaysAgoIso = new Date(2026, 3, 8, 0, 15, 0).toISOString();
+    const tenDaysAgoIso = new Date(2026, 3, 4, 12, 0, 0).toISOString();
+    const fortyDaysAgoIso = new Date(2026, 2, 5, 12, 0, 0).toISOString();
+
+    assert.equal(matchesDateFilter(null, 'all', '', '', nowMs), true);
+    assert.equal(matchesDateFilter(null, 'today', '', '', nowMs), false);
+    assert.equal(matchesDateFilter(todayIso, 'today', '', '', nowMs), true);
+    assert.equal(matchesDateFilter(sixDaysAgoIso, 'today', '', '', nowMs), false);
+    assert.equal(matchesDateFilter(sixDaysAgoIso, '7d', '', '', nowMs), true);
+    assert.equal(matchesDateFilter(tenDaysAgoIso, '7d', '', '', nowMs), false);
+    assert.equal(matchesDateFilter(tenDaysAgoIso, '30d', '', '', nowMs), true);
+    assert.equal(matchesDateFilter(fortyDaysAgoIso, '30d', '', '', nowMs), false);
+
+    assert.equal(matchesDateFilter('2026-04-10T18:00:00.000Z', 'custom', '2026-04-09', '2026-04-11', nowMs), true);
+    assert.equal(matchesDateFilter('2026-04-08T12:00:00.000Z', 'custom', '2026-04-09', '2026-04-11', nowMs), false);
+    assert.equal(matchesDateFilter('2026-04-12T12:00:00.000Z', 'custom', '2026-04-09', '2026-04-11', nowMs), false);
+    assert.equal(matchesDateFilter('2026-04-14', 'custom', '2026-04-14', '2026-04-14', nowMs), true);
   });
 });

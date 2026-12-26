@@ -1,8 +1,10 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useMemo, useState } from 'react';
 import { io } from 'socket.io-client';
 import { apiFetch } from '../../shared/api';
-import { formatTime, money } from '../../shared/format';
+import { formatDateTime, matchesDateFilter, money } from '../../shared/format';
+import type { DateFilterPreset } from '../../shared/format';
 import type { CashierHistoryRow, CashierTable, PaymentMethod, WaitlistEntry } from '../../shared/types';
+import { DateRangeFilterBar } from '../staff/DateRangeFilterBar';
 import { SessionBillModal, useSessionBillModal } from '../staff/SessionBillModal';
 import { StaffLayout } from '../staff/StaffLayout';
 
@@ -19,7 +21,30 @@ function CashierConsole({ token }: { token: string }) {
   const [lastReplacementQr, setLastReplacementQr] = useState<Record<string, string>>({});
   const [error, setError] = useState('');
   const [busySlug, setBusySlug] = useState<string | null>(null);
+  const [historyDatePreset, setHistoryDatePreset] = useState<DateFilterPreset>('all');
+  const [historyFromDate, setHistoryFromDate] = useState('');
+  const [historyToDate, setHistoryToDate] = useState('');
   const billModal = useSessionBillModal(token);
+
+  const filteredHistory = useMemo(
+    () =>
+      history.filter(h =>
+        matchesDateFilter(h.closedAt || h.openedAt, historyDatePreset, historyFromDate, historyToDate)
+      ),
+    [history, historyDatePreset, historyFromDate, historyToDate]
+  );
+
+  const filteredHistoryTotals = useMemo(
+    () =>
+      filteredHistory.reduce(
+        (acc, h) => ({
+          billedMinor: acc.billedMinor + h.totalMinor,
+          paidMinor: acc.paidMinor + h.paidMinor
+        }),
+        { billedMinor: 0, paidMinor: 0 }
+      ),
+    [filteredHistory]
+  );
 
   const loadTables = useCallback(async () => {
     setError('');
@@ -198,7 +223,7 @@ function CashierConsole({ token }: { token: string }) {
             {billRequests.map(t => (
               <div key={t.id} className="bill-req-chip">
                 <strong>{t.label}</strong>
-                <span>Requested {formatTime(t.billRequestedAt)}</span>
+                <span>Requested {formatDateTime(t.billRequestedAt)}</span>
                 <span>Balance: {money(t.balanceMinor)}</span>
                 {t.billRequestNote && <em>“{t.billRequestNote}”</em>}
               </div>
@@ -228,7 +253,8 @@ function CashierConsole({ token }: { token: string }) {
               ·{' '}
               <a href={`/ipad/${encodeURIComponent(table.qrSlug)}`} target="_blank" rel="noreferrer">
                 Table iPad
-              </a>
+              </a>{' '}
+              · QR updated {formatDateTime(table.qrRotatedAt)}
             </p>
             {lastReplacementQr[table.qrSlug] && !table.session && (
               <p className="badge green">New QR active on iPad: {lastReplacementQr[table.qrSlug]}</p>
@@ -239,7 +265,7 @@ function CashierConsole({ token }: { token: string }) {
                 <div className="bill-summary">
                   <div>
                     <span>Session opened</span>
-                    <strong>{formatTime(table.openedAt)}</strong>
+                    <strong>{formatDateTime(table.openedAt)}</strong>
                   </div>
                   <div>
                     <span>Orders</span>
@@ -347,7 +373,7 @@ function CashierConsole({ token }: { token: string }) {
                     <ul className="compact-list">
                       {table.payments.map(p => (
                         <li key={p.id}>
-                          {money(p.amountMinor)} via <strong>{p.method}</strong> ({formatTime(p.createdAt)} · {p.recordedBy})
+                          {money(p.amountMinor)} via <strong>{p.method}</strong> ({formatDateTime(p.createdAt)} · {p.recordedBy})
                           {p.note ? ` — ${p.note}` : ''}
                         </li>
                       ))}
@@ -447,7 +473,7 @@ function CashierConsole({ token }: { token: string }) {
             {waitlist.map(w => (
               <li key={w.id} className="line-row">
                 <span>
-                  <strong>{w.partyName}</strong> ({w.partySize} guests)
+                  <strong>{w.partyName}</strong> ({w.partySize} guests) · Added {formatDateTime(w.createdAt)}
                 </span>
                 <div className="inline-actions">
                   <select
@@ -474,6 +500,18 @@ function CashierConsole({ token }: { token: string }) {
         <article className="panel-card" style={{ marginTop: 22 }}>
           <p className="eyebrow">ORDER HISTORY</p>
           <h2>Paid closed sessions</h2>
+          <DateRangeFilterBar
+            preset={historyDatePreset}
+            fromDate={historyFromDate}
+            toDate={historyToDate}
+            onPresetChange={setHistoryDatePreset}
+            onFromChange={setHistoryFromDate}
+            onToChange={setHistoryToDate}
+            totalCount={history.length}
+            filteredCount={filteredHistory.length}
+            itemLabel="sessions"
+            summary={`Billed: ${money(filteredHistoryTotals.billedMinor)} · Paid: ${money(filteredHistoryTotals.paidMinor)}`}
+          />
           <div className="table-wrap">
             <table>
               <thead>
@@ -488,21 +526,29 @@ function CashierConsole({ token }: { token: string }) {
                 </tr>
               </thead>
               <tbody>
-                {history.map(h => (
-                  <tr key={h.sessionId}>
-                    <td>#{h.sessionId}</td>
-                    <td>{h.tableLabel}</td>
-                    <td>{formatTime(h.openedAt)}</td>
-                    <td>{formatTime(h.closedAt)}</td>
-                    <td>{money(h.totalMinor)}</td>
-                    <td>{money(h.paidMinor)}</td>
-                    <td>
-                      <button type="button" className="ghost-btn" onClick={() => void billModal.openBill(h.sessionId)}>
-                        View bill
-                      </button>
+                {filteredHistory.length === 0 ? (
+                  <tr>
+                    <td colSpan={7} className="muted small">
+                      No paid closed sessions match the selected date range.
                     </td>
                   </tr>
-                ))}
+                ) : (
+                  filteredHistory.map(h => (
+                    <tr key={h.sessionId}>
+                      <td>#{h.sessionId}</td>
+                      <td>{h.tableLabel}</td>
+                      <td style={{ whiteSpace: 'nowrap' }}>{formatDateTime(h.openedAt)}</td>
+                      <td style={{ whiteSpace: 'nowrap' }}>{formatDateTime(h.closedAt)}</td>
+                      <td>{money(h.totalMinor)}</td>
+                      <td>{money(h.paidMinor)}</td>
+                      <td>
+                        <button type="button" className="ghost-btn" onClick={() => void billModal.openBill(h.sessionId)}>
+                          View bill
+                        </button>
+                      </td>
+                    </tr>
+                  ))
+                )}
               </tbody>
             </table>
           </div>

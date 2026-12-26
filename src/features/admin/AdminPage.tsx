@@ -3,7 +3,7 @@ import type { ChangeEvent, FormEvent } from 'react';
 import QRCode from 'qrcode';
 import { io } from 'socket.io-client';
 import { apiFetch } from '../../shared/api';
-import { backgroundStyle, money, resolveItemImage } from '../../shared/format';
+import { backgroundStyle, formatDateTime, money, resolveItemImage } from '../../shared/format';
 import type {
   AddonSection,
   AdminOverview,
@@ -26,6 +26,7 @@ function TableQrCard({
   label,
   qrSlug,
   currentQrToken,
+  qrRotatedAt,
   active,
   onToggle,
   onRotate
@@ -33,6 +34,7 @@ function TableQrCard({
   label: string;
   qrSlug: string;
   currentQrToken: string;
+  qrRotatedAt: string;
   active: boolean;
   onToggle: () => void;
   onRotate: () => void;
@@ -68,6 +70,8 @@ function TableQrCard({
       <div className="qr-svg-wrap" dangerouslySetInnerHTML={{ __html: svg }} />
       <p className="muted small">
         Current QR: <code>{currentQrToken}</code>
+        <br />
+        Updated {formatDateTime(qrRotatedAt)}
       </p>
       <div className="inline-actions">
         <a href={`/table/${encodeURIComponent(currentQrToken)}`} target="_blank" rel="noreferrer">
@@ -2055,6 +2059,7 @@ function AdminConsole({
                         <th>Item</th>
                         <th>Category</th>
                         <th>Size</th>
+                        <th>Deleted At</th>
                         <th>Action</th>
                       </tr>
                     </thead>
@@ -2066,6 +2071,7 @@ function AdminConsole({
                             <td>{item.name}</td>
                             <td>{item.category}</td>
                             <td>{item.size}</td>
+                            <td style={{ whiteSpace: 'nowrap' }}>{formatDateTime(item.deleted_at)}</td>
                             <td>
                               <button type="button" className="ghost-btn" disabled={busy} onClick={() => void restoreMenuItem(item.id, item.name)}>
                                 Restore
@@ -2544,6 +2550,7 @@ function AdminConsole({
                         <th>Base</th>
                         <th>Style</th>
                         <th>Size</th>
+                        <th>Deleted At</th>
                         <th>Action</th>
                       </tr>
                     </thead>
@@ -2555,6 +2562,7 @@ function AdminConsole({
                             <td>{item.name}</td>
                             <td>{craftStyleItems.find(s => s.key === item.craft_base)?.label ?? item.craft_base}</td>
                             <td>{item.size}</td>
+                            <td style={{ whiteSpace: 'nowrap' }}>{formatDateTime(item.deleted_at)}</td>
                             <td>
                               <button type="button" className="ghost-btn" disabled={busy} onClick={() => void restoreMenuItem(item.id, item.name)}>
                                 Restore
@@ -3015,6 +3023,7 @@ function AdminConsole({
                         <th>Ingredient</th>
                         <th>Section</th>
                         <th>Price</th>
+                        <th>Deleted At</th>
                         <th>Action</th>
                       </tr>
                     </thead>
@@ -3024,6 +3033,7 @@ function AdminConsole({
                           <td>{addon.name}</td>
                           <td>{addonSectionItems.find(s => s.key === addon.section)?.label ?? addon.section}</td>
                           <td>+{money(addon.price)}</td>
+                          <td style={{ whiteSpace: 'nowrap' }}>{formatDateTime(addon.deleted_at)}</td>
                           <td>
                             <button type="button" className="ghost-btn" disabled={busy} onClick={() => void restoreAddon(addon.id, addon.name)}>
                               Restore
@@ -3317,6 +3327,7 @@ function AdminConsole({
                 label={table.label}
                 qrSlug={table.qr_slug}
                 currentQrToken={table.current_qr_token}
+                qrRotatedAt={table.qr_rotated_at}
                 active={table.active}
                 onToggle={() => {
                   void apiFetch<void>(`/api/admin/tables/${table.id}`, {
@@ -3438,6 +3449,7 @@ function AdminConsole({
                     <th>Username</th>
                     <th>Role</th>
                     <th>Status</th>
+                    <th>Created</th>
                     <th>Action</th>
                   </tr>
                 </thead>
@@ -3480,6 +3492,7 @@ function AdminConsole({
                           </select>
                         </td>
                         <td>{acc.active ? 'Active' : 'Disabled'}</td>
+                        <td style={{ whiteSpace: 'nowrap' }}>{formatDateTime(acc.created_at)}</td>
                         <td>
                           <div className="inline-actions">
                             <button
@@ -3591,7 +3604,7 @@ function AdminConsole({
                             <code>{acc.username}</code>
                           </td>
                           <td>{acc.role}</td>
-                          <td>{new Date(acc.deleted_at).toLocaleString()}</td>
+                          <td style={{ whiteSpace: 'nowrap' }}>{formatDateTime(acc.deleted_at)}</td>
                           <td>
                             <button
                               type="button"

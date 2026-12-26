@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useState } from 'react';
 import { apiFetch } from '../../shared/api';
-import { formatTime, money } from '../../shared/format';
+import { formatDateTime, money } from '../../shared/format';
 import type { SessionBillDetails } from '../../shared/types';
 
 export function useSessionBillModal(token: string) {
@@ -113,8 +113,8 @@ export function SessionBillModal({ bill, loading, error, onClose }: Props) {
             </h2>
             {bill && (
               <p className="muted small">
-                Opened {formatTime(bill.openedAt)}
-                {bill.closedAt ? ` · Closed ${formatTime(bill.closedAt)}` : ' · Still open'}
+                Opened {formatDateTime(bill.openedAt)}
+                {bill.closedAt ? ` · Closed ${formatDateTime(bill.closedAt)}` : ' · Still open'}
               </p>
             )}
           </div>
@@ -235,8 +235,8 @@ export function SessionBillModal({ bill, loading, error, onClose }: Props) {
                         <div>
                           <strong>Order #{order.id}</strong>{' '}
                           <span className="muted small">
-                            · Placed {formatTime(order.placedAt)}
-                            {order.readyAt ? ` · Ready ${formatTime(order.readyAt)}` : ''}
+                            · Placed {formatDateTime(order.placedAt)}
+                            {order.readyAt ? ` · Ready ${formatDateTime(order.readyAt)}` : ''}
                             {order.completionStatus ? ` · ${order.completionStatus.replace('_', ' ')}` : ''}
                           </span>
                         </div>
@@ -284,7 +284,7 @@ export function SessionBillModal({ bill, loading, error, onClose }: Props) {
                       <span>
                         <strong style={{ textTransform: 'capitalize' }}>{p.method}</strong>{' '}
                         <span className="muted small">
-                          · {formatTime(p.createdAt)} · by {p.recordedBy}
+                          · {formatDateTime(p.createdAt)} · by {p.recordedBy}
                           {p.note ? ` — ${p.note}` : ''}
                         </span>
                       </span>
