@@ -5,12 +5,13 @@ import { apiFetch } from '../../shared/api';
 import { formatTime, money } from '../../shared/format';
 import type { AdministrationOverview, CategoryConfig, InventoryItem, ReviewRow } from '../../shared/types';
 import { SessionBillModal, useSessionBillModal } from '../staff/SessionBillModal';
+import { RecipeEditor } from '../staff/RecipeEditor';
 import { StaffLayout } from '../staff/StaffLayout';
 
 const DEFAULT_UNITS = ['kg', 'g', 'liters', 'pcs', 'boxes', 'packs'];
 
 function AdministrationConsole({ token }: { token: string }) {
-  const [tab, setTab] = useState<'inventory' | 'consumption' | 'pnl' | 'attendance' | 'reviews'>('inventory');
+  const [tab, setTab] = useState<'inventory' | 'recipes' | 'consumption' | 'pnl' | 'attendance' | 'reviews'>('inventory');
   const [data, setData] = useState<AdministrationOverview | null>(null);
   const [error, setError] = useState('');
   const [notice, setNotice] = useState('');
@@ -442,6 +443,9 @@ function AdministrationConsole({ token }: { token: string }) {
       <div className="subnav" role="tablist">
         <button type="button" aria-pressed={tab === 'inventory'} onClick={() => setTab('inventory')}>
           Inventory & Stock Movements{kitchenAlerts.length > 0 ? ` (${kitchenAlerts.length} Kitchen)` : ''}
+        </button>
+        <button type="button" aria-pressed={tab === 'recipes'} onClick={() => setTab('recipes')}>
+          Recipes
         </button>
         <button type="button" aria-pressed={tab === 'consumption'} onClick={() => setTab('consumption')}>
           Consumption Reports
@@ -977,6 +981,12 @@ function AdministrationConsole({ token }: { token: string }) {
                       <td>{m.performed_by}</td>
                       <td>
                         {m.reason}
+                        {m.reason.includes('short by') && (
+                          <>
+                            {' '}
+                            <span className="badge red">Out of supply</span>
+                          </>
+                        )}
                         {m.movement_type === 'transfer_to_kitchen' && !m.acknowledged_at && (
                           <>
                             {' '}
@@ -991,6 +1001,8 @@ function AdministrationConsole({ token }: { token: string }) {
             </div>
           </article>
         </div>
+      ) : tab === 'recipes' ? (
+        <RecipeEditor token={token} />
       ) : tab === 'consumption' ? (
         <div className="stack">
           <div className="kpi-row">

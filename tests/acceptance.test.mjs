@@ -1069,4 +1069,128 @@ describe('DineCraft Approved QR & Dining Session Acceptance Tests', () => {
     assert.equal((await api('/api/menu')).headers.get('x-cache'), 'MISS');
     assert.equal((await api('/api/menu')).data.find(m => m.id === sample.id).stock, prevStock);
   });
+
+  test('AT-21: Recipes auto-deduct raw supplies when the kitchen starts an order, never blocking on shortfall', async () => {
+    const dirToken = await login('director', 'director123');
+    const adminToken = await login('admin', 'admin123');
+    const kitchenToken = await login('kitchen', 'kitchen123');
+    const cashierToken = await login('cashier', 'cashier123');
+
+    // Administration registers two raw supplies (decimal quantities are supported)
+    for (const body of [
+      { name: 'Recipe Test Chicken', productType: 'Proteins & Meat', unit: 'kg', storageQuantity: 10, reorderLevel: 2 },
+      { name: 'Recipe Test Spice', productType: 'Dry Goods & Breads', unit: 'kg', storageQuantity: 0.1, reorderLevel: 0 }
+    ]) {
+      assert.equal((await api('/api/administration/inventory', { method: 'POST', token: dirToken, body })).status, 201);
+    }
+    const overview1 = await api('/api/recipes', { token: dirToken });
+    assert.equal(overview1.status, 200);
+    const chicken = overview1.data.supplies.find(s => s.name === 'Recipe Test Chicken');
+    const spice = overview1.data.supplies.find(s => s.name === 'Recipe Test Spice');
+    assert.ok(chicken && spice);
+    assert.equal(chicken.storage_quantity, 10);
+    assert.equal(spice.storage_quantity, 0.1);
+
+    // Only Admin and Administration may read or edit recipes
+    assert.equal((await api('/api/recipes', { token: adminToken })).status, 200);
+    assert.equal((await api('/api/recipes', { token: kitchenToken })).status, 403);
+    assert.equal((await api('/api/recipes', { token: cashierToken })).status, 403);
+    assert.equal((await api('/api/recipes')).status, 401);
+
+    const dish = (await api('/api/menu')).data.find(m => m.stock >= 6 && !m.craft_base);
+    const protein = (await api('/api/addons')).data.find(a => a.section === 'protein');
+    assert.ok(dish && protein);
+
+    const putRecipe = (kind, id, lines, token = dirToken) =>
+      api(`/api/recipes/${kind}/${id}`, { method: 'PUT', token, body: { lines } });
+
+    // Validation: zero quantity, duplicate supply, unknown supply, unknown dish, wrong role
+    assert.equal((await putRecipe('variant', dish.id, [{ inventoryItemId: chicken.id, quantity: 0 }])).status, 400);
+    assert.equal((await putRecipe('variant', dish.id, [
+      { inventoryItemId: chicken.id, quantity: 0.1 },
+      { inventoryItemId: chicken.id, quantity: 0.2 }
+    ])).status, 400);
+    assert.equal((await putRecipe('variant', dish.id, [{ inventoryItemId: '999999', quantity: 0.1 }])).status, 404);
+    assert.equal((await putRecipe('variant', 999999, [])).status, 404);
+    assert.equal((await putRecipe('variant', dish.id, [{ inventoryItemId: chicken.id, quantity: 0.1 }], kitchenToken)).status, 403);
+
+    // Dish uses 0.15 kg per portion; a protein ingredient serving (100 g) uses 0.1 kg
+    assert.equal((await putRecipe('variant', dish.id, [{ inventoryItemId: chicken.id, quantity: 0.15 }])).status, 204);
+    assert.equal((await putRecipe('addon', protein.id, [{ inventoryItemId: chicken.id, quantity: 0.1 }])).status, 204);
+    const overview2 = (await api('/api/recipes', { token: adminToken })).data;
+    assert.equal(overview2.lines.filter(l => l.variantId === dish.id).length, 1);
+    assert.equal(overview2.lines.find(l => l.addonId === protein.id).quantity, 0.1);
+
+    const slug = 'table-02';
+    async function placeOrder(items, deviceId = 'recipe-test-device') {
+      const qr = (await api(`/api/ipad/${slug}`)).data.currentQrToken;
+      const state = (await api(`/api/table/${qr}`)).data;
+      const before = new Set((await api('/api/kitchen/orders', { token: kitchenToken })).data.map(o => String(o.id)));
+      const res = await api(`/api/table/${qr}/orders`, {
+        method: 'POST',
+        body: { sessionId: state.session, requestId: randomUUID(), deviceId, items }
+      });
+      assert.equal(res.status, 204);
+      const created = (await api('/api/kitchen/orders', { token: kitchenToken })).data
+        .find(o => o.qr_slug === slug && !before.has(String(o.id)));
+      assert.ok(created);
+      const session = (await api(`/api/table/${qr}`)).data.session;
+      return { qr, orderId: String(created.id), session, deviceId };
+    }
+    const startOrder = orderId =>
+      api(`/api/kitchen/orders/${orderId}`, { method: 'POST', token: kitchenToken, body: { action: 'start' } });
+    const storageOf = async supplyId =>
+      (await api('/api/recipes', { token: dirToken })).data.supplies.find(s => s.id === supplyId).storage_quantity;
+
+    // A guest deleting an unstarted order that carries ingredient selections still works (cascade) and deducts nothing
+    const doomed = await placeOrder([{ id: dish.id, quantity: 1, addonSelections: [{ id: protein.id, grams: 100 }] }]);
+    assert.equal((await api(`/api/table/${doomed.qr}/orders/${doomed.orderId}`, {
+      method: 'DELETE', body: { sessionId: doomed.session, deviceId: doomed.deviceId }
+    })).status, 204);
+    assert.equal(await storageOf(chicken.id), 10);
+
+    // 2 dishes (0.15 kg each) + 200 g protein on each (2 servings x 0.1 kg x 2 dishes) = 0.7 kg
+    const first = await placeOrder([{ id: dish.id, quantity: 2, addonSelections: [{ id: protein.id, grams: 200 }] }]);
+    assert.equal(await storageOf(chicken.id), 10, 'nothing is deducted before the kitchen starts');
+    assert.equal((await startOrder(first.orderId)).status, 204);
+    assert.equal(await storageOf(chicken.id), 9.3);
+
+    const ops = (await api('/api/administration/overview', { token: dirToken })).data;
+    const usage = ops.movements.find(m =>
+      m.item_name === 'Recipe Test Chicken' && m.movement_type === 'order_deduction'
+    );
+    assert.ok(usage);
+    assert.equal(usage.storage_delta, -0.7);
+    assert.equal(usage.performed_by, 'kitchen');
+    assert.ok(usage.reason.includes(`Order #${first.orderId}`));
+    assert.equal(ops.inventory.find(i => i.id === chicken.id).storage_quantity, 9.3);
+
+    // Retrying "start" never deducts twice
+    assert.equal((await startOrder(first.orderId)).status, 204);
+    assert.equal(await storageOf(chicken.id), 9.3);
+
+    // Shortfall: spice needs 0.2 kg per portion but only 0.1 kg is left -> kitchen is NOT blocked, shortfall is recorded
+    assert.equal((await putRecipe('variant', dish.id, [
+      { inventoryItemId: chicken.id, quantity: 0.15 },
+      { inventoryItemId: spice.id, quantity: 0.2 }
+    ])).status, 204);
+    const second = await placeOrder([{ id: dish.id, quantity: 1 }]);
+    assert.equal((await startOrder(second.orderId)).status, 204);
+    assert.equal(await storageOf(chicken.id), 9.15);
+    assert.equal(await storageOf(spice.id), 0);
+    const ops2 = (await api('/api/administration/overview', { token: dirToken })).data;
+    const shortage = ops2.movements.find(m =>
+      m.item_name === 'Recipe Test Spice' && m.movement_type === 'order_deduction'
+    );
+    assert.ok(shortage);
+    assert.equal(shortage.storage_delta, -0.1);
+    assert.ok(shortage.reason.includes('short by 0.1 kg'));
+
+    // Clearing a recipe stops deductions for that dish
+    assert.equal((await putRecipe('variant', dish.id, [])).status, 204);
+    assert.equal((await api('/api/recipes', { token: dirToken })).data.lines.some(l => l.variantId === dish.id), false);
+    const third = await placeOrder([{ id: dish.id, quantity: 1 }]);
+    assert.equal((await startOrder(third.orderId)).status, 204);
+    assert.equal(await storageOf(chicken.id), 9.15);
+  });
 });

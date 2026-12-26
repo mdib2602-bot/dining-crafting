@@ -41,10 +41,28 @@ const SCHEMA_COLUMNS_SQL = `
   ALTER TABLE menu_variants ADD COLUMN IF NOT EXISTS deleted_at timestamptz;
   ALTER TABLE inventory_items ADD COLUMN IF NOT EXISTS product_type text NOT NULL DEFAULT 'General';
   ALTER TABLE inventory_items ADD COLUMN IF NOT EXISTS deleted_at timestamptz;
-  ALTER TABLE inventory_items ALTER COLUMN storage_quantity TYPE numeric(12,2);
-  ALTER TABLE inventory_items ALTER COLUMN reorder_level TYPE numeric(12,2);
+  ALTER TABLE inventory_items ALTER COLUMN storage_quantity TYPE numeric(14,3);
+  ALTER TABLE inventory_items ALTER COLUMN reorder_level TYPE numeric(14,3);
   ALTER TABLE stock_movements ADD COLUMN IF NOT EXISTS acknowledged_at timestamptz;
-  ALTER TABLE stock_movements ALTER COLUMN storage_delta TYPE numeric(12,2);
+  ALTER TABLE stock_movements ALTER COLUMN storage_delta TYPE numeric(14,3);
+  CREATE TABLE IF NOT EXISTS recipe_lines (
+    id bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+    variant_id integer REFERENCES menu_variants(id) ON DELETE CASCADE,
+    addon_id integer REFERENCES menu_addons(id) ON DELETE CASCADE,
+    inventory_item_id bigint NOT NULL REFERENCES inventory_items(id) ON DELETE CASCADE,
+    quantity numeric(12,3) NOT NULL CHECK (quantity > 0),
+    created_at timestamptz NOT NULL DEFAULT now(),
+    CHECK ((variant_id IS NOT NULL AND addon_id IS NULL) OR (variant_id IS NULL AND addon_id IS NOT NULL))
+  );
+  CREATE UNIQUE INDEX IF NOT EXISTS recipe_lines_variant_supply_idx ON recipe_lines (variant_id, inventory_item_id) WHERE variant_id IS NOT NULL;
+  CREATE UNIQUE INDEX IF NOT EXISTS recipe_lines_addon_supply_idx ON recipe_lines (addon_id, inventory_item_id) WHERE addon_id IS NOT NULL;
+  CREATE TABLE IF NOT EXISTS order_item_addons (
+    id bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+    order_item_id bigint NOT NULL REFERENCES order_items(id) ON DELETE CASCADE,
+    addon_id integer NOT NULL REFERENCES menu_addons(id),
+    grams integer NOT NULL CHECK (grams > 0)
+  );
+  CREATE INDEX IF NOT EXISTS order_item_addons_by_item ON order_item_addons (order_item_id);
   CREATE TABLE IF NOT EXISTS menu_categories (
     id integer GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
     kind text NOT NULL CHECK (kind IN ('menu_category', 'craft_base', 'addon_section', 'product_type')),
@@ -1158,6 +1176,7 @@ app.post('/api/table/:tableCode/orders', async (req, res) => {
       const variant = byId.get(item.id);
       let addonExtra = 0;
       let addonsSummary = '';
+      const addonGrams = new Map();
       if (Array.isArray(item.addonSelections) && item.addonSelections.length > 0) {
         const gramsById = new Map();
         for (const sel of item.addonSelections.slice(0, 40)) {
@@ -1168,6 +1187,7 @@ app.post('/api/table/:tableCode/orders', async (req, res) => {
           const addon = addonsById.get(id);
           addonExtra += Math.round(addon.price * (grams / addonServingGrams(addon)));
           summaryParts.push(`${addon.name} (${grams}g)`);
+          addonGrams.set(id, grams);
         }
         addonsSummary = summaryParts.join(', ');
       } else {
@@ -1178,15 +1198,23 @@ app.post('/api/table/:tableCode/orders', async (req, res) => {
         addonsSummary = [...counts.entries()]
           .map(([id, n]) => {
             const addon = addonsById.get(id);
-            return `${addon.name} (${n * addonServingGrams(addon)}g)`;
+            const grams = n * addonServingGrams(addon);
+            addonGrams.set(id, grams);
+            return `${addon.name} (${grams}g)`;
           })
           .join(', ');
       }
-      await client.query(
+      const { rows: [createdItem] } = await client.query(
         `INSERT INTO order_items(order_id, item_name, portion_size, quantity, unit_price_minor, variant_id, meal_group, addons_summary)
-         VALUES ($1, $2, $3, $4, $5, $6, $7, $8)`,
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8) RETURNING id`,
         [order.id, variant.name, variant.size, item.quantity, variant.price + addonExtra, variant.id, item.mealGroup ?? null, addonsSummary]
       );
+      for (const [addonId, grams] of addonGrams.entries()) {
+        await client.query(
+          'INSERT INTO order_item_addons(order_item_id, addon_id, grams) VALUES ($1, $2, $3)',
+          [createdItem.id, addonId, grams]
+        );
+      }
     }
     return table.current_qr_token;
   });
@@ -1406,6 +1434,7 @@ app.post('/api/kitchen/orders/:id', requireRole('kitchen'), async (req, res) => 
           [inv?.id ?? null, line.variant_id, -line.quantity, `Kitchen order #${order.id}`, req.staff.username]
         );
       }
+      await deductRecipeSupplies(client, order.id, req.staff.username);
       await client.query('UPDATE orders SET started_at = clock_timestamp() WHERE id = $1', [order.id]);
     }
 
@@ -3324,6 +3353,208 @@ app.patch('/api/administration/reviews/:id', requireRole('administration'), asyn
   const { rowCount } = await db.query('UPDATE customer_reviews SET status = $2 WHERE id = $1', [req.params.id, status]);
   if (!rowCount) fail(404, 'Review not found.');
   emitStaff('administration');
+  res.sendStatus(204);
+});
+
+/* ---------------- Recipes: raw supply usage per dish / ingredient ---------------- */
+
+const RECIPE_ROLES = ['admin', 'administration'];
+
+function round3(value) {
+  return Math.round(value * 1000) / 1000;
+}
+
+// Deducts raw supplies for every dish and craft ingredient on an order, inside the caller's transaction.
+// Never blocks the kitchen: if a supply runs short it deducts what is left and records the shortfall.
+async function deductRecipeSupplies(client, orderId, staffUsername) {
+  const { rows: items } = await client.query(
+    'SELECT id, variant_id, quantity FROM order_items WHERE order_id = $1 ORDER BY id',
+    [orderId]
+  );
+  if (!items.length) return [];
+
+  const itemById = new Map(items.map(i => [String(i.id), i]));
+  const variantIds = [...new Set(items.filter(i => i.variant_id != null).map(i => i.variant_id))];
+  const { rows: variantLines } = variantIds.length
+    ? await client.query(
+        'SELECT variant_id, inventory_item_id, quantity FROM recipe_lines WHERE variant_id = ANY($1::int[])',
+        [variantIds]
+      )
+    : { rows: [] };
+  const { rows: selections } = await client.query(
+    `SELECT s.order_item_id, s.addon_id, s.grams, a.name, a.section
+     FROM order_item_addons s
+     JOIN menu_addons a ON a.id = s.addon_id
+     WHERE s.order_item_id = ANY($1::bigint[])`,
+    [items.map(i => String(i.id))]
+  );
+  const addonIds = [...new Set(selections.map(s => s.addon_id))];
+  const { rows: addonLines } = addonIds.length
+    ? await client.query(
+        'SELECT addon_id, inventory_item_id, quantity FROM recipe_lines WHERE addon_id = ANY($1::int[])',
+        [addonIds]
+      )
+    : { rows: [] };
+
+  const need = new Map();
+  const addNeed = (supplyId, amount) => {
+    const key = String(supplyId);
+    need.set(key, (need.get(key) ?? 0) + amount);
+  };
+  for (const item of items) {
+    for (const line of variantLines) {
+      if (line.variant_id === item.variant_id) addNeed(line.inventory_item_id, Number(line.quantity) * item.quantity);
+    }
+  }
+  for (const sel of selections) {
+    const item = itemById.get(String(sel.order_item_id));
+    if (!item) continue;
+    const servings = sel.grams / addonServingGrams({ name: sel.name, section: sel.section });
+    for (const line of addonLines) {
+      if (line.addon_id === sel.addon_id) addNeed(line.inventory_item_id, Number(line.quantity) * servings * item.quantity);
+    }
+  }
+  if (!need.size) return [];
+
+  const supplyIds = [...need.keys()].sort((a, b) => Number(a) - Number(b));
+  const { rows: supplies } = await client.query(
+    `SELECT id, name, unit, storage_quantity
+     FROM inventory_items
+     WHERE id = ANY($1::bigint[]) AND variant_id IS NULL AND deleted_at IS NULL
+     ORDER BY id FOR UPDATE`,
+    [supplyIds]
+  );
+
+  const results = [];
+  for (const supply of supplies) {
+    const needed = round3(need.get(String(supply.id)) ?? 0);
+    if (needed <= 0) continue;
+    const available = Number(supply.storage_quantity);
+    const deducted = round3(Math.min(available, needed));
+    const short = round3(needed - deducted);
+    if (deducted > 0) {
+      await client.query(
+        'UPDATE inventory_items SET storage_quantity = storage_quantity - $2, updated_at = now() WHERE id = $1',
+        [supply.id, deducted]
+      );
+    }
+    const reason = `Order #${orderId} recipe usage${short > 0 ? ` — short by ${short} ${supply.unit}` : ''}`;
+    await client.query(
+      `INSERT INTO stock_movements(inventory_item_id, variant_id, movement_type, storage_delta, kitchen_delta, reason, performed_by, acknowledged_at)
+       VALUES ($1, NULL, 'order_deduction', $2, 0, $3, $4, now())`,
+      [supply.id, -deducted, reason, staffUsername]
+    );
+    results.push({ supplyId: String(supply.id), name: supply.name, unit: supply.unit, deducted, short });
+  }
+  return results;
+}
+
+app.get('/api/recipes', requireRole(...RECIPE_ROLES), async (_, res) => {
+  res.set('Cache-Control', 'no-store');
+  const [dishRes, addonRes, supplyRes, lineRes] = await Promise.all([
+    db.query(
+      `SELECT id, item_key, category, name, size, craft_base, active
+       FROM menu_variants
+       WHERE deleted_at IS NULL
+       ORDER BY (craft_base IS NOT NULL), category, name, id`
+    ),
+    db.query(
+      `SELECT id, name, section, active
+       FROM menu_addons
+       WHERE deleted_at IS NULL
+       ORDER BY section, sort_order, id`
+    ),
+    db.query(
+      `SELECT id, name, sku, product_type, unit, storage_quantity, reorder_level
+       FROM inventory_items
+       WHERE variant_id IS NULL AND deleted_at IS NULL
+       ORDER BY product_type, name, id`
+    ),
+    db.query(
+      `SELECT r.id, r.variant_id, r.addon_id, r.inventory_item_id, r.quantity, i.name AS supply_name, i.unit, i.deleted_at
+       FROM recipe_lines r
+       JOIN inventory_items i ON i.id = r.inventory_item_id
+       ORDER BY r.id`
+    )
+  ]);
+  res.json({
+    dishes: dishRes.rows,
+    addons: addonRes.rows.map(a => ({ ...a, servingGrams: addonServingGrams(a) })),
+    supplies: supplyRes.rows.map(s => ({
+      id: String(s.id),
+      name: s.name,
+      sku: s.sku,
+      product_type: s.product_type,
+      unit: s.unit,
+      storage_quantity: Number(s.storage_quantity),
+      reorder_level: Number(s.reorder_level)
+    })),
+    lines: lineRes.rows.map(r => ({
+      id: String(r.id),
+      variantId: r.variant_id,
+      addonId: r.addon_id,
+      inventoryItemId: String(r.inventory_item_id),
+      supplyName: r.supply_name,
+      unit: r.unit,
+      quantity: Number(r.quantity),
+      archived: Boolean(r.deleted_at)
+    }))
+  });
+});
+
+async function replaceRecipe(kind, targetId, rawLines) {
+  if (!Array.isArray(rawLines) || rawLines.length > 30) {
+    fail(400, 'Provide up to 30 recipe lines.');
+  }
+  const seen = new Set();
+  const lines = rawLines.map(line => {
+    const supplyId = String(line?.inventoryItemId ?? '');
+    const qty = round3(Number(line?.quantity));
+    if (!/^\d+$/.test(supplyId) || !Number.isFinite(qty) || qty <= 0 || qty > 100000) {
+      fail(400, 'Each recipe line needs a supply and a quantity greater than zero.');
+    }
+    if (seen.has(supplyId)) fail(400, 'Each supply can appear only once per recipe.');
+    seen.add(supplyId);
+    return { supplyId, qty };
+  });
+
+  await transaction(async client => {
+    const { rowCount } = await client.query(
+      kind === 'variant'
+        ? 'SELECT 1 FROM menu_variants WHERE id = $1 AND deleted_at IS NULL'
+        : 'SELECT 1 FROM menu_addons WHERE id = $1 AND deleted_at IS NULL',
+      [targetId]
+    );
+    if (!rowCount) fail(404, kind === 'variant' ? 'Dish not found.' : 'Ingredient not found.');
+    if (lines.length) {
+      const { rows } = await client.query(
+        'SELECT id FROM inventory_items WHERE id = ANY($1::bigint[]) AND variant_id IS NULL AND deleted_at IS NULL',
+        [lines.map(l => l.supplyId)]
+      );
+      if (rows.length !== lines.length) fail(404, 'A selected supply does not exist or is archived.');
+    }
+    const column = kind === 'variant' ? 'variant_id' : 'addon_id';
+    await client.query(`DELETE FROM recipe_lines WHERE ${column} = $1`, [targetId]);
+    for (const line of lines) {
+      await client.query(
+        `INSERT INTO recipe_lines(${column}, inventory_item_id, quantity) VALUES ($1, $2, $3)`,
+        [targetId, line.supplyId, line.qty]
+      );
+    }
+  });
+  emitStaff('admin');
+  emitStaff('administration');
+}
+
+app.put('/api/recipes/variant/:id', requireRole(...RECIPE_ROLES), async (req, res) => {
+  if (!/^\d+$/.test(req.params.id)) fail(400, 'Invalid dish id.');
+  await replaceRecipe('variant', Number(req.params.id), req.body?.lines);
+  res.sendStatus(204);
+});
+
+app.put('/api/recipes/addon/:id', requireRole(...RECIPE_ROLES), async (req, res) => {
+  if (!/^\d+$/.test(req.params.id)) fail(400, 'Invalid ingredient id.');
+  await replaceRecipe('addon', Number(req.params.id), req.body?.lines);
   res.sendStatus(204);
 });
 

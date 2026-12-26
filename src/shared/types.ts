@@ -415,6 +415,52 @@ export type AdministrationOverview = {
   reviews: ReviewRow[];
 };
 
+export type RecipeDish = {
+  id: number;
+  item_key: string;
+  category: string;
+  name: string;
+  size: string;
+  craft_base: string | null;
+  active: boolean;
+};
+
+export type RecipeAddon = {
+  id: number;
+  name: string;
+  section: string;
+  active: boolean;
+  servingGrams: number;
+};
+
+export type RecipeSupply = {
+  id: string;
+  name: string;
+  sku: string;
+  product_type: string;
+  unit: string;
+  storage_quantity: number;
+  reorder_level: number;
+};
+
+export type RecipeLine = {
+  id: string;
+  variantId: number | null;
+  addonId: number | null;
+  inventoryItemId: string;
+  supplyName: string;
+  unit: string;
+  quantity: number;
+  archived: boolean;
+};
+
+export type RecipeOverview = {
+  dishes: RecipeDish[];
+  addons: RecipeAddon[];
+  supplies: RecipeSupply[];
+  lines: RecipeLine[];
+};
+
 export type SessionBillItem = {
   id: string;
   name: string;

@@ -28,6 +28,10 @@ Requires Node.js 22+, PostgreSQL, and a database named `dinecraft`.
 | `admin` | `admin` | `admin123` |
 | `administration` | `director` | `director123` |
 
+## Recipes & automatic stock use
+
+Open **Admin → Recipes** (`/admin/recipes`) or **Administration → Recipes** and give each dish, craft base and craft ingredient a recipe: the raw supplies it uses (for example `150 g` of Chicken Breast per portion; ingredients are per serving). When the kitchen presses **Start preparation**, the supplies are deducted from storage automatically and logged as `order_deduction` in the stock movements. If a supply runs short, the kitchen is never blocked: what is left is deducted and the shortfall is recorded and flagged for Administration.
+
 ## Change the menu photos
 
 Place your photos in `public/`, then edit `public/menu-images.json`:
