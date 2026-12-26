@@ -92,6 +92,31 @@ export type TablePayment = {
   created_at: string;
 };
 
+export type TaxMode = 'tax_free' | 'exclusive' | 'inclusive';
+
+export type BillingSettings = {
+  taxMode: TaxMode;
+  taxLabel: string;
+  taxRatePct: number;
+  serviceLabel: string;
+  serviceChargePct: number;
+  coverFeeMinor: number;
+};
+
+export type SessionBilling = {
+  subtotalMinor: number;
+  taxMode: TaxMode;
+  taxLabel: string;
+  taxRatePct: number;
+  taxMinor: number;
+  serviceLabel: string;
+  serviceChargePct: number;
+  serviceMinor: number;
+  coverFeeMinor: number;
+  discountMinor: number;
+  billingOverride: boolean;
+};
+
 export type TableState = {
   label: string;
   qrSlug: string;
@@ -105,6 +130,7 @@ export type TableState = {
   totalMinor: number;
   paidMinor: number;
   balanceMinor: number;
+  billing?: SessionBilling;
   orders: TableOrder[];
   payments: TablePayment[];
 };
@@ -178,6 +204,7 @@ export type CashierTable = {
   totalMinor: number;
   paidMinor: number;
   balanceMinor: number;
+  billing?: SessionBilling | null;
   totalOrders: number;
   openOrders: number;
   items: {
@@ -405,11 +432,24 @@ export type AdministrationOverview = {
   }[];
   profitAndLoss: {
     revenueMinor: number;
+    taxCollectedMinor?: number;
+    netRevenueMinor?: number;
     cogsMinor: number;
     wasteCostMinor: number;
     grossProfitMinor: number;
     grossMarginPct: number;
   };
+  billingSettings?: BillingSettings;
+  openSessions?: {
+    sessionId: string;
+    tableLabel: string;
+    openedAt: string;
+    paymentConfirmedAt: string | null;
+    totalMinor: number;
+    paidMinor: number;
+    balanceMinor: number;
+    billing: SessionBilling;
+  }[];
   attendance: AttendanceRow[];
   staff: { id: string; name: string; username: string; role: StaffRole; active: boolean }[];
   reviews: ReviewRow[];
@@ -500,6 +540,7 @@ export type SessionBillDetails = {
   totalMinor: number;
   paidMinor: number;
   balanceMinor: number;
+  billing?: SessionBilling;
   orders: SessionBillOrder[];
   payments: SessionBillPayment[];
 };

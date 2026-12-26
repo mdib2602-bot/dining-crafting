@@ -1193,4 +1193,108 @@ describe('DineCraft Approved QR & Dining Session Acceptance Tests', () => {
     assert.equal((await startOrder(third.orderId)).status, 204);
     assert.equal(await storageOf(chicken.id), 9.15);
   });
+
+  test('AT-22: Administration editable Tax, Service Charge, Cover Fee, Tax-Free mode, and per-session exemptions', async () => {
+    const dirToken = await login('director', 'director123');
+    const cashierToken = await login('cashier', 'cashier123');
+    const adminToken = await login('admin', 'admin123');
+    const kitchenToken = await login('kitchen', 'kitchen123');
+
+    // Record closed session history before changing tax so we verify closed bills never mutate retroactively
+    const beforeHist = (await api('/api/cashier/history', { token: cashierToken })).data;
+    assert.ok(beforeHist.length > 0);
+    const closedSnap = beforeHist[0];
+
+    // Role enforcement on global billing settings
+    assert.equal((await api('/api/administration/billing-settings', {
+      method: 'PUT', token: adminToken, body: { taxMode: 'exclusive', taxRatePct: 10 }
+    })).status, 403);
+    assert.equal((await api('/api/administration/billing-settings', {
+      method: 'PUT', token: cashierToken, body: { taxMode: 'exclusive', taxRatePct: 10 }
+    })).status, 403);
+
+    // Administration sets +10% KDV (exclusive), +5% Service charge, +20.00 TRY cover fee (2000 minor)
+    const setRes = await api('/api/administration/billing-settings', {
+      method: 'PUT',
+      token: dirToken,
+      body: {
+        taxMode: 'exclusive',
+        taxLabel: 'KDV',
+        taxRatePct: 10,
+        serviceLabel: 'Service charge',
+        serviceChargePct: 5,
+        coverFeeMinor: 2000
+      }
+    });
+    assert.equal(setRes.status, 200);
+    assert.equal(setRes.data.billingSettings.taxMode, 'exclusive');
+    assert.equal(setRes.data.billingSettings.taxRatePct, 10);
+
+    // Closed historical session total remains unchanged
+    const afterHist = (await api('/api/cashier/history', { token: cashierToken })).data;
+    assert.equal(afterHist.find(h => h.sessionId === closedSnap.sessionId).totalMinor, closedSnap.totalMinor);
+
+    // Open an order on Table 03
+    const t3Qr = (await api('/api/ipad/table-03')).data.currentQrToken;
+    const t3Before = (await api(`/api/table/${t3Qr}`)).data;
+    const menuItem = (await api('/api/menu')).data.find(m => m.stock >= 5 && m.price > 0);
+    assert.ok(menuItem);
+    assert.equal((await api(`/api/table/${t3Qr}/orders`, {
+      method: 'POST',
+      body: { sessionId: t3Before.session, requestId: randomUUID(), items: [{ id: menuItem.id, quantity: 2 }] }
+    })).status, 204);
+
+    const t3State = (await api(`/api/table/${t3Qr}`)).data;
+    const sub = t3State.billing.subtotalMinor;
+    const expectedTax = Math.round(sub * 0.10);
+    const expectedSvc = Math.round(sub * 0.05);
+    assert.equal(t3State.billing.taxMode, 'exclusive');
+    assert.equal(t3State.billing.taxMinor, expectedTax);
+    assert.equal(t3State.billing.serviceMinor, expectedSvc);
+    assert.equal(t3State.billing.coverFeeMinor, 2000);
+    assert.equal(t3State.totalMinor, sub + expectedTax + expectedSvc + 2000);
+
+    // Cashier & detailed bill endpoint see the exact same tax + fee breakdown
+    const cashierT3 = (await api('/api/cashier/tables', { token: cashierToken })).data.find(t => t.qrSlug === 'table-03');
+    assert.equal(cashierT3.totalMinor, t3State.totalMinor);
+    assert.equal(cashierT3.billing.taxMinor, expectedTax);
+
+    const billDetails = (await api(`/api/staff/sessions/${t3State.session}`, { token: dirToken })).data;
+    assert.equal(billDetails.totalMinor, t3State.totalMinor);
+    assert.equal(billDetails.billing.taxMinor, expectedTax);
+
+    // Switch global tax to INCLUSIVE (10% KDV included in menu prices, 0% service, 0 cover) -> open non-overridden session updates
+    assert.equal((await api('/api/administration/billing-settings', {
+      method: 'PUT',
+      token: dirToken,
+      body: { taxMode: 'inclusive', taxLabel: 'KDV', taxRatePct: 10, serviceChargePct: 0, coverFeeMinor: 0 }
+    })).status, 200);
+    const t3Incl = (await api(`/api/table/${t3Qr}`)).data;
+    assert.equal(t3Incl.totalMinor, sub);
+    assert.equal(t3Incl.billing.taxMinor, Math.round(sub - sub / 1.1));
+
+    // Per-session Tax-Free + 10.00 TRY discount override (allowed for administration & cashier, blocked for kitchen)
+    assert.equal((await api(`/api/staff/sessions/${t3State.session}/billing`, {
+      method: 'PATCH', token: kitchenToken, body: { taxMode: 'tax_free' }
+    })).status, 403);
+    assert.equal((await api(`/api/staff/sessions/${t3State.session}/billing`, {
+      method: 'PATCH', token: cashierToken, body: { taxMode: 'tax_free', discountMinor: 1000 }
+    })).status, 204);
+
+    const t3Exempt = (await api(`/api/table/${t3Qr}`)).data;
+    assert.equal(t3Exempt.billing.taxMode, 'tax_free');
+    assert.equal(t3Exempt.billing.taxMinor, 0);
+    assert.equal(t3Exempt.billing.discountMinor, 1000);
+    assert.equal(t3Exempt.billing.billingOverride, true);
+    assert.equal(t3Exempt.totalMinor, Math.max(0, sub - 1000));
+
+    // Switch restaurant globally back to Tax-Free (0%)
+    const freeRes = await api('/api/administration/billing-settings', {
+      method: 'PUT',
+      token: dirToken,
+      body: { taxMode: 'tax_free', taxLabel: 'KDV', taxRatePct: 0, serviceChargePct: 0, coverFeeMinor: 0 }
+    });
+    assert.equal(freeRes.status, 200);
+    assert.equal(freeRes.data.billingSettings.taxMode, 'tax_free');
+  });
 });

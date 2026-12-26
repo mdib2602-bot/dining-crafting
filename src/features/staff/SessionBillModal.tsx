@@ -150,6 +150,61 @@ export function SessionBillModal({ bill, loading, error, onClose }: Props) {
               </article>
             </div>
 
+            {bill.billing && bill.billing.subtotalMinor > 0 && (
+              <div
+                style={{
+                  border: '1px solid rgba(255,255,255,0.12)',
+                  borderRadius: 14,
+                  padding: 14,
+                  background: 'rgba(255,255,255,0.02)'
+                }}
+              >
+                <p className="eyebrow" style={{ marginBottom: 8 }}>
+                  TAX &amp; BILL SUMMARY
+                </p>
+                <ul className="line-list">
+                  <li className="line-row">
+                    <span>Items subtotal</span>
+                    <strong>{money(bill.billing.subtotalMinor)}</strong>
+                  </li>
+                  <li className="line-row">
+                    <span>
+                      {bill.billing.taxMode === 'tax_free' || bill.billing.taxRatePct <= 0
+                        ? 'Tax (Tax-Free · 0%)'
+                        : bill.billing.taxMode === 'exclusive'
+                          ? `+ ${bill.billing.taxLabel} (${bill.billing.taxRatePct}%)`
+                          : `Includes ${bill.billing.taxLabel} (${bill.billing.taxRatePct}%)`}
+                    </span>
+                    <strong>{money(bill.billing.taxMinor)}</strong>
+                  </li>
+                  {bill.billing.serviceMinor > 0 && (
+                    <li className="line-row">
+                      <span>
+                        + {bill.billing.serviceLabel} ({bill.billing.serviceChargePct}%)
+                      </span>
+                      <strong>{money(bill.billing.serviceMinor)}</strong>
+                    </li>
+                  )}
+                  {bill.billing.coverFeeMinor > 0 && (
+                    <li className="line-row">
+                      <span>+ Table / cover fee</span>
+                      <strong>{money(bill.billing.coverFeeMinor)}</strong>
+                    </li>
+                  )}
+                  {bill.billing.discountMinor > 0 && (
+                    <li className="line-row">
+                      <span>Discount</span>
+                      <strong>-{money(bill.billing.discountMinor)}</strong>
+                    </li>
+                  )}
+                  <li className="line-row">
+                    <strong>Total billed</strong>
+                    <strong>{money(bill.totalMinor)}</strong>
+                  </li>
+                </ul>
+              </div>
+            )}
+
             <div>
               <p className="eyebrow" style={{ marginBottom: 8 }}>
                 ORDERS ({bill.orders.length})

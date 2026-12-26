@@ -7,11 +7,12 @@ import type { AdministrationOverview, CategoryConfig, InventoryItem, ReviewRow }
 import { SessionBillModal, useSessionBillModal } from '../staff/SessionBillModal';
 import { RecipeEditor } from '../staff/RecipeEditor';
 import { StaffLayout } from '../staff/StaffLayout';
+import { TaxBillingPanel, formatBillingSummaryBadge } from './TaxBillingPanel';
 
 const DEFAULT_UNITS = ['kg', 'g', 'liters', 'pcs', 'boxes', 'packs'];
 
 function AdministrationConsole({ token }: { token: string }) {
-  const [tab, setTab] = useState<'inventory' | 'recipes' | 'consumption' | 'pnl' | 'attendance' | 'reviews'>('inventory');
+  const [tab, setTab] = useState<'inventory' | 'recipes' | 'consumption' | 'pnl' | 'tax' | 'attendance' | 'reviews'>('inventory');
   const [data, setData] = useState<AdministrationOverview | null>(null);
   const [error, setError] = useState('');
   const [notice, setNotice] = useState('');
@@ -452,6 +453,9 @@ function AdministrationConsole({ token }: { token: string }) {
         </button>
         <button type="button" aria-pressed={tab === 'pnl'} onClick={() => setTab('pnl')}>
           Order History & Profit/Loss
+        </button>
+        <button type="button" aria-pressed={tab === 'tax'} onClick={() => setTab('tax')}>
+          Tax & Billing ({formatBillingSummaryBadge(data?.billingSettings)})
         </button>
         <button type="button" aria-pressed={tab === 'attendance'} onClick={() => setTab('attendance')}>
           Attendance
@@ -1057,12 +1061,38 @@ function AdministrationConsole({ token }: { token: string }) {
             </div>
           </article>
         </div>
+      ) : tab === 'tax' ? (
+        <TaxBillingPanel
+          token={token}
+          settings={
+            data.billingSettings ?? {
+              taxMode: 'tax_free',
+              taxLabel: 'KDV',
+              taxRatePct: 0,
+              serviceLabel: 'Service charge',
+              serviceChargePct: 0,
+              coverFeeMinor: 0
+            }
+          }
+          openSessions={data.openSessions ?? []}
+          onSaved={async msg => {
+            if (msg) setNotice(msg);
+            await loadOverview();
+          }}
+          onError={msg => setError(msg)}
+        />
       ) : tab === 'pnl' ? (
         <div className="stack">
           <div className="kpi-row">
             <article className="kpi-card">
               <p className="eyebrow">REVENUE (COLLECTED)</p>
               <strong>{money(data.profitAndLoss.revenueMinor)}</strong>
+              {(data.profitAndLoss.taxCollectedMinor ?? 0) > 0 && (
+                <div className="muted small">
+                  Tax collected: {money(data.profitAndLoss.taxCollectedMinor ?? 0)} · Net:{' '}
+                  {money(data.profitAndLoss.netRevenueMinor ?? data.profitAndLoss.revenueMinor)}
+                </div>
+              )}
             </article>
             <article className="kpi-card">
               <p className="eyebrow">COST OF GOODS (COGS)</p>
@@ -1081,8 +1111,15 @@ function AdministrationConsole({ token }: { token: string }) {
           </div>
 
           <article className="panel-card">
-            <p className="eyebrow">ORDER HISTORY</p>
-            <h2>Completed & paid dining sessions</h2>
+            <div className="catalog-head">
+              <div>
+                <p className="eyebrow">ORDER HISTORY</p>
+                <h2>Completed & paid dining sessions</h2>
+              </div>
+              <button type="button" className="ghost-btn" onClick={() => setTab('tax')}>
+                Tax &amp; Billing: {formatBillingSummaryBadge(data.billingSettings)}
+              </button>
+            </div>
             <div className="table-wrap">
               <table>
                 <thead>

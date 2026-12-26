@@ -185,6 +185,44 @@ export function OrdersView({
                   </div>
                 ))
               )}
+              {table.billing && table.billing.subtotalMinor > 0 && (
+                <>
+                  <div className="cx-bill-row">
+                    <span>Items subtotal</span>
+                    <strong>{money(table.billing.subtotalMinor)}</strong>
+                  </div>
+                  <div className="cx-bill-row">
+                    <span>
+                      {table.billing.taxMode === 'tax_free' || table.billing.taxRatePct <= 0
+                        ? 'Tax (Tax-Free · 0%)'
+                        : table.billing.taxMode === 'exclusive'
+                          ? `+ ${table.billing.taxLabel} (${table.billing.taxRatePct}%)`
+                          : `Includes ${table.billing.taxLabel} (${table.billing.taxRatePct}%)`}
+                    </span>
+                    <strong>{money(table.billing.taxMinor)}</strong>
+                  </div>
+                  {table.billing.serviceMinor > 0 && (
+                    <div className="cx-bill-row">
+                      <span>
+                        + {table.billing.serviceLabel} ({table.billing.serviceChargePct}%)
+                      </span>
+                      <strong>{money(table.billing.serviceMinor)}</strong>
+                    </div>
+                  )}
+                  {table.billing.coverFeeMinor > 0 && (
+                    <div className="cx-bill-row">
+                      <span>+ Table / cover fee</span>
+                      <strong>{money(table.billing.coverFeeMinor)}</strong>
+                    </div>
+                  )}
+                  {table.billing.discountMinor > 0 && (
+                    <div className="cx-bill-row">
+                      <span>Discount</span>
+                      <strong>-{money(table.billing.discountMinor)}</strong>
+                    </div>
+                  )}
+                </>
+              )}
               <div className="cx-bill-totals">
                 <div>
                   <span>Total billed</span>

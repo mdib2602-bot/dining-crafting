@@ -33,10 +33,10 @@ function CashierConsole({ token }: { token: string }) {
       setHistory(histRows);
       setWaitlist(waitRows);
       setPayAmount(prev => {
-        const next = { ...prev };
+        const next: Record<string, string> = {};
         for (const t of rows) {
-          if (t.session && next[t.qrSlug] === undefined) {
-            next[t.qrSlug] = (t.balanceMinor / 100).toFixed(2);
+          if (t.session) {
+            next[t.qrSlug] = prev[t.qrSlug] ?? (t.balanceMinor / 100).toFixed(2);
           }
         }
         return next;
@@ -154,6 +154,29 @@ function CashierConsole({ token }: { token: string }) {
     }
   }
 
+  async function updateTableTax(table: CashierTable, body: Record<string, unknown>) {
+    if (!table.session) return;
+    setBusySlug(table.qrSlug);
+    setError('');
+    try {
+      await apiFetch<void>(`/api/staff/sessions/${table.session}/billing`, {
+        method: 'PATCH',
+        token,
+        body
+      });
+      const updated = await apiFetch<CashierTable[]>('/api/cashier/tables', { token });
+      setTables(updated);
+      const fresh = updated.find(t => t.qrSlug === table.qrSlug);
+      if (fresh) {
+        setPayAmount(prev => ({ ...prev, [table.qrSlug]: (fresh.balanceMinor / 100).toFixed(2) }));
+      }
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Could not update session tax.');
+    } finally {
+      setBusySlug(null);
+    }
+  }
+
   const billRequests = tables.filter(t => t.session && t.billRequestedAt);
 
   return (
@@ -251,7 +274,70 @@ function CashierConsole({ token }: { token: string }) {
                           <strong>{money(item.quantity * item.unitPriceMinor)}</strong>
                         </li>
                       ))}
+                      {table.billing && table.billing.subtotalMinor > 0 && (
+                        <>
+                          <li className="line-row">
+                            <span className="muted small">Subtotal</span>
+                            <strong>{money(table.billing.subtotalMinor)}</strong>
+                          </li>
+                          <li className="line-row">
+                            <span className="muted small">
+                              {table.billing.taxMode === 'tax_free' || table.billing.taxRatePct <= 0
+                                ? 'Tax (Tax-Free · 0%)'
+                                : table.billing.taxMode === 'exclusive'
+                                  ? `+ ${table.billing.taxLabel} (${table.billing.taxRatePct}%)`
+                                  : `Includes ${table.billing.taxLabel} (${table.billing.taxRatePct}%)`}
+                            </span>
+                            <strong>{money(table.billing.taxMinor)}</strong>
+                          </li>
+                          {table.billing.serviceMinor > 0 && (
+                            <li className="line-row">
+                              <span className="muted small">
+                                + {table.billing.serviceLabel} ({table.billing.serviceChargePct}%)
+                              </span>
+                              <strong>{money(table.billing.serviceMinor)}</strong>
+                            </li>
+                          )}
+                          {table.billing.coverFeeMinor > 0 && (
+                            <li className="line-row">
+                              <span className="muted small">+ Table / cover fee</span>
+                              <strong>{money(table.billing.coverFeeMinor)}</strong>
+                            </li>
+                          )}
+                          {table.billing.discountMinor > 0 && (
+                            <li className="line-row">
+                              <span className="muted small">Discount</span>
+                              <strong>-{money(table.billing.discountMinor)}</strong>
+                            </li>
+                          )}
+                        </>
+                      )}
                     </ul>
+                    {table.billing && !table.paymentConfirmedAt && (
+                      <div className="inline-actions" style={{ marginTop: 8 }}>
+                        {table.billing.taxMode !== 'tax_free' && table.billing.taxRatePct > 0 ? (
+                          <button
+                            type="button"
+                            className="ghost-btn"
+                            disabled={busySlug === table.qrSlug}
+                            onClick={() => void updateTableTax(table, { taxMode: 'tax_free' })}
+                          >
+                            Make Tax-Free
+                          </button>
+                        ) : (
+                          table.billing.billingOverride && (
+                            <button
+                              type="button"
+                              className="ghost-btn"
+                              disabled={busySlug === table.qrSlug}
+                              onClick={() => void updateTableTax(table, { resetToDefault: true })}
+                            >
+                              Restore Restaurant Tax
+                            </button>
+                          )
+                        )}
+                      </div>
+                    )}
                   </details>
                 )}
 

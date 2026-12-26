@@ -63,6 +63,62 @@ const SCHEMA_COLUMNS_SQL = `
     grams integer NOT NULL CHECK (grams > 0)
   );
   CREATE INDEX IF NOT EXISTS order_item_addons_by_item ON order_item_addons (order_item_id);
+  ALTER TABLE dining_sessions ADD COLUMN IF NOT EXISTS tax_mode text NOT NULL DEFAULT 'tax_free';
+  ALTER TABLE dining_sessions ADD COLUMN IF NOT EXISTS tax_label text NOT NULL DEFAULT 'KDV';
+  ALTER TABLE dining_sessions ADD COLUMN IF NOT EXISTS tax_rate_pct numeric(6,2) NOT NULL DEFAULT 0;
+  ALTER TABLE dining_sessions ADD COLUMN IF NOT EXISTS service_label text NOT NULL DEFAULT 'Service charge';
+  ALTER TABLE dining_sessions ADD COLUMN IF NOT EXISTS service_charge_pct numeric(6,2) NOT NULL DEFAULT 0;
+  ALTER TABLE dining_sessions ADD COLUMN IF NOT EXISTS cover_fee_minor integer NOT NULL DEFAULT 0;
+  ALTER TABLE dining_sessions ADD COLUMN IF NOT EXISTS discount_minor integer NOT NULL DEFAULT 0;
+  ALTER TABLE dining_sessions ADD COLUMN IF NOT EXISTS billing_override boolean NOT NULL DEFAULT false;
+  CREATE OR REPLACE VIEW session_bill_totals AS
+  SELECT s.id AS session_id,
+         (CASE
+            WHEN sub.subtotal_minor <= 0 THEN 0
+            ELSE GREATEST(0, sub.subtotal_minor + calc.added_tax_minor + calc.service_minor + calc.eff_cover_minor - GREATEST(0, s.discount_minor))
+          END)::numeric AS total_minor,
+         pay.paid_minor::numeric AS paid_minor,
+         sub.subtotal_minor,
+         calc.tax_minor,
+         calc.service_minor,
+         calc.eff_cover_minor AS cover_fee_minor,
+         (CASE
+            WHEN sub.subtotal_minor <= 0 THEN 0
+            ELSE LEAST(GREATEST(0, s.discount_minor)::bigint, sub.subtotal_minor + calc.added_tax_minor + calc.service_minor + calc.eff_cover_minor)
+          END) AS discount_minor
+  FROM dining_sessions s
+  CROSS JOIN LATERAL (
+    SELECT COALESCE(SUM(i.quantity::bigint * i.unit_price_minor), 0)::bigint AS subtotal_minor
+    FROM orders o
+    JOIN order_items i ON i.order_id = o.id
+    WHERE o.session_id = s.id
+  ) sub
+  CROSS JOIN LATERAL (
+    SELECT COALESCE(SUM(p.amount_minor), 0)::bigint AS paid_minor
+    FROM payments p
+    WHERE p.session_id = s.id
+  ) pay
+  CROSS JOIN LATERAL (
+    SELECT
+      (CASE
+         WHEN sub.subtotal_minor <= 0 OR s.tax_mode = 'tax_free' OR s.tax_rate_pct <= 0 THEN 0
+         WHEN s.tax_mode = 'exclusive' THEN ROUND(sub.subtotal_minor * s.tax_rate_pct / 100.0)
+         WHEN s.tax_mode = 'inclusive' THEN ROUND(sub.subtotal_minor - (sub.subtotal_minor / (1.0 + s.tax_rate_pct / 100.0)))
+         ELSE 0
+       END)::bigint AS tax_minor,
+      (CASE
+         WHEN sub.subtotal_minor <= 0 OR s.tax_mode <> 'exclusive' OR s.tax_rate_pct <= 0 THEN 0
+         ELSE ROUND(sub.subtotal_minor * s.tax_rate_pct / 100.0)
+       END)::bigint AS added_tax_minor,
+      (CASE
+         WHEN sub.subtotal_minor <= 0 OR s.service_charge_pct <= 0 THEN 0
+         ELSE ROUND(sub.subtotal_minor * s.service_charge_pct / 100.0)
+       END)::bigint AS service_minor,
+      (CASE
+         WHEN sub.subtotal_minor <= 0 THEN 0
+         ELSE GREATEST(0, s.cover_fee_minor)
+       END)::bigint AS eff_cover_minor
+  ) calc;
   CREATE TABLE IF NOT EXISTS menu_categories (
     id integer GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
     kind text NOT NULL CHECK (kind IN ('menu_category', 'craft_base', 'addon_section', 'product_type')),
@@ -503,9 +559,63 @@ async function getActiveTaxonomySet(kind) {
   return new Set(rows.map(r => r.key));
 }
 
+const DEFAULT_BILLING_SETTINGS = {
+  taxMode: 'tax_free',
+  taxLabel: 'KDV',
+  taxRatePct: 0,
+  serviceLabel: 'Service charge',
+  serviceChargePct: 0,
+  coverFeeMinor: 0
+};
+
+function normalizeBillingSettings(raw) {
+  const src = raw && typeof raw === 'object' ? raw : {};
+  const taxMode = ['tax_free', 'exclusive', 'inclusive'].includes(src.taxMode) ? src.taxMode : 'tax_free';
+  const taxLabel = typeof src.taxLabel === 'string' && src.taxLabel.trim()
+    ? src.taxLabel.trim().slice(0, 32)
+    : 'KDV';
+  const rateNum = Number(src.taxRatePct);
+  const taxRatePct = Number.isFinite(rateNum) && rateNum >= 0 && rateNum <= 100
+    ? Math.round(rateNum * 100) / 100
+    : 0;
+  const serviceLabel = typeof src.serviceLabel === 'string' && src.serviceLabel.trim()
+    ? src.serviceLabel.trim().slice(0, 32)
+    : 'Service charge';
+  const svcNum = Number(src.serviceChargePct);
+  const serviceChargePct = Number.isFinite(svcNum) && svcNum >= 0 && svcNum <= 50
+    ? Math.round(svcNum * 100) / 100
+    : 0;
+  const coverNum = Number(src.coverFeeMinor);
+  const coverFeeMinor = Number.isFinite(coverNum) && coverNum >= 0 && coverNum <= 1_000_000
+    ? Math.round(coverNum)
+    : 0;
+  return { taxMode, taxLabel, taxRatePct, serviceLabel, serviceChargePct, coverFeeMinor };
+}
+
+async function getBillingSettings(queryable = db) {
+  const { rows: [row] } = await queryable.query("SELECT value FROM app_settings WHERE key = 'billing_settings'");
+  return normalizeBillingSettings(row?.value ?? DEFAULT_BILLING_SETTINGS);
+}
+
+function mapSessionBilling(row) {
+  return {
+    subtotalMinor: Number(row.subtotal_minor ?? 0),
+    taxMode: row.tax_mode ?? 'tax_free',
+    taxLabel: row.tax_label ?? 'KDV',
+    taxRatePct: Number(row.tax_rate_pct ?? 0),
+    taxMinor: Number(row.tax_minor ?? 0),
+    serviceLabel: row.service_label ?? 'Service charge',
+    serviceChargePct: Number(row.service_charge_pct ?? 0),
+    serviceMinor: Number(row.service_minor ?? 0),
+    coverFeeMinor: Number(row.eff_cover_fee_minor ?? 0),
+    discountMinor: Number(row.eff_discount_minor ?? 0),
+    billingOverride: Boolean(row.billing_override)
+  };
+}
+
 async function loadCustomerConfigFromDb() {
   const [settingsRes, taxRows] = await Promise.all([
-    db.query("SELECT key, value FROM app_settings WHERE key IN ('menu_images', 'top_dishes')"),
+    db.query("SELECT key, value FROM app_settings WHERE key IN ('menu_images', 'top_dishes', 'billing_settings')"),
     getTaxonomyRows()
   ]);
   const byKey = Object.fromEntries(settingsRes.rows.map(r => [r.key, r.value]));
@@ -516,6 +626,7 @@ async function loadCustomerConfigFromDb() {
   return {
     images,
     topDishKeys,
+    billingSettings: normalizeBillingSettings(byKey.billing_settings ?? DEFAULT_BILLING_SETTINGS),
     categories: taxRows.filter(r => r.kind === 'menu_category'),
     craftStyles: taxRows.filter(r => r.kind === 'craft_base'),
     addonSections: taxRows.filter(r => r.kind === 'addon_section')
@@ -975,8 +1086,14 @@ app.get('/api/table/:tableCode', async (req, res) => {
   const { rows: [table] } = await db.query(
     `SELECT t.id, t.label, t.qr_slug, t.current_qr_token, t.active,
             s.id AS session, s.opened_at, s.bill_requested_at, s.bill_request_note, s.payment_confirmed_at,
+            s.tax_mode, s.tax_label, s.tax_rate_pct, s.service_label, s.service_charge_pct, s.billing_override,
             COALESCE(b.total_minor, 0)::bigint AS total_minor,
-            COALESCE(b.paid_minor, 0)::bigint AS paid_minor
+            COALESCE(b.paid_minor, 0)::bigint AS paid_minor,
+            COALESCE(b.subtotal_minor, 0)::bigint AS subtotal_minor,
+            COALESCE(b.tax_minor, 0)::bigint AS tax_minor,
+            COALESCE(b.service_minor, 0)::bigint AS service_minor,
+            COALESCE(b.cover_fee_minor, 0)::bigint AS eff_cover_fee_minor,
+            COALESCE(b.discount_minor, 0)::bigint AS eff_discount_minor
      FROM dining_tables t
      LEFT JOIN dining_sessions s ON s.table_id = t.id AND s.closed_at IS NULL
      LEFT JOIN session_bill_totals b ON b.session_id = s.id
@@ -1035,6 +1152,7 @@ app.get('/api/table/:tableCode', async (req, res) => {
 
   const totalMinor = Number(table.total_minor ?? 0);
   const paidMinor = Number(table.paid_minor ?? 0);
+  const defaultBilling = table.session ? null : await getBillingSettings();
 
   res.json({
     label: table.label,
@@ -1049,6 +1167,21 @@ app.get('/api/table/:tableCode', async (req, res) => {
     totalMinor,
     paidMinor,
     balanceMinor: Math.max(0, totalMinor - paidMinor),
+    billing: table.session
+      ? mapSessionBilling(table)
+      : {
+          subtotalMinor: 0,
+          taxMode: defaultBilling.taxMode,
+          taxLabel: defaultBilling.taxLabel,
+          taxRatePct: defaultBilling.taxRatePct,
+          taxMinor: 0,
+          serviceLabel: defaultBilling.serviceLabel,
+          serviceChargePct: defaultBilling.serviceChargePct,
+          serviceMinor: 0,
+          coverFeeMinor: 0,
+          discountMinor: 0,
+          billingOverride: false
+        },
     orders,
     payments
   });
@@ -1128,9 +1261,22 @@ app.post('/api/table/:tableCode/orders', async (req, res) => {
       if (sessionId != null) {
         fail(409, 'This dining session has ended.');
       }
+      const billingCfg = await getBillingSettings(client);
       const { rows: [newSession] } = await client.query(
-        'INSERT INTO dining_sessions(table_id, qr_token) VALUES ($1, $2) RETURNING id, payment_confirmed_at',
-        [table.id, table.current_qr_token]
+        `INSERT INTO dining_sessions(
+           table_id, qr_token, tax_mode, tax_label, tax_rate_pct, service_label, service_charge_pct, cover_fee_minor
+         ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
+         RETURNING id, payment_confirmed_at`,
+        [
+          table.id,
+          table.current_qr_token,
+          billingCfg.taxMode,
+          billingCfg.taxLabel,
+          billingCfg.taxRatePct,
+          billingCfg.serviceLabel,
+          billingCfg.serviceChargePct,
+          billingCfg.coverFeeMinor
+        ]
       );
       session = newSession;
     }
@@ -1636,8 +1782,14 @@ app.get('/api/cashier/tables', requireRole('cashier'), async (_, res) => {
   const { rows: tables } = await db.query(
     `SELECT t.id, t.label, t.qr_slug, t.current_qr_token, t.assigned_party, t.qr_rotated_at,
             s.id AS session, s.opened_at, s.bill_requested_at, s.bill_request_note, s.payment_confirmed_at,
+            s.tax_mode, s.tax_label, s.tax_rate_pct, s.service_label, s.service_charge_pct, s.billing_override,
             COALESCE(b.total_minor, 0)::bigint AS total_minor,
-            COALESCE(b.paid_minor, 0)::bigint AS paid_minor
+            COALESCE(b.paid_minor, 0)::bigint AS paid_minor,
+            COALESCE(b.subtotal_minor, 0)::bigint AS subtotal_minor,
+            COALESCE(b.tax_minor, 0)::bigint AS tax_minor,
+            COALESCE(b.service_minor, 0)::bigint AS service_minor,
+            COALESCE(b.cover_fee_minor, 0)::bigint AS eff_cover_fee_minor,
+            COALESCE(b.discount_minor, 0)::bigint AS eff_discount_minor
      FROM dining_tables t
      LEFT JOIN dining_sessions s ON s.table_id = t.id AND s.closed_at IS NULL
      LEFT JOIN session_bill_totals b ON b.session_id = s.id
@@ -1731,6 +1883,7 @@ app.get('/api/cashier/tables', requireRole('cashier'), async (_, res) => {
       totalMinor,
       paidMinor,
       balanceMinor: Math.max(0, totalMinor - paidMinor),
+      billing: sid ? mapSessionBilling(t) : null,
       totalOrders: stats.totalOrders,
       openOrders: stats.openOrders,
       items: sid ? (itemsBySession.get(sid) ?? []) : [],
@@ -1929,8 +2082,14 @@ app.get('/api/staff/sessions/:id', requireRole('administration', 'cashier'), asy
 
   const { rows: [sessionRow] } = await db.query(
     `SELECT s.id AS session_id, t.label AS table_label, s.opened_at, s.closed_at,
+            s.tax_mode, s.tax_label, s.tax_rate_pct, s.service_label, s.service_charge_pct, s.billing_override,
             COALESCE(b.total_minor, 0)::bigint AS total_minor,
-            COALESCE(b.paid_minor, 0)::bigint AS paid_minor
+            COALESCE(b.paid_minor, 0)::bigint AS paid_minor,
+            COALESCE(b.subtotal_minor, 0)::bigint AS subtotal_minor,
+            COALESCE(b.tax_minor, 0)::bigint AS tax_minor,
+            COALESCE(b.service_minor, 0)::bigint AS service_minor,
+            COALESCE(b.cover_fee_minor, 0)::bigint AS eff_cover_fee_minor,
+            COALESCE(b.discount_minor, 0)::bigint AS eff_discount_minor
      FROM dining_sessions s
      JOIN dining_tables t ON t.id = s.table_id
      LEFT JOIN session_bill_totals b ON b.session_id = s.id
@@ -1998,6 +2157,7 @@ app.get('/api/staff/sessions/:id', requireRole('administration', 'cashier'), asy
     totalMinor,
     paidMinor,
     balanceMinor: totalMinor - paidMinor,
+    billing: mapSessionBilling(sessionRow),
     orders: orderRows.map(o => {
       const items = itemsByOrder.get(String(o.id)) ?? [];
       return {
@@ -2942,7 +3102,7 @@ app.post('/api/admin/staff/:id/restore', requireRole('admin'), async (req, res) 
 /* ---------------- Administration Endpoints ---------------- */
 
 app.get('/api/administration/overview', requireRole('administration'), async (_, res) => {
-  const [invRes, archivedInvRes, allTaxonomies, movRes, consRes, revSummaryRes, attRes, staffRes, revRes, histRes, pnlRes] = await Promise.all([
+  const [invRes, archivedInvRes, allTaxonomies, movRes, consRes, revSummaryRes, attRes, staffRes, revRes, histRes, pnlRes, billingSettings, openSesRes] = await Promise.all([
     db.query(
       `SELECT i.id, i.name, i.sku, i.product_type, i.unit, i.storage_quantity, i.reorder_level, i.variant_id, i.updated_at,
               NULL::int AS kitchen_stock, NULL::text AS category, NULL::text AS size
@@ -2984,7 +3144,7 @@ app.get('/api/administration/overview', requireRole('administration'), async (_,
     db.query(
       `SELECT COUNT(DISTINCT o.id)::int AS total_orders,
               COALESCE((SELECT SUM(amount_minor) FROM payments), 0)::bigint AS collected_minor,
-              COALESCE((SELECT SUM(quantity::bigint * unit_price_minor) FROM order_items), 0)::bigint AS billed_minor
+              COALESCE((SELECT SUM(total_minor) FROM session_bill_totals), 0)::bigint AS billed_minor
        FROM orders o`
     ),
     db.query(
@@ -3021,16 +3181,38 @@ app.get('/api/administration/overview', requireRole('administration'), async (_,
     db.query(
       `SELECT
          COALESCE((SELECT SUM(amount_minor) FROM payments), 0)::bigint AS revenue_minor,
+         COALESCE((SELECT SUM(b.tax_minor)
+                   FROM session_bill_totals b
+                   JOIN dining_sessions s ON s.id = b.session_id
+                   WHERE s.closed_at IS NOT NULL OR s.payment_confirmed_at IS NOT NULL), 0)::bigint AS tax_collected_minor,
          COALESCE((SELECT SUM(oi.quantity::bigint * COALESCE(mv.unit_cost_minor, 0))
                    FROM order_items oi LEFT JOIN menu_variants mv ON mv.id = oi.variant_id), 0)::bigint AS cogs_minor,
          COALESCE((SELECT SUM(ABS(m.storage_delta + m.kitchen_delta)::bigint * COALESCE(mv.unit_cost_minor, 0))
                    FROM stock_movements m LEFT JOIN menu_variants mv ON mv.id = m.variant_id
                    WHERE m.movement_type = 'waste'), 0)::bigint AS waste_cost_minor`
+    ),
+    getBillingSettings(),
+    db.query(
+      `SELECT s.id AS session_id, t.label AS table_label, s.opened_at, s.payment_confirmed_at,
+              s.tax_mode, s.tax_label, s.tax_rate_pct, s.service_label, s.service_charge_pct, s.billing_override,
+              COALESCE(b.total_minor, 0)::bigint AS total_minor,
+              COALESCE(b.paid_minor, 0)::bigint AS paid_minor,
+              COALESCE(b.subtotal_minor, 0)::bigint AS subtotal_minor,
+              COALESCE(b.tax_minor, 0)::bigint AS tax_minor,
+              COALESCE(b.service_minor, 0)::bigint AS service_minor,
+              COALESCE(b.cover_fee_minor, 0)::bigint AS eff_cover_fee_minor,
+              COALESCE(b.discount_minor, 0)::bigint AS eff_discount_minor
+       FROM dining_sessions s
+       JOIN dining_tables t ON t.id = s.table_id
+       LEFT JOIN session_bill_totals b ON b.session_id = s.id
+       WHERE s.closed_at IS NULL
+       ORDER BY s.id DESC`
     )
   ]);
 
   const pnlRow = pnlRes.rows[0] ?? {};
   const revenueMinor = Number(pnlRow.revenue_minor ?? 0);
+  const taxCollectedMinor = Number(pnlRow.tax_collected_minor ?? 0);
   const cogsMinor = Number(pnlRow.cogs_minor ?? 0);
   const wasteCostMinor = Number(pnlRow.waste_cost_minor ?? 0);
   const grossProfitMinor = revenueMinor - cogsMinor - wasteCostMinor;
@@ -3090,15 +3272,179 @@ app.get('/api/administration/overview', requireRole('administration'), async (_,
     })),
     profitAndLoss: {
       revenueMinor,
+      taxCollectedMinor,
+      netRevenueMinor: Math.max(0, revenueMinor - taxCollectedMinor),
       cogsMinor,
       wasteCostMinor,
       grossProfitMinor,
       grossMarginPct
     },
+    billingSettings,
+    openSessions: openSesRes.rows.map(r => ({
+      sessionId: String(r.session_id),
+      tableLabel: r.table_label,
+      openedAt: r.opened_at,
+      paymentConfirmedAt: r.payment_confirmed_at,
+      totalMinor: Number(r.total_minor),
+      paidMinor: Number(r.paid_minor),
+      balanceMinor: Math.max(0, Number(r.total_minor) - Number(r.paid_minor)),
+      billing: mapSessionBilling(r)
+    })),
     attendance: attRes.rows.map(r => ({ ...r, id: String(r.id), staff_id: String(r.staff_id) })),
     staff: staffRes.rows.map(r => ({ ...r, id: String(r.id) })),
     reviews: revRes.rows.map(r => ({ ...r, id: String(r.id) }))
   });
+});
+
+app.put('/api/administration/billing-settings', requireRole('administration'), async (req, res) => {
+  const body = req.body ?? {};
+  if (!['tax_free', 'exclusive', 'inclusive'].includes(body.taxMode)) {
+    fail(400, 'Choose a valid tax mode: tax_free, exclusive, or inclusive.');
+  }
+  const rateNum = Number(body.taxRatePct);
+  const svcNum = Number(body.serviceChargePct ?? 0);
+  const coverNum = Number(body.coverFeeMinor ?? 0);
+  if (
+    !Number.isFinite(rateNum) || rateNum < 0 || rateNum > 100
+    || !Number.isFinite(svcNum) || svcNum < 0 || svcNum > 50
+    || !Number.isInteger(coverNum) || coverNum < 0 || coverNum > 1_000_000
+  ) {
+    fail(400, 'Enter valid tax rate (0–100%), service charge (0–50%), and cover fee.');
+  }
+  const next = normalizeBillingSettings({
+    taxMode: body.taxMode,
+    taxLabel: body.taxLabel,
+    taxRatePct: rateNum,
+    serviceLabel: body.serviceLabel,
+    serviceChargePct: svcNum,
+    coverFeeMinor: coverNum
+  });
+  const applyToOpen = body.applyToOpenSessions !== false;
+
+  const affectedTokens = await transaction(async client => {
+    await client.query(
+      `INSERT INTO app_settings(key, value, updated_at)
+       VALUES ('billing_settings', $1::jsonb, now())
+       ON CONFLICT (key) DO UPDATE SET value = $1::jsonb, updated_at = now()`,
+      [JSON.stringify(next)]
+    );
+    if (!applyToOpen) return [];
+    const { rows } = await client.query(
+      `UPDATE dining_sessions s
+       SET tax_mode = $1,
+           tax_label = $2,
+           tax_rate_pct = $3,
+           service_label = $4,
+           service_charge_pct = $5,
+           cover_fee_minor = $6
+       FROM dining_tables t
+       WHERE t.id = s.table_id
+         AND s.closed_at IS NULL
+         AND s.payment_confirmed_at IS NULL
+         AND s.billing_override = false
+       RETURNING t.current_qr_token`,
+      [next.taxMode, next.taxLabel, next.taxRatePct, next.serviceLabel, next.serviceChargePct, next.coverFeeMinor]
+    );
+    return rows.map(r => r.current_qr_token);
+  });
+
+  emitMenuChanged();
+  for (const tok of affectedTokens) emitTable(tok);
+  emitStaff('administration');
+  emitStaff('cashier');
+  res.json({ billingSettings: next });
+});
+
+app.patch('/api/staff/sessions/:id/billing', requireRole('administration', 'cashier'), async (req, res) => {
+  if (!/^\d+$/.test(req.params.id)) fail(400, 'Invalid dining session id.');
+  const { taxMode, taxRatePct, waiveService, discountMinor, resetToDefault } = req.body ?? {};
+
+  const qrToken = await transaction(async client => {
+    const { rows: [session] } = await client.query(
+      `SELECT s.*, t.current_qr_token
+       FROM dining_sessions s
+       JOIN dining_tables t ON t.id = s.table_id
+       WHERE s.id = $1 FOR UPDATE OF s`,
+      [Number(req.params.id)]
+    );
+    if (!session) fail(404, 'Dining session not found.');
+    if (session.closed_at || session.payment_confirmed_at) {
+      fail(409, 'Cannot change tax or discount after payment is confirmed or session is closed.');
+    }
+
+    const globalCfg = await getBillingSettings(client);
+    if (resetToDefault === true) {
+      await client.query(
+        `UPDATE dining_sessions
+         SET tax_mode = $2,
+             tax_label = $3,
+             tax_rate_pct = $4,
+             service_label = $5,
+             service_charge_pct = $6,
+             cover_fee_minor = $7,
+             discount_minor = 0,
+             billing_override = false
+         WHERE id = $1`,
+        [
+          session.id,
+          globalCfg.taxMode,
+          globalCfg.taxLabel,
+          globalCfg.taxRatePct,
+          globalCfg.serviceLabel,
+          globalCfg.serviceChargePct,
+          globalCfg.coverFeeMinor
+        ]
+      );
+      return session.current_qr_token;
+    }
+
+    let nextMode = session.tax_mode;
+    let nextRate = Number(session.tax_rate_pct);
+    let nextTaxLabel = session.tax_label;
+    if (taxMode !== undefined) {
+      if (!['tax_free', 'exclusive', 'inclusive'].includes(taxMode)) fail(400, 'Invalid tax mode.');
+      nextMode = taxMode;
+      if (taxMode !== 'tax_free' && nextRate <= 0 && taxRatePct === undefined) {
+        nextRate = globalCfg.taxRatePct > 0 ? globalCfg.taxRatePct : 10;
+        nextTaxLabel = globalCfg.taxLabel;
+      }
+    }
+    if (taxRatePct !== undefined) {
+      const r = Number(taxRatePct);
+      if (!Number.isFinite(r) || r < 0 || r > 100) fail(400, 'Invalid tax rate.');
+      nextRate = Math.round(r * 100) / 100;
+    }
+
+    let nextSvcPct = Number(session.service_charge_pct);
+    if (waiveService === true) nextSvcPct = 0;
+    else if (waiveService === false) nextSvcPct = globalCfg.serviceChargePct;
+
+    let nextDiscount = Number(session.discount_minor);
+    if (discountMinor !== undefined) {
+      if (!Number.isInteger(discountMinor) || discountMinor < 0 || discountMinor > 100_000_000) {
+        fail(400, 'Enter a valid non-negative discount amount.');
+      }
+      nextDiscount = discountMinor;
+    }
+
+    await client.query(
+      `UPDATE dining_sessions
+       SET tax_mode = $2,
+           tax_label = $3,
+           tax_rate_pct = $4,
+           service_charge_pct = $5,
+           discount_minor = $6,
+           billing_override = true
+       WHERE id = $1`,
+      [session.id, nextMode, nextTaxLabel, nextRate, nextSvcPct, nextDiscount]
+    );
+    return session.current_qr_token;
+  });
+
+  emitTable(qrToken);
+  emitStaff('cashier');
+  emitStaff('administration');
+  res.sendStatus(204);
 });
 
 app.post('/api/administration/product-types', requireRole('administration'), async (req, res) => {
