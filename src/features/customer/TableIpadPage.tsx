@@ -84,7 +84,7 @@ export function TableIpadPage({ tableSlug, onNavigate }: { tableSlug: string; on
 
       <main className="cx-content cx-ipad-wrap">
         <article className="cx-card cx-ipad-card">
-          <p className="cx-eyebrow cx-ipad-eyebrow">TABLE IPAD QR STAND</p>
+          <p className="cx-eyebrow cx-ipad-eyebrow">TABLE CONCIERGE · QR STAND</p>
           <h1>{state?.label ?? tableSlug}</h1>
           <p className="cx-muted">
             Scan with your phone camera (works on 5G, 4G, 3G, or Wi-Fi) to open the menu and order to your shared table bill.

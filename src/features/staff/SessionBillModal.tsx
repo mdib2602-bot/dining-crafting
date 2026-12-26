@@ -78,7 +78,7 @@ export function SessionBillModal({ bill, loading, error, onClose }: Props) {
         position: 'fixed',
         inset: 0,
         zIndex: 1000,
-        background: 'rgba(0, 0, 0, 0.78)',
+        background: 'rgba(10, 7, 5, 0.82)',
         backdropFilter: 'blur(6px)',
         display: 'flex',
         alignItems: 'center',
@@ -153,10 +153,10 @@ export function SessionBillModal({ bill, loading, error, onClose }: Props) {
             {bill.billing && bill.billing.subtotalMinor > 0 && (
               <div
                 style={{
-                  border: '1px solid rgba(255,255,255,0.12)',
+                  border: '1px solid rgba(212, 175, 99, 0.22)',
                   borderRadius: 14,
                   padding: 14,
-                  background: 'rgba(255,255,255,0.02)'
+                  background: 'rgba(201, 164, 92, 0.04)'
                 }}
               >
                 <p className="eyebrow" style={{ marginBottom: 8 }}>
@@ -217,10 +217,10 @@ export function SessionBillModal({ bill, loading, error, onClose }: Props) {
                     <div
                       key={order.id}
                       style={{
-                        border: '1px solid rgba(255,255,255,0.12)',
+                        border: '1px solid rgba(212, 175, 99, 0.22)',
                         borderRadius: 14,
                         padding: 14,
-                        background: 'rgba(255,255,255,0.02)'
+                        background: 'rgba(201, 164, 92, 0.04)'
                       }}
                     >
                       <div

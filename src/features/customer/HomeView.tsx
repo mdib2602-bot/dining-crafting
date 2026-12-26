@@ -73,7 +73,7 @@ export function HomeView({ tableLabel, images, dishes, categoryMeta = CATEGORY_M
 
       <div className="cx-actions">
         <button type="button" className="cx-action-card is-featured" onClick={() => go('/craft')}>
-          <span className="cx-featured-pill">Signature · Build Your Own</span>
+          <span className="cx-featured-pill">Chef&apos;s Atelier · Build Your Own</span>
           <span className="cx-action-thumb" style={backgroundStyle(images.categories?.Pizza ?? heroImage)} />
           <span className="cx-action-text">
             <strong>Craft Your Meal</strong>
@@ -207,17 +207,17 @@ export function HomeView({ tableLabel, images, dishes, categoryMeta = CATEGORY_M
         </div>
         <div className="cx-steps">
           <div className="cx-step-card">
-            <span className="cx-step-num">1</span>
+            <span className="cx-step-num">01</span>
             <strong>Pick a plate</strong>
             <small>Choose from five sections of freshly made dishes.</small>
           </div>
           <div className="cx-step-card">
-            <span className="cx-step-num">2</span>
+            <span className="cx-step-num">02</span>
             <strong>Make it yours</strong>
             <small>Select size and ingredients. Price and nutrition update live.</small>
           </div>
           <div className="cx-step-card">
-            <span className="cx-step-num">3</span>
+            <span className="cx-step-num">03</span>
             <strong>Share one bill</strong>
             <small>Everyone at the table orders from their own phone.</small>
           </div>
