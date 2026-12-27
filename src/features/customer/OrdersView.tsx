@@ -15,6 +15,7 @@ type Props = {
   allOrdersReady: boolean;
   onDelete: (orderId: string) => void;
   onRequestBill: (note: string, scope?: 'shared' | 'individual', cancel?: boolean) => void;
+  onCallWaiter: (kind: string, note?: string) => void;
   onApplePay: () => void;
   onSubmitReview: (review: Review) => Promise<boolean>;
   go: (path: string) => void;
@@ -50,6 +51,22 @@ function OrderCard({
       <p className="cx-muted small">
         Placed {formatDateTime(order.placed_at)} · Est. {order.estimate_minutes} min · {status.clock}
       </p>
+      {order.kitchen_note && (
+        <div
+          className="small"
+          style={{
+            marginTop: 6,
+            padding: '7px 10px',
+            borderRadius: 10,
+            background: '#fdf3dc',
+            border: '1px solid rgba(180, 128, 30, 0.35)',
+            color: '#5c410d',
+            fontWeight: 600
+          }}
+        >
+          Chef note: {order.kitchen_note}
+        </div>
+      )}
       <ul className="cx-order-items">
         {order.items.map(item => (
           <li key={item.id}>
@@ -85,6 +102,7 @@ export function OrdersView({
   allOrdersReady,
   onDelete,
   onRequestBill,
+  onCallWaiter,
   onApplePay,
   onSubmitReview,
   go
@@ -357,18 +375,26 @@ export function OrdersView({
                   {myIndividualReq ? (
                     <div className="cx-banner ok">
                       <div>
-                        Your individual bill ({money(myIndividualReq.amountMinor)}) was sent to the cashier on{' '}
-                        {formatDateTime(myIndividualReq.createdAt)}.
+                        {myIndividualReq.settledAt ? (
+                          <strong>Paid / Settled ✓ ({money(myIndividualReq.amountMinor)})</strong>
+                        ) : (
+                          <>
+                            Your individual bill ({money(myIndividualReq.amountMinor)}) was sent to the cashier on{' '}
+                            {formatDateTime(myIndividualReq.createdAt)}.
+                          </>
+                        )}
                       </div>
-                      <button
-                        type="button"
-                        className="cx-ghost"
-                        style={{ marginTop: 8 }}
-                        disabled={busy}
-                        onClick={() => onRequestBill('', 'individual', true)}
-                      >
-                        Cancel my bill request
-                      </button>
+                      {!myIndividualReq.settledAt && (
+                        <button
+                          type="button"
+                          className="cx-ghost"
+                          style={{ marginTop: 8 }}
+                          disabled={busy}
+                          onClick={() => onRequestBill('', 'individual', true)}
+                        >
+                          Cancel my bill request
+                        </button>
+                      )}
                     </div>
                   ) : (
                     <>
@@ -407,6 +433,39 @@ export function OrdersView({
                       Online payment settles the bill, closes the dining session without cashier confirmation, and renews the table QR automatically.
                     </p>
                   )}
+                </div>
+              )}
+            </div>
+
+            <div className="cx-card">
+              <div className="cx-card-head">
+                <h2>Call Waiter</h2>
+                <span className="cx-optional">Table service</span>
+              </div>
+              <p className="cx-muted small" style={{ marginBottom: 10 }}>
+                Need something at your table? Tap a button below and our staff will be right over.
+              </p>
+              <div style={{ display: 'flex', flexWrap: 'wrap', gap: 8 }}>
+                {['Water', 'Cutlery & Napkins', 'Waiter Assistance'].map(kind => (
+                  <button
+                    key={kind}
+                    type="button"
+                    className="cx-ghost"
+                    style={{ width: 'auto', padding: '8px 14px' }}
+                    disabled={busy}
+                    onClick={() => onCallWaiter(kind)}
+                  >
+                    {kind}
+                  </button>
+                ))}
+              </div>
+              {(table.serviceRequests?.length ?? 0) > 0 && (
+                <div className="cx-banner ok" style={{ marginTop: 10 }}>
+                  {table.serviceRequests!.map(sr => (
+                    <div key={sr.id} className="small">
+                      <strong>{sr.kind}</strong> requested · {formatDateTime(sr.createdAt)}
+                    </div>
+                  ))}
                 </div>
               )}
             </div>

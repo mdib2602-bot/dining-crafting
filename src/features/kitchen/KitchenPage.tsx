@@ -1,12 +1,51 @@
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { io } from 'socket.io-client';
 import { apiFetch } from '../../shared/api';
 import { formatDateTime, timing } from '../../shared/format';
 import type { AvailabilityOverview, KitchenOrder, KitchenSuppliesOverview, KitchenSupply } from '../../shared/types';
 import { StaffLayout } from '../staff/StaffLayout';
 
+type StationFilter = 'all' | 'oven' | 'grill' | 'cold' | 'bar';
+
+function itemMatchesStation(item: KitchenOrder['items'][number], station: StationFilter): boolean {
+  if (station === 'all') return true;
+  const name = item.name.toLowerCase();
+  if (station === 'bar') return /cola|sprite|fanta|gazoz|pellegrino|lemonade|tea|juice|cooler|drink|water/.test(name);
+  if (station === 'oven') return /pizza|pide|flatbread|focaccia|lahmacun|kunefe/.test(name) || item.craftBase === 'pizza' || item.craftBase === 'pide-flatbread';
+  if (station === 'cold') return /salad|burrata|baba|carpaccio|hummus|tiramisu|cheesecake|brulee|baklava|fondant/.test(name) || item.craftBase === 'salad-bowl';
+  return !itemMatchesStation(item, 'bar') && !itemMatchesStation(item, 'cold') && !itemMatchesStation(item, 'oven');
+}
+
+function playNewOrderChime() {
+  try {
+    const AudioCtx = window.AudioContext || (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
+    if (!AudioCtx) return;
+    const ctx = new AudioCtx();
+    const nowT = ctx.currentTime;
+    const beep = (freq: number, start: number, dur: number) => {
+      const osc = ctx.createOscillator();
+      const gain = ctx.createGain();
+      osc.type = 'sine';
+      osc.frequency.setValueAtTime(freq, nowT + start);
+      gain.gain.setValueAtTime(0.08, nowT + start);
+      gain.gain.exponentialRampToValueAtTime(0.001, nowT + start + dur);
+      osc.connect(gain);
+      gain.connect(ctx.destination);
+      osc.start(nowT + start);
+      osc.stop(nowT + start + dur);
+    };
+    beep(660, 0, 0.16);
+    beep(880, 0.16, 0.24);
+  } catch {
+    // ignore autoplay restriction
+  }
+}
+
 function KitchenConsole({ token }: { token: string }) {
   const [tab, setTab] = useState<'queue' | 'stock' | 'storage'>('queue');
+  const [station, setStation] = useState<StationFilter>('all');
+  const [soundEnabled, setSoundEnabled] = useState(true);
+  const seenOrderIdsRef = useRef<Set<string> | null>(null);
   const [orders, setOrders] = useState<KitchenOrder[]>([]);
   const [availability, setAvailability] = useState<AvailabilityOverview | null>(null);
   const [suppliesData, setSuppliesData] = useState<KitchenSuppliesOverview | null>(null);
@@ -31,12 +70,18 @@ function KitchenConsole({ token }: { token: string }) {
         apiFetch<KitchenSuppliesOverview>('/api/kitchen/supplies', { token }).catch(() => null)
       ]);
       setOrders(rows);
+      const nextIds = new Set(rows.map(r => String(r.id)));
+      if (seenOrderIdsRef.current !== null && soundEnabled) {
+        const hasNew = rows.some(r => !r.ready_at && !seenOrderIdsRef.current!.has(String(r.id)));
+        if (hasNew) playNewOrderChime();
+      }
+      seenOrderIdsRef.current = nextIds;
       if (avail) setAvailability(avail);
       if (supplies) setSuppliesData(supplies);
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Failed to load kitchen queue.');
     }
-  }, [token]);
+  }, [token, soundEnabled]);
 
   useEffect(() => {
     void loadOrders();
@@ -215,6 +260,32 @@ function KitchenConsole({ token }: { token: string }) {
     });
   }, [suppliesData, supplyTypeFilter, supplySearch]);
 
+  const lowSupplies = useMemo(
+    () => (suppliesData?.supplies ?? []).filter(s => s.storage_quantity <= s.reorder_level),
+    [suppliesData]
+  );
+
+  const visibleOrders = useMemo(
+    () =>
+      orders.filter(o =>
+        station === 'all' ? true : o.items.some(item => itemMatchesStation(item, station))
+      ),
+    [orders, station]
+  );
+
+  const allDayCounts = useMemo(() => {
+    const map = new Map<string, number>();
+    for (const o of visibleOrders) {
+      if (o.ready_at) continue;
+      for (const item of o.items) {
+        if (station !== 'all' && !itemMatchesStation(item, station)) continue;
+        const label = `${item.name} (${item.size})`;
+        map.set(label, (map.get(label) ?? 0) + item.quantity);
+      }
+    }
+    return [...map.entries()].sort((a, b) => b[1] - a[1]).slice(0, 12);
+  }, [visibleOrders, station]);
+
   return (
     <>
       {error && (
@@ -244,33 +315,106 @@ function KitchenConsole({ token }: { token: string }) {
         <button type="button" aria-pressed={tab === 'storage'} onClick={() => setTab('storage')}>
           Take from Storage ({suppliesData?.supplies.length ?? 0})
         </button>
+        <button
+          type="button"
+          className="ghost-btn"
+          style={{ marginLeft: 'auto' }}
+          onClick={() => {
+            const next = !soundEnabled;
+            setSoundEnabled(next);
+            if (next) playNewOrderChime();
+          }}
+        >
+          {soundEnabled ? 'Sound On' : 'Sound Muted'}
+        </button>
       </div>
 
       {tab === 'queue' ? (
-        orders.length === 0 ? (
-          <article className="status-card">
-            <h2>No orders in the queue</h2>
-            <p className="muted">New customer table orders appear here automatically.</p>
-          </article>
-        ) : (
-          <div className="staff-grid">
-            {orders.map(order => {
-              const state = timing(order, now);
-              return (
-                <article key={order.id} className="ticket-card">
-                  <div className="ticket-head">
-                    <p className="eyebrow">
-                      {order.label} · ORDER #{order.id}
-                    </p>
-                    <span className="muted small">Placed {formatDateTime(order.placed_at)}</span>
-                  </div>
+        <div className="stack">
+          {lowSupplies.length > 0 && (
+            <div className="error-banner" role="status" style={{ borderColor: 'rgba(229, 175, 82, 0.55)', background: 'rgba(201, 164, 92, 0.14)', color: '#f3d9a4' }}>
+              <span>
+                <strong>Low raw supplies ({lowSupplies.length}):</strong>{' '}
+                {lowSupplies.slice(0, 4).map(s => `${s.name} (${s.storage_quantity} ${s.unit})`).join(', ')}
+                {lowSupplies.length > 4 ? ` +${lowSupplies.length - 4} more` : ''}
+              </span>
+              <button type="button" className="retry-btn" onClick={() => setTab('stock')}>
+                Manage Stock
+              </button>
+            </div>
+          )}
 
-                  <div className="ticket">
-                    <span className={`badge ${state.tone}`}>{state.label}</span>
-                    <strong>{state.clock}</strong>
-                  </div>
+          <div className="filters-scroll" role="group" aria-label="Filter by kitchen station" style={{ marginBottom: 0 }}>
+            {(
+              [
+                { id: 'all', label: 'All Stations' },
+                { id: 'oven', label: 'Wood Oven' },
+                { id: 'grill', label: 'Grill & Mains' },
+                { id: 'cold', label: 'Cold & Patisserie' },
+                { id: 'bar', label: 'Bar & Drinks' }
+              ] as const
+            ).map(st => (
+              <button key={st.id} type="button" aria-pressed={station === st.id} onClick={() => setStation(st.id)}>
+                {st.label}
+              </button>
+            ))}
+          </div>
 
-                  <ul className="compact-list">
+          {allDayCounts.length > 0 && (
+            <article className="panel-card" style={{ padding: '14px 18px' }}>
+              <p className="eyebrow" style={{ marginBottom: 8 }}>
+                ALL-DAY BATCH SUMMARY (ACTIVE TICKETS)
+              </p>
+              <div style={{ display: 'flex', flexWrap: 'wrap', gap: 8 }}>
+                {allDayCounts.map(([label, qty]) => (
+                  <span key={label} className="badge yellow">
+                    {qty}× {label}
+                  </span>
+                ))}
+              </div>
+            </article>
+          )}
+
+          {visibleOrders.length === 0 ? (
+            <article className="status-card">
+              <h2>No orders in this station queue</h2>
+              <p className="muted">New customer table orders appear here automatically.</p>
+            </article>
+          ) : (
+            <div className="staff-grid">
+              {visibleOrders.map(order => {
+                const state = timing(order, now);
+                return (
+                  <article key={order.id} className="ticket-card">
+                    <div className="ticket-head">
+                      <p className="eyebrow">
+                        {order.label} · ORDER #{order.id}
+                      </p>
+                      <span className="muted small">Placed {formatDateTime(order.placed_at)}</span>
+                    </div>
+
+                    <div className="ticket">
+                      <span className={`badge ${state.tone}`}>{state.label}</span>
+                      <strong>{state.clock}</strong>
+                    </div>
+
+                    {order.kitchen_note && (
+                      <div
+                        className="small"
+                        style={{
+                          padding: '8px 12px',
+                          borderRadius: 10,
+                          background: 'rgba(235, 179, 5, 0.16)',
+                          border: '1px solid rgba(235, 179, 5, 0.5)',
+                          color: '#fde68a',
+                          fontWeight: 700
+                        }}
+                      >
+                        NOTE / ALLERGY: {order.kitchen_note}
+                      </div>
+                    )}
+
+                    <ul className="compact-list">
                     {order.items.map((item, idx) => {
                       const batches = item.capacity && item.capacity > 0 ? Math.ceil(item.quantity / item.capacity) : 1;
                       const itemDuration = item.durationMinutes != null ? batches * item.durationMinutes : null;
@@ -316,7 +460,8 @@ function KitchenConsole({ token }: { token: string }) {
               );
             })}
           </div>
-        )
+          )}
+        </div>
       ) : tab === 'stock' ? (
         <div className="stack">
           <article className="panel-card">

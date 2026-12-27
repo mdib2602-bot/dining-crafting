@@ -82,6 +82,7 @@ export type TableOrder = {
   ready_at: string | null;
   completion_status: CompletionStatus | null;
   device_id?: string;
+  kitchen_note?: string;
   items: TableOrderItem[];
 };
 
@@ -90,6 +91,9 @@ export type TablePayment = {
   amount_minor: number;
   method: PaymentMethod;
   created_at: string;
+  status?: 'completed' | 'refunded';
+  refundedAt?: string | null;
+  refundReason?: string;
 };
 
 export type TaxMode = 'tax_free' | 'exclusive' | 'inclusive';
@@ -123,6 +127,49 @@ export type IndividualBillRequest = {
   amountMinor: number;
   note: string;
   createdAt: string;
+  settledAt?: string | null;
+};
+
+export type ServiceRequestRow = {
+  id: string;
+  tableId: string;
+  sessionId: string | null;
+  kind: string;
+  note: string;
+  status: 'open' | 'resolved';
+  createdAt: string;
+};
+
+export type RefundAuditRow = {
+  id: string;
+  sessionId: string;
+  tableLabel: string;
+  amountMinor: number;
+  method: PaymentMethod;
+  recordedBy: string;
+  createdAt: string;
+  refundedAt: string;
+  refundedBy: string;
+  refundReason: string;
+};
+
+export type PaymentBreakdownRow = {
+  method: PaymentMethod;
+  count: number;
+  collectedMinor: number;
+  refundCount: number;
+  refundedMinor: number;
+  netMinor: number;
+};
+
+export type CashierZReport = {
+  from: string;
+  to: string;
+  methods: PaymentBreakdownRow[];
+  totalCollectedMinor: number;
+  totalRefundedMinor: number;
+  refundCount: number;
+  netTotalMinor: number;
 };
 
 export type BillApprovalState = {
@@ -147,6 +194,7 @@ export type TableState = {
   billRequestedAt: string | null;
   billRequestNote: string;
   billApproval?: BillApprovalState;
+  serviceRequests?: ServiceRequestRow[];
   paymentConfirmedAt: string | null;
   applePay?: { enabled: boolean; demoSimulation: boolean };
   totalMinor: number;
@@ -198,6 +246,7 @@ export type KitchenOrder = {
   started_at: string | null;
   ready_at: string | null;
   completion_status: CompletionStatus | null;
+  kitchen_note?: string;
   items: {
     name: string;
     size: string;
@@ -223,6 +272,7 @@ export type CashierTable = {
   billRequestedAt: string | null;
   billRequestNote: string;
   billApproval?: BillApprovalState;
+  serviceRequests?: ServiceRequestRow[];
   paymentConfirmedAt: string | null;
   totalMinor: number;
   paidMinor: number;
@@ -246,6 +296,10 @@ export type CashierTable = {
     note: string;
     recordedBy: string;
     createdAt: string;
+    status?: 'completed' | 'refunded';
+    refundedAt?: string | null;
+    refundedBy?: string | null;
+    refundReason?: string;
   }[];
 };
 
@@ -308,6 +362,7 @@ export type InventoryItem = {
   unit: string;
   storage_quantity: number;
   reorder_level: number;
+  unit_cost_minor?: number;
   variant_id: number | null;
   kitchen_stock: number | null;
   category: Category | null;
@@ -475,9 +530,13 @@ export type AdministrationOverview = {
     taxRatePct?: number;
     totalMinor: number;
     paidMinor: number;
+    refundedMinor?: number;
+    refundCount?: number;
   }[];
   profitAndLoss: {
     revenueMinor: number;
+    refundedMinor?: number;
+    refundCount?: number;
     billedMinor?: number;
     taxCollectedMinor?: number;
     serviceCollectedMinor?: number;
@@ -487,6 +546,8 @@ export type AdministrationOverview = {
     grossProfitMinor: number;
     grossMarginPct: number;
   };
+  refunds?: RefundAuditRow[];
+  paymentBreakdown?: PaymentBreakdownRow[];
   attendanceQr?: AttendanceQrConfig;
   billingSettings?: BillingSettings;
   openSessions?: {
@@ -568,6 +629,7 @@ export type SessionBillOrder = {
   startedAt: string | null;
   readyAt: string | null;
   completionStatus: string | null;
+  kitchenNote?: string;
   orderTotalMinor: number;
   items: SessionBillItem[];
 };
@@ -579,6 +641,10 @@ export type SessionBillPayment = {
   note: string | null;
   recordedBy: string;
   createdAt: string;
+  status?: 'completed' | 'refunded';
+  refundedAt?: string | null;
+  refundedBy?: string | null;
+  refundReason?: string;
 };
 
 export type SessionBillDetails = {

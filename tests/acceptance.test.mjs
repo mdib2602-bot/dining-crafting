@@ -1554,4 +1554,184 @@ describe('DineCraft Approved QR & Dining Session Acceptance Tests', () => {
     const recipes = (await api('/api/recipes', { token: dirToken })).data;
     assert.ok(recipes.lines.length >= 100, `expected seeded recipe lines >= 100, got ${recipes.lines.length}`);
   });
+
+  test('AT-28: Real waste cost, 1-tap individual bill settlement, refund audit trail, and Z-report', async () => {
+    const dirToken = await login('director', 'director123');
+    const cashierToken = await login('cashier', 'cashier123');
+
+    // 1. Verify raw supplies have seeded unit_cost_minor > 0 and waste records real wasteCostMinor > 0
+    const overviewBefore = (await api('/api/administration/overview', { token: dirToken })).data;
+    const costedItem = overviewBefore.inventory.find(i => (i.unit_cost_minor ?? 0) > 0 && i.storage_quantity >= 2);
+    assert.ok(costedItem, 'expected a seeded raw supply with unit_cost_minor > 0 and storage_quantity >= 2');
+
+    const wasteRes = await api(`/api/administration/inventory/${costedItem.id}/movement`, {
+      method: 'POST',
+      token: dirToken,
+      body: { type: 'waste', quantity: 1, reason: 'Spoiled batch' }
+    });
+    assert.equal(wasteRes.status, 204);
+
+    const pnlAfterWaste = (await api('/api/administration/pnl', { token: dirToken })).data;
+    assert.ok(
+      pnlAfterWaste.profitAndLoss.wasteCostMinor >= costedItem.unit_cost_minor,
+      `expected wasteCostMinor >= ${costedItem.unit_cost_minor}, got ${pnlAfterWaste.profitAndLoss.wasteCostMinor}`
+    );
+
+    // 2. Reuse Table 04 from AT-25: settle the individual request via 1-tap payment with individualDeviceId
+    const tablesBefore = (await api('/api/cashier/tables', { token: cashierToken })).data;
+    const t4 = tablesBefore.find(t => t.qrSlug === 'table-04');
+    assert.ok(t4 && t4.session, 'expected Table 04 active session from AT-25');
+    const indReq = t4.billApproval?.individualRequests?.[0];
+    assert.ok(indReq, 'expected individual bill request on Table 04 from AT-25');
+    assert.ok(indReq.amountMinor > 0);
+
+    const payRes = await api('/api/cashier/tables/table-04/payments', {
+      method: 'POST',
+      token: cashierToken,
+      body: {
+        sessionId: t4.session,
+        amountMinor: indReq.amountMinor,
+        method: 'card',
+        note: 'Individual 1-tap test',
+        individualDeviceId: indReq.deviceId
+      }
+    });
+    assert.equal(payRes.status, 204);
+
+    const t4AfterPay = (await api('/api/cashier/tables', { token: cashierToken })).data.find(t => t.qrSlug === 'table-04');
+    const settledInd = t4AfterPay.billApproval.individualRequests.find(r => r.deviceId === indReq.deviceId);
+    assert.ok(settledInd?.settledAt, 'expected settledAt to be set on individual bill request');
+
+    const targetPayment = t4AfterPay.payments.find(p => p.note === 'Individual 1-tap test' || p.amountMinor === indReq.amountMinor);
+    assert.ok(targetPayment, 'expected recorded payment on Table 04');
+    const paidBeforeRefund = t4AfterPay.paidMinor;
+
+    // 3. Refund the payment and verify audit trail across session bill, P&L, overview, and Z-report
+    const refundRes = await api(`/api/staff/payments/${targetPayment.id}/refund`, {
+      method: 'POST',
+      token: cashierToken,
+      body: { reason: 'Guest changed mind' }
+    });
+    assert.equal(refundRes.status, 200);
+
+    const sessionBill = (await api(`/api/staff/sessions/${t4.session}`, { token: dirToken })).data;
+    const refundedPayRow = sessionBill.payments.find(p => p.id === targetPayment.id);
+    assert.ok(refundedPayRow, 'expected refunded payment in session bill details');
+    assert.equal(refundedPayRow.status, 'refunded');
+    assert.equal(refundedPayRow.refundedBy, 'cashier');
+    assert.equal(refundedPayRow.refundReason, 'Guest changed mind');
+    assert.equal(sessionBill.paidMinor, paidBeforeRefund - targetPayment.amountMinor);
+
+    const pnlAfterRefund = (await api('/api/administration/pnl', { token: dirToken })).data;
+    assert.ok(pnlAfterRefund.profitAndLoss.refundedMinor >= targetPayment.amountMinor);
+    assert.ok(pnlAfterRefund.profitAndLoss.refundCount >= 1);
+    const pnlAuditEntry = pnlAfterRefund.refunds.find(r => r.id === targetPayment.id);
+    assert.ok(pnlAuditEntry, 'expected refund entry in /api/administration/pnl refunds[]');
+    assert.equal(pnlAuditEntry.refundReason, 'Guest changed mind');
+    assert.equal(pnlAuditEntry.refundedBy, 'cashier');
+
+    const overviewAfterRefund = (await api('/api/administration/overview', { token: dirToken })).data;
+    assert.ok(overviewAfterRefund.profitAndLoss.refundedMinor >= targetPayment.amountMinor);
+    assert.ok(overviewAfterRefund.profitAndLoss.refundCount >= 1);
+    assert.ok(overviewAfterRefund.refunds.some(r => r.id === targetPayment.id && r.refundReason === 'Guest changed mind'));
+
+    const zReport = (await api('/api/cashier/z-report', { token: cashierToken })).data;
+    assert.ok(zReport.totalRefundedMinor >= targetPayment.amountMinor);
+    assert.ok(zReport.refundCount >= 1);
+  });
+
+  test('AT-29: Customer kitchen notes flow to Kitchen & session bill; Call Waiter flows to Cashier and resolves', async () => {
+    const kitchenToken = await login('kitchen', 'kitchen123');
+    const cashierToken = await login('cashier', 'cashier123');
+    const dirToken = await login('director', 'director123');
+
+    const qr4 = (await api('/api/ipad/table-04')).data.currentQrToken;
+    const t4State = (await api(`/api/table/${qr4}`)).data;
+    const menuItem = (await api('/api/menu')).data.find(m => !m.craft_base && m.stock >= 3);
+    assert.ok(menuItem);
+
+    const noteText = 'Nut allergy - no sesame';
+    const orderRes = await api(`/api/table/${qr4}/orders`, {
+      method: 'POST',
+      body: {
+        sessionId: t4State.session,
+        deviceId: 'dev-note-test',
+        requestId: randomUUID(),
+        kitchenNote: noteText,
+        items: [{ id: menuItem.id, quantity: 1 }]
+      }
+    });
+    assert.equal(orderRes.status, 204);
+
+    const kitchenOrders = (await api('/api/kitchen/orders', { token: kitchenToken })).data;
+    assert.ok(
+      kitchenOrders.some(o => o.qr_slug === 'table-04' && o.kitchen_note === noteText),
+      'expected kitchen order to carry kitchen_note'
+    );
+
+    const sessionBill = (await api(`/api/staff/sessions/${t4State.session}`, { token: dirToken })).data;
+    assert.ok(
+      sessionBill.orders.some(o => o.kitchenNote === noteText),
+      'expected session bill order to carry kitchenNote'
+    );
+
+    // Call Waiter request
+    const srRes = await api(`/api/table/${qr4}/service-request`, {
+      method: 'POST',
+      body: { kind: 'Water', note: 'Still water please' }
+    });
+    assert.equal(srRes.status, 201);
+    const srId = srRes.data.id;
+    assert.ok(srId);
+
+    const cT4 = (await api('/api/cashier/tables', { token: cashierToken })).data.find(t => t.qrSlug === 'table-04');
+    assert.ok(
+      cT4.serviceRequests?.some(r => r.id === srId && r.kind === 'Water' && r.note === 'Still water please'),
+      'expected open service request on cashier table view'
+    );
+
+    const resolveRes = await api(`/api/cashier/service-requests/${srId}/resolve`, {
+      method: 'POST',
+      token: cashierToken
+    });
+    assert.equal(resolveRes.status, 204);
+
+    const cT4After = (await api('/api/cashier/tables', { token: cashierToken })).data.find(t => t.qrSlug === 'table-04');
+    assert.ok(
+      !cT4After.serviceRequests?.some(r => r.id === srId),
+      'expected resolved service request to disappear from open requests'
+    );
+  });
+
+  test('AT-30: Admin bulk price adjustment updates category prices and invalidates catalog cache', async () => {
+    const adminToken = await login('admin', 'admin123');
+
+    // Warm catalog cache
+    await api('/api/menu');
+    const cachedRes = await api('/api/menu');
+    assert.equal(cachedRes.status, 200);
+    assert.equal(cachedRes.headers.get('x-cache'), 'HIT');
+
+    const beforeSides = cachedRes.data.filter(m => !m.craft_base && m.category === 'Sides');
+    assert.ok(beforeSides.length > 0, 'expected main-menu Sides items');
+    const beforePrices = new Map(beforeSides.map(m => [m.id, m.price]));
+
+    const bulkRes = await api('/api/admin/menu/bulk-price', {
+      method: 'POST',
+      token: adminToken,
+      body: { scope: 'main', category: 'Sides', mode: 'percent', value: 10 }
+    });
+    assert.equal(bulkRes.status, 200);
+    assert.ok(bulkRes.data.updatedCount >= beforeSides.length);
+
+    const afterRes = await api('/api/menu');
+    assert.equal(afterRes.status, 200);
+    assert.equal(afterRes.headers.get('x-cache'), 'MISS');
+
+    const afterSides = afterRes.data.filter(m => !m.craft_base && m.category === 'Sides');
+    for (const item of afterSides) {
+      const expected = Math.max(0, Math.round(beforePrices.get(item.id) * 1.1));
+      assert.equal(item.price, expected, `expected ${item.name} (${item.size}) price ${expected}, got ${item.price}`);
+    }
+  });
 });

@@ -8,7 +8,7 @@ import { fileURLToPath } from 'node:url';
 import { PGlite } from '@electric-sql/pglite';
 import pg from 'pg';
 import { Server } from 'socket.io';
-import { ensureIstanbulCatalogSeeded } from './catalog-seed.js';
+import { ensureIstanbulCatalogSeeded, ensureSupplyCostsSeeded } from './catalog-seed.js';
 
 const { DATABASE_URL, STAFF_KEY } = process.env;
 if (!DATABASE_URL || !STAFF_KEY) {
@@ -70,6 +70,8 @@ const SCHEMA_COLUMNS_SQL = `
   ALTER TABLE dining_sessions ADD COLUMN IF NOT EXISTS service_label text NOT NULL DEFAULT 'Service charge';
   ALTER TABLE dining_sessions ADD COLUMN IF NOT EXISTS service_charge_pct numeric(6,2) NOT NULL DEFAULT 0;
   ALTER TABLE dining_sessions ADD COLUMN IF NOT EXISTS cover_fee_minor integer NOT NULL DEFAULT 0;
+  ALTER TABLE inventory_items ADD COLUMN IF NOT EXISTS unit_cost_minor integer NOT NULL DEFAULT 0;
+  ALTER TABLE orders ADD COLUMN IF NOT EXISTS kitchen_note text NOT NULL DEFAULT '';
   ALTER TABLE dining_sessions ADD COLUMN IF NOT EXISTS discount_minor integer NOT NULL DEFAULT 0;
   ALTER TABLE dining_sessions ADD COLUMN IF NOT EXISTS billing_override boolean NOT NULL DEFAULT false;
   CREATE TABLE IF NOT EXISTS session_bill_requests (
@@ -82,7 +84,25 @@ const SCHEMA_COLUMNS_SQL = `
     created_at timestamptz NOT NULL DEFAULT now(),
     UNIQUE (session_id, device_id, scope)
   );
+  ALTER TABLE session_bill_requests ADD COLUMN IF NOT EXISTS settled_at timestamptz;
+  ALTER TABLE session_bill_requests ADD COLUMN IF NOT EXISTS payment_id bigint;
   CREATE INDEX IF NOT EXISTS session_bill_requests_by_session ON session_bill_requests (session_id);
+  ALTER TABLE payments ADD COLUMN IF NOT EXISTS status text NOT NULL DEFAULT 'completed';
+  ALTER TABLE payments ADD COLUMN IF NOT EXISTS refunded_at timestamptz;
+  ALTER TABLE payments ADD COLUMN IF NOT EXISTS refunded_by text;
+  ALTER TABLE payments ADD COLUMN IF NOT EXISTS refund_reason text NOT NULL DEFAULT '';
+  CREATE TABLE IF NOT EXISTS table_service_requests (
+    id bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+    table_id bigint NOT NULL REFERENCES dining_tables(id) ON DELETE CASCADE,
+    session_id bigint REFERENCES dining_sessions(id) ON DELETE SET NULL,
+    kind text NOT NULL DEFAULT 'Assistance',
+    note text NOT NULL DEFAULT '',
+    status text NOT NULL DEFAULT 'open' CHECK (status IN ('open', 'resolved')),
+    created_at timestamptz NOT NULL DEFAULT now(),
+    resolved_at timestamptz,
+    resolved_by text
+  );
+  CREATE INDEX IF NOT EXISTS table_service_requests_open_idx ON table_service_requests (table_id, status);
   CREATE OR REPLACE VIEW session_bill_totals AS
   SELECT s.id AS session_id,
          (CASE
@@ -108,7 +128,7 @@ const SCHEMA_COLUMNS_SQL = `
   CROSS JOIN LATERAL (
     SELECT COALESCE(SUM(p.amount_minor), 0)::bigint AS paid_minor
     FROM payments p
-    WHERE p.session_id = s.id
+    WHERE p.session_id = s.id AND p.status = 'completed'
   ) pay
   CROSS JOIN LATERAL (
     SELECT
@@ -325,6 +345,7 @@ function createDatabase(connectionString) {
           );
         }
         await ensureIstanbulCatalogSeeded(pool);
+        await ensureSupplyCostsSeeded(pool);
       },
       query: (sql, params) => pool.query(sql, params),
       connect: () => pool.connect()
@@ -461,6 +482,7 @@ function createDatabase(connectionString) {
       `);
     }
     await ensureIstanbulCatalogSeeded({ query });
+    await ensureSupplyCostsSeeded({ query });
   }
 
   return { init, query, connect };
@@ -1140,7 +1162,7 @@ app.get('/api/table/:tableCode', async (req, res) => {
   let payments = [];
   if (table.session) {
     const orderRows = await db.query(
-      `SELECT o.id, o.placed_at, o.estimate_minutes, o.started_at, o.ready_at, o.completion_status, o.device_id,
+      `SELECT o.id, o.placed_at, o.estimate_minutes, o.started_at, o.ready_at, o.completion_status, o.device_id, o.kitchen_note,
               COALESCE(json_agg(json_build_object(
                 'id', i.id,
                 'name', i.item_name,
@@ -1160,12 +1182,28 @@ app.get('/api/table/:tableCode', async (req, res) => {
     orders = orderRows.rows;
 
     const paymentRows = await db.query(
-      `SELECT id, amount_minor, method, created_at
+      `SELECT id, amount_minor, method, created_at, status, refunded_at, refund_reason
        FROM payments WHERE session_id = $1 ORDER BY id DESC`,
       [table.session]
     );
-    payments = paymentRows.rows;
+    payments = paymentRows.rows.map(p => ({
+      id: p.id,
+      amount_minor: p.amount_minor,
+      method: p.method,
+      created_at: p.created_at,
+      status: p.status ?? 'completed',
+      refundedAt: p.refunded_at ?? null,
+      refundReason: p.refund_reason ?? ''
+    }));
   }
+
+  const { rows: serviceRequests } = await db.query(
+    `SELECT id, table_id, session_id, kind, note, status, created_at
+     FROM table_service_requests
+     WHERE table_id = $1 AND status = 'open'
+     ORDER BY created_at DESC`,
+    [table.id]
+  );
 
   const totalMinor = Number(table.total_minor ?? 0);
   const paidMinor = Number(table.paid_minor ?? 0);
@@ -1184,6 +1222,15 @@ app.get('/api/table/:tableCode', async (req, res) => {
     billRequestedAt: table.bill_requested_at,
     billRequestNote: table.bill_request_note ?? '',
     billApproval,
+    serviceRequests: serviceRequests.map(sr => ({
+      id: String(sr.id),
+      tableId: String(sr.table_id),
+      sessionId: sr.session_id ? String(sr.session_id) : null,
+      kind: sr.kind,
+      note: sr.note ?? '',
+      status: sr.status,
+      createdAt: sr.created_at
+    })),
     paymentConfirmedAt: table.payment_confirmed_at,
     applePay: { enabled: APPLE_PAY_ENABLED, demoSimulation: APPLE_PAY_DEMO },
     totalMinor,
@@ -1220,8 +1267,9 @@ function addonServingGrams(addon) {
 }
 
 app.post('/api/table/:tableCode/orders', async (req, res) => {
-  const { sessionId, requestId, deviceId, items } = req.body ?? {};
+  const { sessionId, requestId, deviceId, kitchenNote, items } = req.body ?? {};
   const cleanDeviceId = typeof deviceId === 'string' ? deviceId.trim().slice(0, 80) : '';
+  const cleanKitchenNote = typeof kitchenNote === 'string' ? kitchenNote.trim().slice(0, 180) : '';
   if (
     (sessionId != null && (typeof sessionId !== 'string' || !/^\d+$/.test(sessionId)))
     || typeof requestId !== 'string' || !/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i.test(requestId)
@@ -1336,8 +1384,8 @@ app.post('/api/table/:tableCode/orders', async (req, res) => {
     }
 
     const { rows: [order] } = await client.query(
-      'INSERT INTO orders(session_id, qr_token, device_id, request_id, estimate_minutes) VALUES ($1, $2, $3, $4, $5) RETURNING id',
-      [session.id, table.current_qr_token, cleanDeviceId, requestId, Math.max(1, estimate)]
+      'INSERT INTO orders(session_id, qr_token, device_id, request_id, estimate_minutes, kitchen_note) VALUES ($1, $2, $3, $4, $5, $6) RETURNING id',
+      [session.id, table.current_qr_token, cleanDeviceId, requestId, Math.max(1, estimate), cleanKitchenNote]
     );
 
     for (const item of items) {
@@ -1524,7 +1572,7 @@ async function loadSessionBillApproval(clientOrDb, sessionIds) {
       [sessionIds]
     ),
     clientOrDb.query(
-      `SELECT session_id, device_id, scope, note, amount_minor, created_at
+      `SELECT session_id, device_id, scope, note, amount_minor, created_at, settled_at
        FROM session_bill_requests
        WHERE session_id = ANY($1::bigint[])
        ORDER BY created_at ASC`,
@@ -1555,7 +1603,8 @@ async function loadSessionBillApproval(clientOrDb, sessionIds) {
         label,
         amountMinor: Number(r.amount_minor ?? 0),
         note: r.note ?? '',
-        createdAt: r.created_at
+        createdAt: r.created_at,
+        settledAt: r.settled_at ?? null
       });
     }
   }
@@ -1739,11 +1788,39 @@ app.post('/api/table/:tableCode/review', async (req, res) => {
   res.sendStatus(204);
 });
 
+app.post('/api/table/:tableCode/service-request', async (req, res) => {
+  const kind = typeof req.body?.kind === 'string' && req.body.kind.trim()
+    ? req.body.kind.trim().slice(0, 40)
+    : 'Waiter Assistance';
+  const note = typeof req.body?.note === 'string' ? req.body.note.trim().slice(0, 140) : '';
+  const result = await transaction(async client => {
+    const { table, session } = await lockTableByQr(client, req.params.tableCode);
+    const { rows: [created] } = await client.query(
+      `INSERT INTO table_service_requests(table_id, session_id, kind, note, status)
+       VALUES ($1, $2, $3, $4, 'open')
+       RETURNING id, table_id, session_id, kind, note, status, created_at`,
+      [table.id, session ? session.id : null, kind, note]
+    );
+    return { qrToken: table.current_qr_token, row: created };
+  });
+  emitTable(result.qrToken);
+  emitStaff('cashier');
+  res.status(201).json({
+    id: String(result.row.id),
+    tableId: String(result.row.table_id),
+    sessionId: result.row.session_id ? String(result.row.session_id) : null,
+    kind: result.row.kind,
+    note: result.row.note ?? '',
+    status: result.row.status,
+    createdAt: result.row.created_at
+  });
+});
+
 /* ---------------- Kitchen Endpoints ---------------- */
 
 app.get('/api/kitchen/orders', requireRole('kitchen'), async (_, res) => {
   const { rows } = await db.query(
-    `SELECT o.id, t.label, t.qr_slug, o.placed_at, o.estimate_minutes, o.started_at, o.ready_at, o.completion_status,
+    `SELECT o.id, t.label, t.qr_slug, o.placed_at, o.estimate_minutes, o.started_at, o.ready_at, o.completion_status, o.kitchen_note,
             json_agg(json_build_object(
               'name', i.item_name,
               'size', i.portion_size,
@@ -2076,7 +2153,8 @@ app.get('/api/cashier/tables', requireRole('cashier'), async (_, res) => {
     }
 
     const { rows: paymentRows } = await db.query(
-      `SELECT id, session_id, amount_minor, method, note, recorded_by, created_at
+      `SELECT id, session_id, amount_minor, method, note, recorded_by, created_at,
+              status, refunded_at, refunded_by, refund_reason
        FROM payments
        WHERE session_id = ANY($1::bigint[])
        ORDER BY id DESC`,
@@ -2091,9 +2169,34 @@ app.get('/api/cashier/tables', requireRole('cashier'), async (_, res) => {
         method: p.method,
         note: p.note,
         recordedBy: p.recorded_by,
-        createdAt: p.created_at
+        createdAt: p.created_at,
+        status: p.status ?? 'completed',
+        refundedAt: p.refunded_at ?? null,
+        refundedBy: p.refunded_by ?? null,
+        refundReason: p.refund_reason ?? ''
       });
     }
+  }
+
+  const { rows: openSvcRows } = await db.query(
+    `SELECT id, table_id, session_id, kind, note, status, created_at
+     FROM table_service_requests
+     WHERE status = 'open'
+     ORDER BY created_at DESC`
+  );
+  const serviceByTable = new Map();
+  for (const sr of openSvcRows) {
+    const tid = String(sr.table_id);
+    if (!serviceByTable.has(tid)) serviceByTable.set(tid, []);
+    serviceByTable.get(tid).push({
+      id: String(sr.id),
+      tableId: tid,
+      sessionId: sr.session_id ? String(sr.session_id) : null,
+      kind: sr.kind,
+      note: sr.note ?? '',
+      status: sr.status,
+      createdAt: sr.created_at
+    });
   }
 
   const approvalBySession = await loadSessionBillApproval(db, openSessionIds);
@@ -2115,6 +2218,7 @@ app.get('/api/cashier/tables', requireRole('cashier'), async (_, res) => {
       billRequestedAt: t.bill_requested_at,
       billRequestNote: t.bill_request_note ?? '',
       billApproval: sid ? (approvalBySession.get(sid) ?? { requiredDevices: [], deviceLabels: {}, sharedApprovals: [], individualRequests: [] }) : { requiredDevices: [], deviceLabels: {}, sharedApprovals: [], individualRequests: [] },
+      serviceRequests: serviceByTable.get(String(t.id)) ?? [],
       paymentConfirmedAt: t.payment_confirmed_at,
       totalMinor,
       paidMinor,
@@ -2242,7 +2346,7 @@ app.post('/api/cashier/waitlist/:id/seat', requireRole('cashier'), async (req, r
 });
 
 app.post('/api/cashier/tables/:slug/payments', requireRole('cashier'), async (req, res) => {
-  const { sessionId, amountMinor, method, note } = req.body ?? {};
+  const { sessionId, amountMinor, method, note, individualDeviceId } = req.body ?? {};
   if (
     typeof sessionId !== 'string' || !/^\d+$/.test(sessionId)
     || !Number.isInteger(amountMinor) || amountMinor <= 0 || amountMinor > 100_000_000
@@ -2251,6 +2355,9 @@ app.post('/api/cashier/tables/:slug/payments', requireRole('cashier'), async (re
     fail(400, 'Enter a valid payment amount and method.');
   }
   const cleanNote = typeof note === 'string' ? note.trim().slice(0, 120) : '';
+  const cleanIndDev = typeof individualDeviceId === 'string' && individualDeviceId.trim()
+    ? individualDeviceId.trim().slice(0, 80)
+    : null;
 
   const qrToken = await transaction(async client => {
     const { table, session } = await lockTable(client, req.params.slug);
@@ -2264,11 +2371,20 @@ app.post('/api/cashier/tables/:slug/payments', requireRole('cashier'), async (re
     if (unready) {
       fail(409, 'Payment can only be recorded after the kitchen finishes all orders for this table.');
     }
-    await client.query(
-      `INSERT INTO payments(session_id, amount_minor, method, note, recorded_by)
-       VALUES ($1, $2, $3, $4, $5)`,
+    const { rows: [createdPay] } = await client.query(
+      `INSERT INTO payments(session_id, amount_minor, method, note, recorded_by, status)
+       VALUES ($1, $2, $3, $4, $5, 'completed')
+       RETURNING id`,
       [session.id, amountMinor, method, cleanNote, req.staff.username]
     );
+    if (cleanIndDev && createdPay) {
+      await client.query(
+        `UPDATE session_bill_requests
+         SET settled_at = now(), payment_id = $3
+         WHERE session_id = $1 AND device_id = $2 AND scope = 'individual'`,
+        [session.id, cleanIndDev, createdPay.id]
+      );
+    }
     const { rows: [totals] } = await client.query(
       'SELECT total_minor, paid_minor FROM session_bill_totals WHERE session_id = $1',
       [session.id]
@@ -2285,6 +2401,147 @@ app.post('/api/cashier/tables/:slug/payments', requireRole('cashier'), async (re
   emitTable(qrToken);
   emitStaff('cashier');
   emitStaff('administration');
+  res.sendStatus(204);
+});
+
+app.post('/api/staff/payments/:id/refund', requireRole('cashier', 'administration'), async (req, res) => {
+  if (!/^\d+$/.test(req.params.id)) fail(400, 'Invalid payment id.');
+  const cleanReason = typeof req.body?.reason === 'string' ? req.body.reason.trim().slice(0, 160) : '';
+  if (cleanReason.length < 2) {
+    fail(400, 'Enter a short reason for this refund (at least 2 characters).');
+  }
+
+  const outcome = await transaction(async client => {
+    const { rows: [pay] } = await client.query(
+      `SELECT p.id, p.session_id, p.amount_minor, p.method, p.status, p.recorded_by, p.created_at,
+              s.closed_at, t.current_qr_token
+       FROM payments p
+       JOIN dining_sessions s ON s.id = p.session_id
+       JOIN dining_tables t ON t.id = s.table_id
+       WHERE p.id = $1
+       FOR UPDATE OF p`,
+      [req.params.id]
+    );
+    if (!pay) fail(404, 'Payment not found.');
+    if (pay.status === 'refunded') fail(409, 'This payment has already been refunded.');
+
+    const { rows: [updated] } = await client.query(
+      `UPDATE payments
+       SET status = 'refunded',
+           refunded_at = now(),
+           refunded_by = $2,
+           refund_reason = $3
+       WHERE id = $1
+       RETURNING id, session_id, amount_minor, method, status, recorded_by, created_at, refunded_at, refunded_by, refund_reason`,
+      [pay.id, req.staff.username, cleanReason]
+    );
+
+    await client.query(
+      `UPDATE session_bill_requests
+       SET settled_at = NULL, payment_id = NULL
+       WHERE payment_id = $1`,
+      [pay.id]
+    );
+
+    if (!pay.closed_at) {
+      const { rows: [totals] } = await client.query(
+        'SELECT total_minor, paid_minor FROM session_bill_totals WHERE session_id = $1',
+        [pay.session_id]
+      );
+      if (Number(totals?.paid_minor ?? 0) < Number(totals?.total_minor ?? 0)) {
+        await client.query(
+          'UPDATE dining_sessions SET payment_confirmed_at = NULL WHERE id = $1',
+          [pay.session_id]
+        );
+      }
+    }
+
+    return { qrToken: pay.closed_at ? null : pay.current_qr_token, payment: updated };
+  });
+
+  if (outcome.qrToken) emitTable(outcome.qrToken);
+  emitStaff('cashier');
+  emitStaff('administration');
+  res.json({
+    id: String(outcome.payment.id),
+    sessionId: String(outcome.payment.session_id),
+    amountMinor: Number(outcome.payment.amount_minor),
+    method: outcome.payment.method,
+    status: outcome.payment.status,
+    recordedBy: outcome.payment.recorded_by,
+    createdAt: outcome.payment.created_at,
+    refundedAt: outcome.payment.refunded_at,
+    refundedBy: outcome.payment.refunded_by,
+    refundReason: outcome.payment.refund_reason
+  });
+});
+
+app.get('/api/cashier/z-report', requireRole('cashier', 'administration'), async (req, res) => {
+  const now = new Date();
+  const defaultStart = new Date(now.getFullYear(), now.getMonth(), now.getDate(), 0, 0, 0, 0).toISOString();
+  const defaultEnd = new Date(now.getFullYear(), now.getMonth(), now.getDate(), 23, 59, 59, 999).toISOString();
+  const parseTs = (raw, fallback) => {
+    if (typeof raw !== 'string' || !raw.trim()) return fallback;
+    const d = new Date(raw.trim());
+    if (Number.isNaN(d.getTime())) fail(400, 'Invalid date/time filter.');
+    return d.toISOString();
+  };
+  const fromIso = parseTs(req.query.from, defaultStart);
+  const toIso = parseTs(req.query.to, defaultEnd);
+
+  const { rows } = await db.query(
+    `SELECT method,
+            COUNT(*) FILTER (WHERE status = 'completed' AND created_at >= $1 AND created_at <= $2)::int AS count,
+            COALESCE(SUM(amount_minor) FILTER (WHERE status = 'completed' AND created_at >= $1 AND created_at <= $2), 0)::bigint AS collected_minor,
+            COUNT(*) FILTER (WHERE status = 'refunded' AND refunded_at >= $1 AND refunded_at <= $2)::int AS refund_count,
+            COALESCE(SUM(amount_minor) FILTER (WHERE status = 'refunded' AND refunded_at >= $1 AND refunded_at <= $2), 0)::bigint AS refunded_minor
+     FROM payments
+     GROUP BY method`,
+    [fromIso, toIso]
+  );
+
+  const byMethod = new Map(rows.map(r => [r.method, r]));
+  const methods = ['cash', 'card', 'mobile', 'apple_pay'].map(method => {
+    const r = byMethod.get(method);
+    const collectedMinor = Number(r?.collected_minor ?? 0);
+    const refundedMinor = Number(r?.refunded_minor ?? 0);
+    return {
+      method,
+      count: Number(r?.count ?? 0),
+      collectedMinor,
+      refundCount: Number(r?.refund_count ?? 0),
+      refundedMinor,
+      netMinor: collectedMinor - refundedMinor
+    };
+  });
+  const totalCollectedMinor = methods.reduce((s, m) => s + m.collectedMinor, 0);
+  const totalRefundedMinor = methods.reduce((s, m) => s + m.refundedMinor, 0);
+  const refundCount = methods.reduce((s, m) => s + m.refundCount, 0);
+
+  res.json({
+    from: fromIso,
+    to: toIso,
+    methods,
+    totalCollectedMinor,
+    totalRefundedMinor,
+    refundCount,
+    netTotalMinor: totalCollectedMinor - totalRefundedMinor
+  });
+});
+
+app.post('/api/cashier/service-requests/:id/resolve', requireRole('cashier', 'administration'), async (req, res) => {
+  if (!/^\d+$/.test(req.params.id)) fail(400, 'Invalid service request id.');
+  const { rows: [row] } = await db.query(
+    `UPDATE table_service_requests sr
+     SET status = 'resolved', resolved_at = now(), resolved_by = $2
+     FROM dining_tables t
+     WHERE sr.id = $1 AND t.id = sr.table_id
+     RETURNING sr.id, t.current_qr_token`,
+    [req.params.id, req.staff.username]
+  );
+  if (!row) fail(404, 'Service request not found.');
+  emitTable(row.current_qr_token);
+  emitStaff('cashier');
   res.sendStatus(204);
 });
 
@@ -2336,14 +2593,14 @@ app.get('/api/staff/sessions/:id', requireRole('administration', 'cashier'), asy
 
   const [{ rows: orderRows }, { rows: paymentRows }] = await Promise.all([
     db.query(
-      `SELECT id, placed_at, estimate_minutes, started_at, ready_at, completion_status
+      `SELECT id, placed_at, estimate_minutes, started_at, ready_at, completion_status, kitchen_note
        FROM orders
        WHERE session_id = $1
        ORDER BY placed_at ASC, id ASC`,
       [sessionId]
     ),
     db.query(
-      `SELECT id, amount_minor, method, note, recorded_by, created_at
+      `SELECT id, amount_minor, method, note, recorded_by, created_at, status, refunded_at, refunded_by, refund_reason
        FROM payments
        WHERE session_id = $1
        ORDER BY created_at ASC, id ASC`,
@@ -2403,6 +2660,7 @@ app.get('/api/staff/sessions/:id', requireRole('administration', 'cashier'), asy
         startedAt: o.started_at,
         readyAt: o.ready_at,
         completionStatus: o.completion_status,
+        kitchenNote: o.kitchen_note || '',
         orderTotalMinor: items.reduce((sum, item) => sum + item.lineTotalMinor, 0),
         items
       };
@@ -2413,7 +2671,11 @@ app.get('/api/staff/sessions/:id', requireRole('administration', 'cashier'), asy
       method: p.method,
       note: p.note || null,
       recordedBy: p.recorded_by,
-      createdAt: p.created_at
+      createdAt: p.created_at,
+      status: p.status ?? 'completed',
+      refundedAt: p.refunded_at ?? null,
+      refundedBy: p.refunded_by ?? null,
+      refundReason: p.refund_reason ?? ''
     }))
   });
 });
@@ -2680,6 +2942,65 @@ app.post('/api/admin/categories/:id/restore', requireRole('admin'), async (req, 
   emitMenuChanged();
   emitStaff('admin');
   res.sendStatus(204);
+});
+
+app.post('/api/admin/menu/bulk-price', requireRole('admin'), async (req, res) => {
+  const { scope = 'main', category, craftBase, mode, value } = req.body ?? {};
+  if (!['main', 'craft'].includes(scope) || !['percent', 'fixed_minor'].includes(mode)) {
+    fail(400, 'Choose a valid scope (main/craft) and mode (percent/fixed_minor).');
+  }
+  const num = Number(value);
+  if (!Number.isFinite(num) || num === 0) {
+    fail(400, 'Enter a non-zero price adjustment.');
+  }
+  if (mode === 'percent' && (num < -50 || num > 200)) {
+    fail(400, 'Percentage change must be between -50% and +200%.');
+  }
+  if (mode === 'fixed_minor' && (num < -500_000 || num > 500_000)) {
+    fail(400, 'Fixed adjustment must be between -5,000 TRY and +5,000 TRY.');
+  }
+
+  const conditions = ['deleted_at IS NULL'];
+  const params = [];
+  if (scope === 'main') {
+    conditions.push('craft_base IS NULL');
+    if (typeof category === 'string' && category.trim() && category !== 'all') {
+      params.push(category.trim());
+      conditions.push(`category = $${params.length}`);
+    }
+  } else {
+    conditions.push('craft_base IS NOT NULL');
+    if (typeof craftBase === 'string' && craftBase.trim() && craftBase !== 'all') {
+      params.push(craftBase.trim());
+      conditions.push(`craft_base = $${params.length}`);
+    }
+  }
+
+  const { rows: targets } = await db.query(
+    `SELECT id, price FROM menu_variants WHERE ${conditions.join(' AND ')}`,
+    params
+  );
+  if (targets.length === 0) {
+    return res.json({ updatedCount: 0 });
+  }
+
+  await transaction(async client => {
+    for (const row of targets) {
+      const nextPrice = mode === 'percent'
+        ? Math.max(0, Math.round(Number(row.price) * (1 + num / 100)))
+        : Math.max(0, Math.round(Number(row.price) + num));
+      const nextCost = Math.round(nextPrice * 0.34);
+      await client.query(
+        'UPDATE menu_variants SET price = $2, unit_cost_minor = $3 WHERE id = $1',
+        [row.id, nextPrice, nextCost]
+      );
+    }
+  });
+
+  emitMenuChanged();
+  emitStaff('admin');
+  emitStaff('administration');
+  res.json({ updatedCount: targets.length });
 });
 
 app.post('/api/admin/menu', requireRole('admin'), async (req, res) => {
@@ -3365,7 +3686,8 @@ async function loadConsumptionReport(fromIso = null, toIso = null) {
           WHERE ($1::timestamptz IS NULL OR o.placed_at >= $1)
             AND ($2::timestamptz IS NULL OR o.placed_at <= $2)) AS total_orders,
          COALESCE((SELECT SUM(p.amount_minor) FROM payments p
-          WHERE ($1::timestamptz IS NULL OR p.created_at >= $1)
+          WHERE p.status = 'completed'
+            AND ($1::timestamptz IS NULL OR p.created_at >= $1)
             AND ($2::timestamptz IS NULL OR p.created_at <= $2)), 0)::bigint AS collected_minor,
          COALESCE((SELECT SUM(b.total_minor) FROM session_bill_totals b
           JOIN dining_sessions s ON s.id = b.session_id
@@ -3430,12 +3752,21 @@ app.get('/api/administration/consumption', requireRole('administration'), async 
 });
 
 async function loadPnlReport(fromIso = null, toIso = null) {
-  const [pnlRes, histRes] = await Promise.all([
+  const [pnlRes, histRes, refundsRes, payBreakRes] = await Promise.all([
     db.query(
       `SELECT
          COALESCE((SELECT SUM(p.amount_minor) FROM payments p
-                   WHERE ($1::timestamptz IS NULL OR p.created_at >= $1)
+                   WHERE p.status = 'completed'
+                     AND ($1::timestamptz IS NULL OR p.created_at >= $1)
                      AND ($2::timestamptz IS NULL OR p.created_at <= $2)), 0)::bigint AS revenue_minor,
+         COALESCE((SELECT SUM(p.amount_minor) FROM payments p
+                   WHERE p.status = 'refunded'
+                     AND ($1::timestamptz IS NULL OR p.refunded_at >= $1)
+                     AND ($2::timestamptz IS NULL OR p.refunded_at <= $2)), 0)::bigint AS refunded_minor,
+         (SELECT COUNT(*)::int FROM payments p
+          WHERE p.status = 'refunded'
+            AND ($1::timestamptz IS NULL OR p.refunded_at >= $1)
+            AND ($2::timestamptz IS NULL OR p.refunded_at <= $2)) AS refund_count,
          COALESCE((SELECT SUM(b.total_minor) FROM session_bill_totals b
                    JOIN dining_sessions s ON s.id = b.session_id
                    WHERE ($1::timestamptz IS NULL OR COALESCE(s.closed_at, s.opened_at) >= $1)
@@ -3449,8 +3780,8 @@ async function loadPnlReport(fromIso = null, toIso = null) {
                    FROM session_bill_totals b
                    JOIN dining_sessions s ON s.id = b.session_id
                    WHERE b.paid_minor > 0
-                     AND ($1::timestamptz IS NULL OR EXISTS (SELECT 1 FROM payments p2 WHERE p2.session_id = s.id AND p2.created_at >= $1))
-                     AND ($2::timestamptz IS NULL OR EXISTS (SELECT 1 FROM payments p2 WHERE p2.session_id = s.id AND p2.created_at <= $2))), 0)::bigint AS tax_collected_minor,
+                     AND ($1::timestamptz IS NULL OR EXISTS (SELECT 1 FROM payments p2 WHERE p2.session_id = s.id AND p2.status = 'completed' AND p2.created_at >= $1))
+                     AND ($2::timestamptz IS NULL OR EXISTS (SELECT 1 FROM payments p2 WHERE p2.session_id = s.id AND p2.status = 'completed' AND p2.created_at <= $2))), 0)::bigint AS tax_collected_minor,
          COALESCE((SELECT SUM(
                      CASE
                        WHEN b.total_minor <= 0 THEN 0
@@ -3460,16 +3791,29 @@ async function loadPnlReport(fromIso = null, toIso = null) {
                    FROM session_bill_totals b
                    JOIN dining_sessions s ON s.id = b.session_id
                    WHERE b.paid_minor > 0
-                     AND ($1::timestamptz IS NULL OR EXISTS (SELECT 1 FROM payments p2 WHERE p2.session_id = s.id AND p2.created_at >= $1))
-                     AND ($2::timestamptz IS NULL OR EXISTS (SELECT 1 FROM payments p2 WHERE p2.session_id = s.id AND p2.created_at <= $2))), 0)::bigint AS service_collected_minor,
-         COALESCE((SELECT SUM(oi.quantity::bigint * COALESCE(mv.unit_cost_minor, ROUND(oi.unit_price_minor * 0.34)))
+                     AND ($1::timestamptz IS NULL OR EXISTS (SELECT 1 FROM payments p2 WHERE p2.session_id = s.id AND p2.status = 'completed' AND p2.created_at >= $1))
+                     AND ($2::timestamptz IS NULL OR EXISTS (SELECT 1 FROM payments p2 WHERE p2.session_id = s.id AND p2.status = 'completed' AND p2.created_at <= $2))), 0)::bigint AS service_collected_minor,
+         COALESCE((SELECT SUM(
+                     oi.quantity::numeric * COALESCE(
+                       (SELECT NULLIF(SUM(rl.quantity * i2.unit_cost_minor), 0)
+                        FROM recipe_lines rl
+                        JOIN inventory_items i2 ON i2.id = rl.inventory_item_id
+                        WHERE rl.variant_id = oi.variant_id),
+                       mv.unit_cost_minor,
+                       ROUND(oi.unit_price_minor * 0.34)
+                     )
+                   )
                    FROM order_items oi
                    JOIN orders o ON o.id = oi.order_id
                    LEFT JOIN menu_variants mv ON mv.id = oi.variant_id
                    WHERE ($1::timestamptz IS NULL OR o.placed_at >= $1)
                      AND ($2::timestamptz IS NULL OR o.placed_at <= $2)), 0)::bigint AS cogs_minor,
-         COALESCE((SELECT SUM(ABS(m.storage_delta + m.kitchen_delta)::bigint * COALESCE(mv.unit_cost_minor, 0))
+         COALESCE((SELECT SUM(
+                     ROUND(ABS(m.storage_delta) * COALESCE(NULLIF(i.unit_cost_minor, 0), mv.unit_cost_minor, 0)) +
+                     ROUND(ABS(m.kitchen_delta) * COALESCE(mv.unit_cost_minor, 0))
+                   )
                    FROM stock_movements m
+                   LEFT JOIN inventory_items i ON i.id = m.inventory_item_id
                    LEFT JOIN menu_variants mv ON mv.id = m.variant_id
                    WHERE m.movement_type = 'waste'
                      AND ($1::timestamptz IS NULL OR m.created_at >= $1)
@@ -3484,7 +3828,9 @@ async function loadPnlReport(fromIso = null, toIso = null) {
               COALESCE(b.tax_minor, 0)::bigint AS tax_minor,
               COALESCE(b.service_minor, 0)::bigint AS service_minor,
               COALESCE(b.total_minor, 0)::bigint AS total_minor,
-              COALESCE(b.paid_minor, 0)::bigint AS paid_minor
+              COALESCE(b.paid_minor, 0)::bigint AS paid_minor,
+              COALESCE((SELECT SUM(p.amount_minor) FROM payments p WHERE p.session_id = s.id AND p.status = 'refunded'), 0)::bigint AS refunded_minor,
+              (SELECT COUNT(*)::int FROM payments p WHERE p.session_id = s.id AND p.status = 'refunded') AS refund_count
        FROM dining_sessions s
        JOIN dining_tables t ON t.id = s.table_id
        LEFT JOIN orders o ON o.session_id = s.id
@@ -3497,11 +3843,36 @@ async function loadPnlReport(fromIso = null, toIso = null) {
        ORDER BY s.closed_at DESC
        LIMIT 100`,
       [fromIso, toIso]
+    ),
+    db.query(
+      `SELECT p.id, p.session_id, t.label AS table_label, p.amount_minor, p.method,
+              p.recorded_by, p.created_at, p.refunded_at, p.refunded_by, p.refund_reason
+       FROM payments p
+       JOIN dining_sessions s ON s.id = p.session_id
+       JOIN dining_tables t ON t.id = s.table_id
+       WHERE p.status = 'refunded'
+         AND ($1::timestamptz IS NULL OR p.refunded_at >= $1)
+         AND ($2::timestamptz IS NULL OR p.refunded_at <= $2)
+       ORDER BY p.refunded_at DESC, p.id DESC
+       LIMIT 100`,
+      [fromIso, toIso]
+    ),
+    db.query(
+      `SELECT method,
+              COUNT(*) FILTER (WHERE status = 'completed' AND ($1::timestamptz IS NULL OR created_at >= $1) AND ($2::timestamptz IS NULL OR created_at <= $2))::int AS count,
+              COALESCE(SUM(amount_minor) FILTER (WHERE status = 'completed' AND ($1::timestamptz IS NULL OR created_at >= $1) AND ($2::timestamptz IS NULL OR created_at <= $2)), 0)::bigint AS collected_minor,
+              COUNT(*) FILTER (WHERE status = 'refunded' AND ($1::timestamptz IS NULL OR refunded_at >= $1) AND ($2::timestamptz IS NULL OR refunded_at <= $2))::int AS refund_count,
+              COALESCE(SUM(amount_minor) FILTER (WHERE status = 'refunded' AND ($1::timestamptz IS NULL OR refunded_at >= $1) AND ($2::timestamptz IS NULL OR refunded_at <= $2)), 0)::bigint AS refunded_minor
+       FROM payments
+       GROUP BY method`,
+      [fromIso, toIso]
     )
   ]);
 
   const pnlRow = pnlRes.rows[0] ?? {};
   const revenueMinor = Number(pnlRow.revenue_minor ?? 0);
+  const refundedMinor = Number(pnlRow.refunded_minor ?? 0);
+  const refundCount = Number(pnlRow.refund_count ?? 0);
   const billedMinor = Number(pnlRow.billed_minor ?? 0);
   const taxCollectedMinor = Number(pnlRow.tax_collected_minor ?? 0);
   const serviceCollectedMinor = Number(pnlRow.service_collected_minor ?? 0);
@@ -3511,9 +3882,26 @@ async function loadPnlReport(fromIso = null, toIso = null) {
   const grossProfitMinor = netRevenueMinor - cogsMinor - wasteCostMinor;
   const grossMarginPct = netRevenueMinor > 0 ? Math.round((grossProfitMinor / netRevenueMinor) * 1000) / 10 : 0;
 
+  const payMap = new Map(payBreakRes.rows.map(r => [r.method, r]));
+  const paymentBreakdown = ['cash', 'card', 'mobile', 'apple_pay'].map(method => {
+    const r = payMap.get(method);
+    const collectedMinor = Number(r?.collected_minor ?? 0);
+    const refMinor = Number(r?.refunded_minor ?? 0);
+    return {
+      method,
+      count: Number(r?.count ?? 0),
+      collectedMinor,
+      refundCount: Number(r?.refund_count ?? 0),
+      refundedMinor: refMinor,
+      netMinor: collectedMinor - refMinor
+    };
+  });
+
   return {
     profitAndLoss: {
       revenueMinor,
+      refundedMinor,
+      refundCount,
       billedMinor,
       taxCollectedMinor,
       serviceCollectedMinor,
@@ -3523,6 +3911,19 @@ async function loadPnlReport(fromIso = null, toIso = null) {
       grossProfitMinor,
       grossMarginPct
     },
+    refunds: refundsRes.rows.map(r => ({
+      id: String(r.id),
+      sessionId: String(r.session_id),
+      tableLabel: r.table_label,
+      amountMinor: Number(r.amount_minor),
+      method: r.method,
+      recordedBy: r.recorded_by,
+      createdAt: r.created_at,
+      refundedAt: r.refunded_at,
+      refundedBy: r.refunded_by ?? 'staff',
+      refundReason: r.refund_reason ?? ''
+    })),
+    paymentBreakdown,
     orderHistory: histRes.rows.map(r => ({
       sessionId: String(r.session_id),
       tableLabel: r.table_label,
@@ -3536,7 +3937,9 @@ async function loadPnlReport(fromIso = null, toIso = null) {
       taxLabel: r.tax_label ?? 'KDV',
       taxRatePct: Number(r.tax_rate_pct ?? 0),
       totalMinor: Number(r.total_minor),
-      paidMinor: Number(r.paid_minor)
+      paidMinor: Number(r.paid_minor),
+      refundedMinor: Number(r.refunded_minor ?? 0),
+      refundCount: Number(r.refund_count ?? 0)
     }))
   };
 }
@@ -3581,14 +3984,14 @@ app.get('/api/administration/pnl', requireRole('administration'), async (req, re
 app.get('/api/administration/overview', requireRole('administration'), async (_, res) => {
   const [invRes, archivedInvRes, allTaxonomies, movRes, consumptionReport, attRes, staffRes, revRes, pnlReport, billingSettings, openSesRes, attendanceQr] = await Promise.all([
     db.query(
-      `SELECT i.id, i.name, i.sku, i.product_type, i.unit, i.storage_quantity, i.reorder_level, i.variant_id, i.updated_at,
+      `SELECT i.id, i.name, i.sku, i.product_type, i.unit, i.storage_quantity, i.reorder_level, i.unit_cost_minor, i.variant_id, i.updated_at,
               NULL::int AS kitchen_stock, NULL::text AS category, NULL::text AS size
        FROM inventory_items i
        WHERE i.variant_id IS NULL AND i.deleted_at IS NULL
        ORDER BY i.product_type, i.id`
     ),
     db.query(
-      `SELECT i.id, i.name, i.sku, i.product_type, i.unit, i.storage_quantity, i.reorder_level, i.variant_id, i.deleted_at, i.updated_at,
+      `SELECT i.id, i.name, i.sku, i.product_type, i.unit, i.storage_quantity, i.reorder_level, i.unit_cost_minor, i.variant_id, i.deleted_at, i.updated_at,
               NULL::int AS kitchen_stock, NULL::text AS category, NULL::text AS size
        FROM inventory_items i
        WHERE i.variant_id IS NULL AND i.deleted_at IS NOT NULL
@@ -3686,6 +4089,8 @@ app.get('/api/administration/overview', requireRole('administration'), async (_,
     consumptionLog: consumptionReport.consumptionLog,
     orderHistory: pnlReport.orderHistory,
     profitAndLoss: pnlReport.profitAndLoss,
+    refunds: pnlReport.refunds,
+    paymentBreakdown: pnlReport.paymentBreakdown,
     attendanceQr,
     billingSettings,
     openSessions: openSesRes.rows.map(r => ({
@@ -3894,7 +4299,7 @@ app.post('/api/administration/product-types/:id/restore', requireRole('administr
 });
 
 app.post('/api/administration/inventory', requireRole('administration'), async (req, res) => {
-  const { name, sku, productType = 'General', unit, storageQuantity, reorderLevel } = req.body ?? {};
+  const { name, sku, productType = 'General', unit, storageQuantity, reorderLevel, unitCostMinor = 0 } = req.body ?? {};
   const cleanName = typeof name === 'string' ? name.trim().replace(/\s+/g, ' ') : '';
   const cleanType = typeof productType === 'string' && productType.trim() ? productType.trim() : 'General';
   const cleanUnit = typeof unit === 'string' ? unit.trim() : '';
@@ -3903,22 +4308,25 @@ app.post('/api/administration/inventory', requireRole('administration'), async (
     : `RAW-${cleanName.replace(/[^a-zA-Z0-9]/g, '').toUpperCase().slice(0, 4) || 'SUP'}-${Date.now().toString(36).slice(-4).toUpperCase()}`;
   const qtyNum = Number(storageQuantity);
   const reorderNum = Number(reorderLevel);
+  const costNum = Number(unitCostMinor);
   if (
     cleanName.length < 2 || cleanName.length > 80
     || !cleanUnit || cleanUnit.length > 24
     || !Number.isFinite(qtyNum) || qtyNum < 0
     || !Number.isFinite(reorderNum) || reorderNum < 0
+    || !Number.isFinite(costNum) || costNum < 0 || costNum > 10_000_000
   ) {
-    fail(400, 'Provide valid product name, unit, quantity, and low-stock alert level.');
+    fail(400, 'Provide valid product name, unit, quantity, unit cost, and low-stock alert level.');
   }
   const cleanQty = Math.round(qtyNum * 100) / 100;
   const cleanReorder = Math.round(reorderNum * 100) / 100;
+  const cleanCost = Math.round(costNum);
   try {
     await transaction(async client => {
       const { rows: [item] } = await client.query(
-        `INSERT INTO inventory_items(name, sku, product_type, unit, storage_quantity, reorder_level)
-         VALUES ($1, $2, $3, $4, $5, $6) RETURNING id`,
-        [cleanName, cleanSku, cleanType, cleanUnit, cleanQty, cleanReorder]
+        `INSERT INTO inventory_items(name, sku, product_type, unit, storage_quantity, reorder_level, unit_cost_minor)
+         VALUES ($1, $2, $3, $4, $5, $6, $7) RETURNING id`,
+        [cleanName, cleanSku, cleanType, cleanUnit, cleanQty, cleanReorder, cleanCost]
       );
       if (cleanQty > 0) {
         await client.query(
@@ -3939,19 +4347,28 @@ app.post('/api/administration/inventory', requireRole('administration'), async (
 
 app.patch('/api/administration/inventory/:id', requireRole('administration'), async (req, res) => {
   if (!/^\d+$/.test(req.params.id)) fail(400, 'Invalid inventory item id.');
-  const { name, productType = 'General', unit, reorderLevel } = req.body ?? {};
+  const { name, productType = 'General', unit, reorderLevel, unitCostMinor } = req.body ?? {};
   const cleanName = typeof name === 'string' ? name.trim().replace(/\s+/g, ' ') : '';
   const cleanType = typeof productType === 'string' && productType.trim() ? productType.trim() : 'General';
   const cleanUnit = typeof unit === 'string' ? unit.trim() : '';
   const reorderNum = Number(reorderLevel);
-  if (cleanName.length < 2 || cleanName.length > 80 || !cleanUnit || !Number.isFinite(reorderNum) || reorderNum < 0) {
+  const hasCost = unitCostMinor !== undefined && unitCostMinor !== null;
+  const costNum = hasCost ? Number(unitCostMinor) : 0;
+  if (
+    cleanName.length < 2 || cleanName.length > 80
+    || !cleanUnit || !Number.isFinite(reorderNum) || reorderNum < 0
+    || (hasCost && (!Number.isFinite(costNum) || costNum < 0 || costNum > 10_000_000))
+  ) {
     fail(400, 'Provide valid supply details.');
   }
   const cleanReorder = Math.round(reorderNum * 100) / 100;
   const { rowCount } = await db.query(
-    `UPDATE inventory_items SET name = $2, product_type = $3, unit = $4, reorder_level = $5, updated_at = now()
+    `UPDATE inventory_items
+     SET name = $2, product_type = $3, unit = $4, reorder_level = $5,
+         unit_cost_minor = CASE WHEN $6::boolean THEN $7::int ELSE unit_cost_minor END,
+         updated_at = now()
      WHERE id = $1 AND variant_id IS NULL AND deleted_at IS NULL`,
-    [req.params.id, cleanName, cleanType, cleanUnit, cleanReorder]
+    [req.params.id, cleanName, cleanType, cleanUnit, cleanReorder, hasCost, Math.round(costNum)]
   );
   if (!rowCount) fail(404, 'Product not found.');
   emitStaff('administration');

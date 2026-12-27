@@ -1,3 +1,4 @@
+import { useState } from 'react';
 import { backgroundStyle, money, resolveItemImage } from '../../shared/format';
 import type { CartLine, MenuImages, MenuVariant, SessionBilling } from '../../shared/types';
 import { Icon } from './CxIcons';
@@ -11,11 +12,14 @@ type Props = {
   locked: boolean;
   onBack: () => void;
   onChangeQty: (lineKey: string, delta: number) => void;
-  onPlace: () => void;
+  onPlace: (kitchenNote: string) => void;
   onBrowse: () => void;
 };
 
+const QUICK_NOTES = ['No onions', 'Medium-rare', 'Extra spicy', 'Gluten-free', 'Nut allergy'];
+
 export function CartView({ cart, menu, images, billing, busy, locked, onBack, onChangeQty, onPlace, onBrowse }: Props) {
+  const [kitchenNote, setKitchenNote] = useState('');
   const subtotal = cart.reduce((s, l) => s + l.unitPrice * l.quantity, 0);
   const kcal = cart.reduce((s, l) => s + l.calories * l.quantity, 0);
   const count = cart.reduce((s, l) => s + l.quantity, 0);
@@ -91,6 +95,46 @@ export function CartView({ cart, menu, images, billing, busy, locked, onBack, on
         )}
       </div>
 
+      {cart.length > 0 && (
+        <div className="cx-card" style={{ marginTop: 14 }}>
+          <div className="cx-card-head">
+            <h2>Kitchen note &amp; allergies</h2>
+            <span className="cx-optional">Optional</span>
+          </div>
+          <p className="cx-muted small" style={{ marginBottom: 8 }}>
+            Sent directly to the chef on your kitchen ticket.
+          </p>
+          <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6, marginBottom: 10 }}>
+            {QUICK_NOTES.map(chip => (
+              <button
+                key={chip}
+                type="button"
+                className="cx-ghost"
+                style={{ width: 'auto', padding: '6px 12px', fontSize: 12.5 }}
+                onClick={() =>
+                  setKitchenNote(prev => {
+                    const trimmed = prev.trim();
+                    if (!trimmed) return chip;
+                    if (trimmed.toLowerCase().includes(chip.toLowerCase())) return prev;
+                    return `${trimmed}, ${chip}`.slice(0, 180);
+                  })
+                }
+              >
+                + {chip}
+              </button>
+            ))}
+          </div>
+          <input
+            type="text"
+            maxLength={180}
+            placeholder="e.g. No onions, nut allergy, medium-rare..."
+            value={kitchenNote}
+            onChange={e => setKitchenNote(e.target.value)}
+            style={{ width: '100%', padding: '11px 14px', borderRadius: 12, border: '1px solid var(--cx-line)', font: 'inherit' }}
+          />
+        </div>
+      )}
+
       <div className="cx-bar">
         <div className="cx-bar-inner column">
           <div className="cx-subtotal">
@@ -123,7 +167,7 @@ export function CartView({ cart, menu, images, billing, busy, locked, onBack, on
               </div>
             </div>
           )}
-          <button type="button" className="cx-cta full" disabled={busy || locked || cart.length === 0} onClick={onPlace}>
+          <button type="button" className="cx-cta full" disabled={busy || locked || cart.length === 0} onClick={() => onPlace(kitchenNote)}>
             {locked ? 'Ordering closed' : busy ? 'Sending...' : 'Place order'}
           </button>
         </div>

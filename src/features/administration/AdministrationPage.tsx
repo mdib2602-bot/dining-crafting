@@ -4,6 +4,7 @@ import QRCode from 'qrcode';
 import { io } from 'socket.io-client';
 import { apiFetch } from '../../shared/api';
 import {
+  downloadCsv,
   formatDate,
   formatDateTime,
   formatShiftDuration,
@@ -55,6 +56,7 @@ function AdministrationConsole({ token }: { token: string }) {
   const [invUnit, setInvUnit] = useState('kg');
   const [invQty, setInvQty] = useState('30');
   const [invReorder, setInvReorder] = useState('5');
+  const [invUnitCostTry, setInvUnitCostTry] = useState('0');
   const [editingInv, setEditingInv] = useState<InventoryItem | null>(null);
   const [confirmDeleteInvId, setConfirmDeleteInvId] = useState<string | null>(null);
 
@@ -83,6 +85,8 @@ function AdministrationConsole({ token }: { token: string }) {
   const [pnlReport, setPnlReport] = useState<{
     profitAndLoss: AdministrationOverview['profitAndLoss'];
     orderHistory: AdministrationOverview['orderHistory'];
+    refunds?: AdministrationOverview['refunds'];
+    paymentBreakdown?: AdministrationOverview['paymentBreakdown'];
   } | null>(null);
   const [pnlLoading, setPnlLoading] = useState(false);
   const [deductKdvFromProfit, setDeductKdvFromProfit] = useState(true);
@@ -157,12 +161,14 @@ function AdministrationConsole({ token }: { token: string }) {
           sku: invSku,
           unit: invUnit,
           storageQuantity: Number(invQty),
-          reorderLevel: Number(invReorder)
+          reorderLevel: Number(invReorder),
+          unitCostMinor: Math.max(0, Math.round((Number(invUnitCostTry) || 0) * 100))
         }
       });
       setNotice(`Added "${invName.trim()}" (${invQty} ${invUnit}) to ${invType}.`);
       setInvName('');
       setInvSku('');
+      setInvUnitCostTry('0');
       await loadOverview();
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Could not add product.');
@@ -185,7 +191,8 @@ function AdministrationConsole({ token }: { token: string }) {
           name: editingInv.name,
           productType: editingInv.product_type,
           unit: editingInv.unit,
-          reorderLevel: editingInv.reorder_level
+          reorderLevel: editingInv.reorder_level,
+          unitCostMinor: Math.max(0, Math.round(Number(editingInv.unit_cost_minor ?? 0)))
         }
       });
       setNotice(`Updated "${editingInv.name}".`);
@@ -471,6 +478,8 @@ function AdministrationConsole({ token }: { token: string }) {
     apiFetch<{
       profitAndLoss: AdministrationOverview['profitAndLoss'];
       orderHistory: AdministrationOverview['orderHistory'];
+      refunds?: AdministrationOverview['refunds'];
+      paymentBreakdown?: AdministrationOverview['paymentBreakdown'];
     }>(`/api/administration/pnl?${params.toString()}`, { token })
       .then(report => {
         if (!cancelled) setPnlReport(report);
@@ -589,6 +598,29 @@ function AdministrationConsole({ token }: { token: string }) {
       await loadOverview();
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Failed to acknowledge alert.');
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function refundPayment(paymentId: string, reason: string) {
+    setBusy(true);
+    setError('');
+    setNotice('');
+    try {
+      await apiFetch<void>(`/api/staff/payments/${paymentId}/refund`, {
+        method: 'POST',
+        token,
+        body: { reason }
+      });
+      setNotice(`Refunded payment #${paymentId} (${reason}).`);
+      const openSessionId = billModal.bill?.sessionId;
+      await loadOverview();
+      if (openSessionId) {
+        await billModal.openBill(openSessionId);
+      }
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Refund failed.');
     } finally {
       setBusy(false);
     }
@@ -967,6 +999,17 @@ function AdministrationConsole({ token }: { token: string }) {
               </label>
 
               <label>
+                Unit cost (TRY / {invUnit || 'unit'})
+                <input
+                  type="number"
+                  step="0.01"
+                  min="0"
+                  value={invUnitCostTry}
+                  onChange={e => setInvUnitCostTry(e.target.value)}
+                />
+              </label>
+
+              <label>
                 Code / SKU (optional)
                 <input placeholder="Auto if empty" value={invSku} onChange={e => setInvSku(e.target.value)} />
               </label>
@@ -1013,6 +1056,22 @@ function AdministrationConsole({ token }: { token: string }) {
                   value={editingInv.reorder_level}
                   onChange={e => setEditingInv({ ...editingInv, reorder_level: Number(e.target.value) })}
                 />
+                <label className="range-field">
+                  <span className="muted small">Unit cost (TRY)</span>
+                  <input
+                    type="number"
+                    step="0.01"
+                    min="0"
+                    style={{ width: 110 }}
+                    value={((editingInv.unit_cost_minor ?? 0) / 100).toFixed(2)}
+                    onChange={e =>
+                      setEditingInv({
+                        ...editingInv,
+                        unit_cost_minor: Math.max(0, Math.round((Number(e.target.value) || 0) * 100))
+                      })
+                    }
+                  />
+                </label>
                 <button type="submit" disabled={busy}>
                   Save
                 </button>
@@ -1038,6 +1097,35 @@ function AdministrationConsole({ token }: { token: string }) {
                   value={invSearch}
                   onChange={e => setInvSearch(e.target.value)}
                 />
+                <button
+                  type="button"
+                  className="ghost-btn"
+                  onClick={() => {
+                    const lowItems = data.inventory.filter(i => i.storage_quantity <= i.reorder_level);
+                    const exportList = lowItems.length > 0 ? lowItems : data.inventory;
+                    downloadCsv(
+                      lowItems.length > 0 ? `dinecraft-low-stock-${toLocalYmd()}.csv` : `dinecraft-inventory-${toLocalYmd()}.csv`,
+                      ['SKU', 'Product', 'Type', 'In Storage', 'Reorder Level', 'Unit', 'Suggested Buy Qty', 'Unit Cost (TRY)', 'Est. Cost (TRY)'],
+                      exportList.map(i => {
+                        const buyQty = Math.max(0, i.reorder_level * 2 - i.storage_quantity);
+                        const costTry = (i.unit_cost_minor ?? 0) / 100;
+                        return [
+                          i.sku,
+                          i.name,
+                          i.product_type,
+                          i.storage_quantity,
+                          i.reorder_level,
+                          i.unit,
+                          buyQty,
+                          costTry.toFixed(2),
+                          (buyQty * costTry).toFixed(2)
+                        ];
+                      })
+                    );
+                  }}
+                >
+                  Low-Stock CSV
+                </button>
                 {(data.archivedInventory?.length ?? 0) > 0 && (
                   <button type="button" className="ghost-btn" onClick={() => setShowArchivedInv(prev => !prev)}>
                     {showArchivedInv ? 'Hide archived' : `Archived (${data.archivedInventory?.length ?? 0})`}
@@ -1052,6 +1140,7 @@ function AdministrationConsole({ token }: { token: string }) {
                     <th>Product</th>
                     <th>Type</th>
                     <th>In Storage</th>
+                    <th>Unit Cost</th>
                     <th>Alert Level</th>
                     <th>Update Stock</th>
                     <th>Action</th>
@@ -1074,6 +1163,10 @@ function AdministrationConsole({ token }: { token: string }) {
                             {item.storage_quantity} {item.unit}
                           </strong>{' '}
                           {low && <span className="badge red">Low</span>}
+                        </td>
+                        <td style={{ whiteSpace: 'nowrap' }}>
+                          {money(item.unit_cost_minor ?? 0)}
+                          <div className="muted small">per {item.unit}</div>
                         </td>
                         <td>
                           {item.reorder_level} {item.unit}
@@ -1281,8 +1374,36 @@ function AdministrationConsole({ token }: { token: string }) {
               </div>
 
               <article className="panel-card">
-                <p className="eyebrow">CONSUMPTION &amp; SLA BREAKDOWN</p>
-                <h2>Portions consumed &amp; kitchen timing</h2>
+                <div className="catalog-head">
+                  <div>
+                    <p className="eyebrow">CONSUMPTION &amp; SLA BREAKDOWN</p>
+                    <h2>Portions consumed &amp; kitchen timing</h2>
+                  </div>
+                  <button
+                    type="button"
+                    className="ghost-btn"
+                    onClick={() =>
+                      downloadCsv(
+                        `dinecraft-consumption-${toLocalYmd()}.csv`,
+                        ['Category', 'Dish', 'Size', 'Portions Ordered', 'Revenue (TRY)', 'Kitchen Stock', 'Last Ordered', 'Early', 'On Time', 'Late'],
+                        effectiveConsumption.map(r => [
+                          r.category,
+                          r.name,
+                          r.size,
+                          r.portions_ordered,
+                          (r.revenue_minor / 100).toFixed(2),
+                          r.kitchen_stock,
+                          r.last_ordered_at ?? '',
+                          r.early_count,
+                          r.on_time_count,
+                          r.late_count
+                        ])
+                      )
+                    }
+                  >
+                    Export CSV
+                  </button>
+                </div>
                 <div className="table-wrap">
                   <table>
                     <thead>
@@ -1406,6 +1527,10 @@ function AdministrationConsole({ token }: { token: string }) {
           const hasPnlFilter = Boolean(pnlRange.fromIso || pnlRange.toIso);
           const effectivePnl = hasPnlFilter && pnlReport ? pnlReport.profitAndLoss : data.profitAndLoss;
           const effectiveHistory = hasPnlFilter && pnlReport ? pnlReport.orderHistory : data.orderHistory;
+          const effectiveRefunds = hasPnlFilter && pnlReport ? (pnlReport.refunds ?? []) : (data.refunds ?? []);
+          const effectivePayBreakdown = hasPnlFilter && pnlReport ? (pnlReport.paymentBreakdown ?? []) : (data.paymentBreakdown ?? []);
+          const refundedTotalMinor = effectivePnl.refundedMinor ?? effectiveRefunds.reduce((s, r) => s + r.amountMinor, 0);
+          const refundedCount = effectivePnl.refundCount ?? effectiveRefunds.length;
           const taxMinor = effectivePnl.taxCollectedMinor ?? 0;
           const baseRevenue = deductKdvFromProfit
             ? (effectivePnl.netRevenueMinor ?? Math.max(0, effectivePnl.revenueMinor - taxMinor))
@@ -1465,6 +1590,15 @@ function AdministrationConsole({ token }: { token: string }) {
                   <strong>{money(effectivePnl.wasteCostMinor)}</strong>
                 </article>
                 <article className="kpi-card">
+                  <p className="eyebrow">REFUNDS / VOIDS</p>
+                  <strong style={refundedTotalMinor > 0 ? { color: '#ff8a80' } : undefined}>
+                    {money(refundedTotalMinor)}
+                  </strong>
+                  <div className="muted small">
+                    {refundedCount} refund{refundedCount === 1 ? '' : 's'} in period
+                  </div>
+                </article>
+                <article className="kpi-card">
                   <p className="eyebrow">FLEXIBLE PROFIT / LOSS</p>
                   <strong>
                     {money(adjustedProfitMinor)} ({adjustedMarginPct}%)
@@ -1517,6 +1651,20 @@ function AdministrationConsole({ token }: { token: string }) {
                     />
                   </label>
                 </div>
+                {effectivePayBreakdown.length > 0 && (
+                  <div className="kpi-row" style={{ marginTop: 14 }}>
+                    {effectivePayBreakdown.map(pm => (
+                      <div key={pm.method} className="kpi-card" style={{ padding: '12px 14px' }}>
+                        <p className="eyebrow">{pm.method.replace('_', ' ').toUpperCase()}</p>
+                        <strong style={{ fontSize: '1.05rem' }}>{money(pm.netMinor)}</strong>
+                        <div className="muted small">
+                          {pm.count} paid ({money(pm.collectedMinor)})
+                          {pm.refundCount > 0 ? ` · ${pm.refundCount} refunded (-${money(pm.refundedMinor)})` : ''}
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                )}
               </article>
 
               <article className="panel-card">
@@ -1525,6 +1673,30 @@ function AdministrationConsole({ token }: { token: string }) {
                     <p className="eyebrow">ORDER HISTORY</p>
                     <h2>Completed &amp; paid dining sessions</h2>
                   </div>
+                  <button
+                    type="button"
+                    className="ghost-btn"
+                    onClick={() =>
+                      downloadCsv(
+                        `dinecraft-pnl-history-${toLocalYmd()}.csv`,
+                        ['Session ID', 'Table', 'Opened At', 'Closed At', 'Orders', 'KDV / Tax (TRY)', 'Total Billed (TRY)', 'Total Paid (TRY)', 'Refunded (TRY)', 'Refund Count'],
+                        effectiveHistory.map(r => [
+                          r.sessionId,
+                          r.tableLabel,
+                          r.openedAt,
+                          r.closedAt,
+                          r.orderCount,
+                          ((r.taxMinor ?? 0) / 100).toFixed(2),
+                          (r.totalMinor / 100).toFixed(2),
+                          (r.paidMinor / 100).toFixed(2),
+                          ((r.refundedMinor ?? 0) / 100).toFixed(2),
+                          r.refundCount ?? 0
+                        ])
+                      )
+                    }
+                  >
+                    Export CSV
+                  </button>
                 </div>
                 <div className="table-wrap">
                   <table>
@@ -1538,34 +1710,127 @@ function AdministrationConsole({ token }: { token: string }) {
                         <th>KDV / Tax</th>
                         <th>Total Billed</th>
                         <th>Total Paid</th>
+                        <th>Status</th>
                         <th>Details</th>
                       </tr>
                     </thead>
                     <tbody>
                       {effectiveHistory.length === 0 ? (
                         <tr>
-                          <td colSpan={9} className="muted small">
+                          <td colSpan={10} className="muted small">
                             No completed sessions match the selected date.
                           </td>
                         </tr>
                       ) : (
-                        effectiveHistory.map(row => (
-                          <tr key={row.sessionId}>
-                            <td>#{row.sessionId}</td>
-                            <td>{row.tableLabel}</td>
-                            <td style={{ whiteSpace: 'nowrap' }}>{formatDateTime(row.openedAt)}</td>
-                            <td style={{ whiteSpace: 'nowrap' }}>{formatDateTime(row.closedAt)}</td>
-                            <td>{row.orderCount}</td>
+                        effectiveHistory.map(row => {
+                          const hasRefund = (row.refundedMinor ?? 0) > 0 || (row.refundCount ?? 0) > 0;
+                          return (
+                            <tr key={row.sessionId}>
+                              <td>#{row.sessionId}</td>
+                              <td>{row.tableLabel}</td>
+                              <td style={{ whiteSpace: 'nowrap' }}>{formatDateTime(row.openedAt)}</td>
+                              <td style={{ whiteSpace: 'nowrap' }}>{formatDateTime(row.closedAt)}</td>
+                              <td>{row.orderCount}</td>
+                              <td>
+                                {money(row.taxMinor ?? 0)}
+                                {(row.taxRatePct ?? 0) > 0 && (
+                                  <span className="muted small"> ({row.taxRatePct}%)</span>
+                                )}
+                              </td>
+                              <td>{money(row.totalMinor)}</td>
+                              <td>{money(row.paidMinor)}</td>
+                              <td>
+                                {hasRefund ? (
+                                  <span className="badge red">
+                                    Refunded ({money(row.refundedMinor ?? 0)})
+                                  </span>
+                                ) : (
+                                  <span className="badge green">Paid</span>
+                                )}
+                              </td>
+                              <td>
+                                <button type="button" className="ghost-btn" onClick={() => void billModal.openBill(row.sessionId)}>
+                                  View bill
+                                </button>
+                              </td>
+                            </tr>
+                          );
+                        })
+                      )}
+                    </tbody>
+                  </table>
+                </div>
+              </article>
+
+              <article className="panel-card">
+                <div className="catalog-head">
+                  <div>
+                    <p className="eyebrow">REFUNDS &amp; VOIDS AUDIT LOG</p>
+                    <h2>Refunded payments ({effectiveRefunds.length})</h2>
+                  </div>
+                  {effectiveRefunds.length > 0 && (
+                    <button
+                      type="button"
+                      className="ghost-btn"
+                      onClick={() =>
+                        downloadCsv(
+                          `dinecraft-refunds-${toLocalYmd()}.csv`,
+                          ['Payment ID', 'Session ID', 'Table', 'Amount (TRY)', 'Method', 'Recorded By', 'Refunded At', 'Refunded By', 'Reason'],
+                          effectiveRefunds.map(r => [
+                            r.id,
+                            r.sessionId,
+                            r.tableLabel,
+                            (r.amountMinor / 100).toFixed(2),
+                            r.method,
+                            r.recordedBy,
+                            r.refundedAt,
+                            r.refundedBy,
+                            r.refundReason
+                          ])
+                        )
+                      }
+                    >
+                      Export Refunds CSV
+                    </button>
+                  )}
+                </div>
+                <div className="table-wrap">
+                  <table>
+                    <thead>
+                      <tr>
+                        <th>Refunded At</th>
+                        <th>Session / Table</th>
+                        <th>Amount</th>
+                        <th>Method</th>
+                        <th>Recorded By</th>
+                        <th>Refunded By</th>
+                        <th>Reason</th>
+                        <th>Bill</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {effectiveRefunds.length === 0 ? (
+                        <tr>
+                          <td colSpan={8} className="muted small">
+                            No refunds or voids recorded in this period.
+                          </td>
+                        </tr>
+                      ) : (
+                        effectiveRefunds.map(ref => (
+                          <tr key={ref.id}>
+                            <td style={{ whiteSpace: 'nowrap' }}>{formatDateTime(ref.refundedAt)}</td>
                             <td>
-                              {money(row.taxMinor ?? 0)}
-                              {(row.taxRatePct ?? 0) > 0 && (
-                                <span className="muted small"> ({row.taxRatePct}%)</span>
-                              )}
+                              #{ref.sessionId} · {ref.tableLabel}
                             </td>
-                            <td>{money(row.totalMinor)}</td>
-                            <td>{money(row.paidMinor)}</td>
                             <td>
-                              <button type="button" className="ghost-btn" onClick={() => void billModal.openBill(row.sessionId)}>
+                              <span className="badge red">-{money(ref.amountMinor)}</span>
+                            </td>
+                            <td>{ref.method.replace('_', ' ')}</td>
+                            <td>{ref.recordedBy}</td>
+                            <td>{ref.refundedBy}</td>
+                            <td>{ref.refundReason || '—'}</td>
+                            <td>
+                              <button type="button" className="ghost-btn" onClick={() => void billModal.openBill(ref.sessionId)}>
                                 View bill
                               </button>
                             </td>
@@ -1651,8 +1916,35 @@ function AdministrationConsole({ token }: { token: string }) {
           </article>
 
           <article className="panel-card">
-            <p className="eyebrow">ATTENDANCE LOG</p>
-            <h2>Recent shifts</h2>
+            <div className="catalog-head">
+              <div>
+                <p className="eyebrow">ATTENDANCE LOG</p>
+                <h2>Recent shifts</h2>
+              </div>
+              <button
+                type="button"
+                className="ghost-btn"
+                onClick={() =>
+                  downloadCsv(
+                    `dinecraft-attendance-${toLocalYmd()}.csv`,
+                    ['Staff', 'Username', 'Role', 'Shift Date', 'Clock In', 'Clock Out', 'Duration', 'Status', 'Notes'],
+                    filteredAttendance.map(r => [
+                      r.staff_name,
+                      r.username,
+                      r.role,
+                      r.shift_date,
+                      r.clock_in,
+                      r.clock_out ?? '',
+                      formatShiftDuration(r.clock_in, r.clock_out),
+                      r.status,
+                      r.notes ?? ''
+                    ])
+                  )
+                }
+              >
+                Export CSV
+              </button>
+            </div>
             <DateRangeFilterBar
               preset={attDatePreset}
               selectedDay={attSelectedDay}
@@ -1790,6 +2082,7 @@ function AdministrationConsole({ token }: { token: string }) {
         bill={billModal.bill}
         loading={billModal.loading}
         error={billModal.error}
+        onRefundPayment={refundPayment}
         onClose={billModal.closeBill}
       />
     </>

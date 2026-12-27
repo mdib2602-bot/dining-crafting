@@ -35,10 +35,20 @@ type Props = {
   bill: SessionBillDetails | null;
   loading: boolean;
   error: string;
+  onRefundPayment?: (paymentId: string, reason: string) => Promise<void>;
   onClose: () => void;
 };
 
-export function SessionBillModal({ bill, loading, error, onClose }: Props) {
+export function SessionBillModal({ bill, loading, error, onRefundPayment, onClose }: Props) {
+  const [refundingId, setRefundingId] = useState<string | null>(null);
+  const [refundReason, setRefundReason] = useState('');
+  const [refundBusy, setRefundBusy] = useState(false);
+
+  useEffect(() => {
+    setRefundingId(null);
+    setRefundReason('');
+  }, [bill?.sessionId]);
+
   useEffect(() => {
     if (!bill && !loading && !error) return;
     function onKeyDown(e: KeyboardEvent) {
@@ -240,6 +250,11 @@ export function SessionBillModal({ bill, loading, error, onClose }: Props) {
                             {order.readyAt ? ` · Ready ${formatDateTime(order.readyAt)}` : ''}
                             {order.completionStatus ? ` · ${order.completionStatus.replace('_', ' ')}` : ''}
                           </span>
+                          {order.kitchenNote && (
+                            <div className="muted small" style={{ color: '#fde68a', marginTop: 4 }}>
+                              Note / Allergy: {order.kitchenNote}
+                            </div>
+                          )}
                         </div>
                         <strong>{money(order.orderTotalMinor)}</strong>
                       </div>
@@ -280,18 +295,80 @@ export function SessionBillModal({ bill, loading, error, onClose }: Props) {
                 <p className="muted small">No payment transactions recorded.</p>
               ) : (
                 <ul className="line-list">
-                  {bill.payments.map(p => (
-                    <li key={p.id} className="line-row">
-                      <span>
-                        <strong style={{ textTransform: 'capitalize' }}>{p.method}</strong>{' '}
-                        <span className="muted small">
-                          · {formatDateTime(p.createdAt)} · by {p.recordedBy}
-                          {p.note ? ` — ${p.note}` : ''}
-                        </span>
-                      </span>
-                      <strong>{money(p.amountMinor)}</strong>
-                    </li>
-                  ))}
+                  {bill.payments.map(p => {
+                    const isRefunded = p.status === 'refunded';
+                    return (
+                      <li key={p.id} className="line-row" style={{ flexDirection: 'column', alignItems: 'stretch', gap: 6 }}>
+                        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 10, flexWrap: 'wrap' }}>
+                          <span>
+                            <strong style={{ textTransform: 'capitalize' }}>{p.method}</strong>{' '}
+                            <span className="muted small">
+                              · {formatDateTime(p.createdAt)} · by {p.recordedBy}
+                              {p.note ? ` — ${p.note}` : ''}
+                            </span>
+                            {isRefunded && (
+                              <>
+                                {' '}
+                                <span className="badge red">REFUNDED</span>
+                              </>
+                            )}
+                          </span>
+                          <div className="inline-actions">
+                            <strong style={isRefunded ? { textDecoration: 'line-through', opacity: 0.65 } : undefined}>
+                              {money(p.amountMinor)}
+                            </strong>
+                            {!isRefunded && onRefundPayment && refundingId !== p.id && (
+                              <button
+                                type="button"
+                                className="ghost-btn"
+                                style={{ padding: '4px 10px', fontSize: 12 }}
+                                onClick={() => {
+                                  setRefundingId(p.id);
+                                  setRefundReason('');
+                                }}
+                              >
+                                Refund
+                              </button>
+                            )}
+                          </div>
+                        </div>
+                        {isRefunded && (
+                          <span className="muted small" style={{ color: '#f3a3ad' }}>
+                            Refunded {formatDateTime(p.refundedAt)} by {p.refundedBy ?? 'staff'}
+                            {p.refundReason ? ` — ${p.refundReason}` : ''}
+                          </span>
+                        )}
+                        {refundingId === p.id && onRefundPayment && (
+                          <div className="form-inline">
+                            <input
+                              placeholder="Reason for refund (e.g. wrong charge)"
+                              value={refundReason}
+                              onChange={e => setRefundReason(e.target.value)}
+                            />
+                            <button
+                              type="button"
+                              className="danger-btn"
+                              disabled={refundBusy || refundReason.trim().length < 2}
+                              onClick={() => {
+                                setRefundBusy(true);
+                                void onRefundPayment(p.id, refundReason.trim())
+                                  .then(() => {
+                                    setRefundingId(null);
+                                    setRefundReason('');
+                                  })
+                                  .finally(() => setRefundBusy(false));
+                              }}
+                            >
+                              {refundBusy ? 'Refunding...' : 'Confirm Refund'}
+                            </button>
+                            <button type="button" className="ghost-btn" onClick={() => setRefundingId(null)}>
+                              Cancel
+                            </button>
+                          </div>
+                        )}
+                      </li>
+                    );
+                  })}
                 </ul>
               )}
             </div>

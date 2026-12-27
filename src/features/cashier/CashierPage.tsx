@@ -3,7 +3,7 @@ import { io } from 'socket.io-client';
 import { apiFetch } from '../../shared/api';
 import { formatDateTime, matchesDateFilter, money } from '../../shared/format';
 import type { DateFilterPreset } from '../../shared/format';
-import type { CashierHistoryRow, CashierTable, PaymentMethod, WaitlistEntry } from '../../shared/types';
+import type { CashierHistoryRow, CashierTable, CashierZReport, PaymentMethod, WaitlistEntry } from '../../shared/types';
 import { DateRangeFilterBar } from '../staff/DateRangeFilterBar';
 import { SessionBillModal, useSessionBillModal } from '../staff/SessionBillModal';
 import { StaffLayout } from '../staff/StaffLayout';
@@ -12,6 +12,9 @@ function CashierConsole({ token }: { token: string }) {
   const [tables, setTables] = useState<CashierTable[]>([]);
   const [history, setHistory] = useState<CashierHistoryRow[]>([]);
   const [waitlist, setWaitlist] = useState<WaitlistEntry[]>([]);
+  const [zReport, setZReport] = useState<CashierZReport | null>(null);
+  const [refundingId, setRefundingId] = useState<string | null>(null);
+  const [refundReason, setRefundReason] = useState('');
   const [partyName, setPartyName] = useState('');
   const [partySize, setPartySize] = useState('2');
   const [seatTable, setSeatTable] = useState<Record<string, string>>({});
@@ -49,14 +52,16 @@ function CashierConsole({ token }: { token: string }) {
   const loadTables = useCallback(async () => {
     setError('');
     try {
-      const [rows, histRows, waitRows] = await Promise.all([
+      const [rows, histRows, waitRows, zData] = await Promise.all([
         apiFetch<CashierTable[]>('/api/cashier/tables', { token }),
         apiFetch<CashierHistoryRow[]>('/api/cashier/history', { token }),
-        apiFetch<WaitlistEntry[]>('/api/cashier/waitlist', { token })
+        apiFetch<WaitlistEntry[]>('/api/cashier/waitlist', { token }),
+        apiFetch<CashierZReport>('/api/cashier/z-report', { token }).catch(() => null)
       ]);
       setTables(rows);
       setHistory(histRows);
       setWaitlist(waitRows);
+      if (zData) setZReport(zData);
       setPayAmount(prev => {
         const next: Record<string, string> = {};
         for (const t of rows) {
@@ -202,11 +207,68 @@ function CashierConsole({ token }: { token: string }) {
     }
   }
 
+  async function resolveServiceRequest(id: string) {
+    setError('');
+    try {
+      await apiFetch<void>(`/api/cashier/service-requests/${id}/resolve`, { method: 'POST', token });
+      await loadTables();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Could not resolve service request.');
+    }
+  }
+
+  async function settleIndividualBill(table: CashierTable, deviceId: string, amountMinor: number, label: string) {
+    if (!table.session) return;
+    setBusySlug(table.qrSlug);
+    setError('');
+    try {
+      await apiFetch<void>(`/api/cashier/tables/${table.qrSlug}/payments`, {
+        method: 'POST',
+        token,
+        body: {
+          sessionId: table.session,
+          amountMinor,
+          method: payMethod[table.qrSlug] ?? 'card',
+          note: `${label} individual bill`,
+          individualDeviceId: deviceId
+        }
+      });
+      await loadTables();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Could not collect individual bill.');
+    } finally {
+      setBusySlug(null);
+    }
+  }
+
+  async function refundPayment(paymentId: string, reason: string) {
+    setError('');
+    try {
+      await apiFetch<unknown>(`/api/staff/payments/${paymentId}/refund`, {
+        method: 'POST',
+        token,
+        body: { reason: reason.trim() }
+      });
+      setRefundingId(null);
+      setRefundReason('');
+      await loadTables();
+      if (billModal.bill) {
+        await billModal.openBill(billModal.bill.sessionId);
+      }
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Refund failed.');
+      throw err;
+    }
+  }
+
   const billRequests = tables.filter(
-    t => t.session && (t.billRequestedAt || (t.billApproval?.individualRequests.length ?? 0) > 0)
+    t => t.session && (t.billRequestedAt || (t.billApproval?.individualRequests.some(r => !r.settledAt) ?? false))
+  );
+  const serviceAlerts = tables.flatMap(t =>
+    (t.serviceRequests ?? []).map(sr => ({ ...sr, tableLabel: t.label }))
   );
   const individualAlertCount = tables.reduce(
-    (sum, t) => sum + (t.session ? (t.billApproval?.individualRequests.length ?? 0) : 0),
+    (sum, t) => sum + (t.session ? (t.billApproval?.individualRequests.filter(r => !r.settledAt).length ?? 0) : 0),
     0
   );
   const sharedAlertCount = tables.filter(t => t.session && t.billRequestedAt).length;
@@ -220,6 +282,51 @@ function CashierConsole({ token }: { token: string }) {
             Retry
           </button>
         </div>
+      )}
+
+      {zReport && (
+        <section className="panel-card" style={{ marginBottom: 18 }} aria-label="Today's shift Z-report">
+          <p className="eyebrow">TODAY&apos;S SHIFT Z-REPORT (DRAWER SUMMARY)</p>
+          <div className="kpi-row" style={{ marginTop: 10 }}>
+            {zReport.methods.map(m => (
+              <article key={m.method} className="kpi-card">
+                <p className="eyebrow" style={{ textTransform: 'uppercase' }}>{m.method.replace('_', ' ')}</p>
+                <strong>{money(m.netMinor)}</strong>
+                <div className="muted small">
+                  {m.count} paid{m.refundCount > 0 ? ` · -${money(m.refundedMinor)} refunded` : ''}
+                </div>
+              </article>
+            ))}
+            <article className="kpi-card">
+              <p className="eyebrow">NET COLLECTED TODAY</p>
+              <strong>{money(zReport.netTotalMinor)}</strong>
+              <div className="muted small">
+                {zReport.refundCount > 0 ? `Refunds: ${money(zReport.totalRefundedMinor)} (${zReport.refundCount})` : 'No refunds today'}
+              </div>
+            </article>
+          </div>
+        </section>
+      )}
+
+      {serviceAlerts.length > 0 && (
+        <section className="panel-card alert-panel" aria-label="Waiter service requests">
+          <p className="eyebrow">CALL WAITER REQUESTS</p>
+          <h2>Guest service alerts ({serviceAlerts.length})</h2>
+          <div className="bill-req-list">
+            {serviceAlerts.map(sr => (
+              <div key={sr.id} className="bill-req-chip">
+                <strong>
+                  {sr.tableLabel} · {sr.kind}
+                </strong>
+                <span>{formatDateTime(sr.createdAt)}</span>
+                {sr.note && <em>“{sr.note}”</em>}
+                <button type="button" className="ghost-btn" onClick={() => void resolveServiceRequest(sr.id)}>
+                  Mark done
+                </button>
+              </div>
+            ))}
+          </div>
+        </section>
       )}
 
       {billRequests.length > 0 && (
@@ -239,16 +346,25 @@ function CashierConsole({ token }: { token: string }) {
               ))}
             {tables.flatMap(t =>
               t.session
-                ? (t.billApproval?.individualRequests ?? []).map(ind => (
-                    <div key={`ind-${t.id}-${ind.deviceId}`} className="bill-req-chip">
-                      <strong>
-                        {t.label} · {ind.label} (My Orders Only)
-                      </strong>
-                      <span>Requested {formatDateTime(ind.createdAt)}</span>
-                      <span>Amount: {money(ind.amountMinor)}</span>
-                      {ind.note && <em>“{ind.note}”</em>}
-                    </div>
-                  ))
+                ? (t.billApproval?.individualRequests ?? [])
+                    .filter(ind => !ind.settledAt)
+                    .map(ind => (
+                      <div key={`ind-${t.id}-${ind.deviceId}`} className="bill-req-chip">
+                        <strong>
+                          {t.label} · {ind.label} (My Orders Only)
+                        </strong>
+                        <span>Requested {formatDateTime(ind.createdAt)}</span>
+                        <span>Amount: {money(ind.amountMinor)}</span>
+                        {ind.note && <em>“{ind.note}”</em>}
+                        <button
+                          type="button"
+                          disabled={busySlug === t.qrSlug || t.openOrders > 0}
+                          onClick={() => void settleIndividualBill(t, ind.deviceId, ind.amountMinor, ind.label)}
+                        >
+                          Collect {money(ind.amountMinor)}
+                        </button>
+                      </div>
+                    ))
                 : []
             )}
           </div>
@@ -294,8 +410,8 @@ function CashierConsole({ token }: { token: string }) {
             {table.session && (table.billApproval?.individualRequests.length ?? 0) > 0 && (
               <div className="inline-actions" style={{ flexWrap: 'wrap' }}>
                 {table.billApproval!.individualRequests.map(ind => (
-                  <span key={ind.deviceId} className="badge green">
-                    {ind.label} bill: {money(ind.amountMinor)}
+                  <span key={ind.deviceId} className={`badge ${ind.settledAt ? 'green' : 'yellow'}`}>
+                    {ind.label} bill: {money(ind.amountMinor)}{ind.settledAt ? ' · Paid ✓' : ''}
                   </span>
                 ))}
               </div>
@@ -412,12 +528,67 @@ function CashierConsole({ token }: { token: string }) {
                   <div className="payments-log">
                     <p className="eyebrow">RECORDED PAYMENTS</p>
                     <ul className="compact-list">
-                      {table.payments.map(p => (
-                        <li key={p.id}>
-                          {money(p.amountMinor)} via <strong>{p.method}</strong> ({formatDateTime(p.createdAt)} · {p.recordedBy})
-                          {p.note ? ` — ${p.note}` : ''}
-                        </li>
-                      ))}
+                      {table.payments.map(p => {
+                        const isRefunded = p.status === 'refunded';
+                        return (
+                          <li key={p.id} style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
+                            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
+                              <span>
+                                <span style={isRefunded ? { textDecoration: 'line-through', opacity: 0.65 } : undefined}>
+                                  {money(p.amountMinor)} via <strong>{p.method}</strong>
+                                </span>{' '}
+                                ({formatDateTime(p.createdAt)} · {p.recordedBy})
+                                {p.note ? ` — ${p.note}` : ''}
+                                {isRefunded && (
+                                  <>
+                                    {' '}
+                                    <span className="badge red">Refunded</span>
+                                  </>
+                                )}
+                              </span>
+                              {!isRefunded && refundingId !== p.id && (
+                                <button
+                                  type="button"
+                                  className="ghost-btn"
+                                  style={{ padding: '4px 10px', fontSize: 12 }}
+                                  onClick={() => {
+                                    setRefundingId(p.id);
+                                    setRefundReason('');
+                                  }}
+                                >
+                                  Refund
+                                </button>
+                              )}
+                            </div>
+                            {isRefunded && (
+                              <span className="muted small" style={{ color: '#f3a3ad' }}>
+                                Refunded {formatDateTime(p.refundedAt)} by {p.refundedBy}
+                                {p.refundReason ? ` — ${p.refundReason}` : ''}
+                              </span>
+                            )}
+                            {refundingId === p.id && (
+                              <div className="form-inline" style={{ marginTop: 4 }}>
+                                <input
+                                  placeholder="Refund reason (required)"
+                                  value={refundReason}
+                                  onChange={e => setRefundReason(e.target.value)}
+                                />
+                                <button
+                                  type="button"
+                                  className="danger-btn"
+                                  disabled={refundReason.trim().length < 2}
+                                  onClick={() => void refundPayment(p.id, refundReason).catch(() => undefined)}
+                                >
+                                  Confirm Refund
+                                </button>
+                                <button type="button" className="ghost-btn" onClick={() => setRefundingId(null)}>
+                                  Cancel
+                                </button>
+                              </div>
+                            )}
+                          </li>
+                        );
+                      })}
                     </ul>
                   </div>
                 )}
@@ -600,6 +771,7 @@ function CashierConsole({ token }: { token: string }) {
         bill={billModal.bill}
         loading={billModal.loading}
         error={billModal.error}
+        onRefundPayment={refundPayment}
         onClose={billModal.closeBill}
       />
     </>

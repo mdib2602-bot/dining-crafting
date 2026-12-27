@@ -307,7 +307,7 @@ export function CustomerPage({ tableCode, subView, onNavigate }: Props) {
     );
   }
 
-  async function placeOrder() {
+  async function placeOrder(kitchenNote = '') {
     if (!cart.length || qrExpired) return;
     const submit = async () => {
       setBusy(true);
@@ -319,6 +319,7 @@ export function CustomerPage({ tableCode, subView, onNavigate }: Props) {
           body: {
             sessionId: joinedSession ?? table?.session ?? null,
             deviceId,
+            kitchenNote: kitchenNote.trim(),
             requestId: requestIdRef.current,
             items: cart.map(line => ({
               id: line.variantId,
@@ -412,6 +413,22 @@ export function CustomerPage({ tableCode, subView, onNavigate }: Props) {
       retryFnRef.current = () => {
         void requestBill(note, scope, cancel);
       };
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function callWaiter(kind: string, note = '') {
+    setBusy(true);
+    setError('');
+    try {
+      await apiFetch<unknown>(`/api/table/${encodeURIComponent(tableCode)}/service-request`, {
+        method: 'POST',
+        body: { kind, note }
+      });
+      await loadData();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Could not call waiter.');
     } finally {
       setBusy(false);
     }
@@ -561,7 +578,7 @@ export function CustomerPage({ tableCode, subView, onNavigate }: Props) {
             locked={orderingLocked}
             onBack={() => go('/menu')}
             onChangeQty={changeLineQty}
-            onPlace={() => void placeOrder()}
+            onPlace={kitchenNote => void placeOrder(kitchenNote)}
             onBrowse={() => go('/menu')}
           />
         );
@@ -578,6 +595,7 @@ export function CustomerPage({ tableCode, subView, onNavigate }: Props) {
             allOrdersReady={allOrdersReady}
             onDelete={id => void deleteMyOrder(id)}
             onRequestBill={(note, scope, cancel) => void requestBill(note, scope, cancel)}
+            onCallWaiter={(kind, note) => void callWaiter(kind, note)}
             onApplePay={() => void payWithApplePayDemo()}
             onSubmitReview={submitReview}
             go={go}

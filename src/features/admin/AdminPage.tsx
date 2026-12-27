@@ -804,9 +804,16 @@ function AdminConsole({
   const [tableLabel, setTableLabel] = useState('');
   const [tableSlug, setTableSlug] = useState('');
 
-  // Menu catalog filters
+  // Menu catalog filters & bulk pricing
   const [catalogCategory, setCatalogCategory] = useState<'all' | Category>('all');
   const [catalogSection, setCatalogSection] = useState<'all' | MealRole>('all');
+  const [menuSearch, setMenuSearch] = useState('');
+  const [craftSearch, setCraftSearch] = useState('');
+  const [showBulkMain, setShowBulkMain] = useState(false);
+  const [showBulkCraft, setShowBulkCraft] = useState(false);
+  const [bulkTarget, setBulkTarget] = useState<string>('all');
+  const [bulkMode, setBulkMode] = useState<'percent' | 'fixed_minor'>('percent');
+  const [bulkValue, setBulkValue] = useState('10');
 
   // New staff form
   const [staffName, setStaffName] = useState('');
@@ -1023,6 +1030,41 @@ function AdminConsole({
       await loadOverview();
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Could not update Craft ingredient.');
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function applyBulkPrice(scope: 'main' | 'craft', e: FormEvent) {
+    e.preventDefault();
+    const rawNum = Number(bulkValue);
+    if (!Number.isFinite(rawNum) || rawNum === 0) {
+      setError('Enter a non-zero price adjustment value.');
+      return;
+    }
+    const payloadValue = bulkMode === 'percent' ? rawNum : Math.round(rawNum * 100);
+    setBusy(true);
+    setError('');
+    setNotice('');
+    try {
+      const result = await apiFetch<{ updatedCount: number }>('/api/admin/menu/bulk-price', {
+        method: 'POST',
+        token,
+        body: {
+          scope,
+          category: scope === 'main' ? bulkTarget : undefined,
+          craftBase: scope === 'craft' ? bulkTarget : undefined,
+          mode: bulkMode,
+          value: payloadValue
+        }
+      });
+      const label = bulkMode === 'percent' ? `${rawNum > 0 ? '+' : ''}${rawNum}%` : `${rawNum > 0 ? '+' : ''}${rawNum.toFixed(2)} TRY`;
+      setNotice(`Adjusted prices (${label}) on ${result.updatedCount} ${scope === 'main' ? 'main menu' : 'craft base'} item${result.updatedCount === 1 ? '' : 's'}.`);
+      setShowBulkMain(false);
+      setShowBulkCraft(false);
+      await loadOverview();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Bulk price update failed.');
     } finally {
       setBusy(false);
     }
@@ -1871,18 +1913,69 @@ function AdminConsole({
                 <p className="eyebrow">MENU CATALOG BY CATEGORY &amp; SECTION</p>
                 <h2>Menu dishes ({regularMenu.length} variants)</h2>
               </div>
-              <label className="small">
-                Section:{' '}
-                <select value={catalogSection} onChange={e => setCatalogSection(e.target.value as 'all' | MealRole)}>
-                  <option value="all">All sections</option>
-                  {SECTION_ORDER.map(sec => (
-                    <option key={sec.role} value={sec.role}>
-                      {sec.label}
+              <div className="form-inline" style={{ flexWrap: 'wrap', gap: 8 }}>
+                <input
+                  type="search"
+                  placeholder="Search dish, size, #id..."
+                  value={menuSearch}
+                  onChange={e => setMenuSearch(e.target.value)}
+                />
+                <label className="small">
+                  Section:{' '}
+                  <select value={catalogSection} onChange={e => setCatalogSection(e.target.value as 'all' | MealRole)}>
+                    <option value="all">All sections</option>
+                    {SECTION_ORDER.map(sec => (
+                      <option key={sec.role} value={sec.role}>
+                        {sec.label}
+                      </option>
+                    ))}
+                  </select>
+                </label>
+                <button
+                  type="button"
+                  className="ghost-btn"
+                  onClick={() => {
+                    setBulkTarget(catalogCategory);
+                    setShowBulkMain(prev => !prev);
+                  }}
+                >
+                  {showBulkMain ? 'Close Bulk Price' : 'Bulk Price Adjust'}
+                </button>
+              </div>
+            </div>
+
+            {showBulkMain && (
+              <form className="form-inline alert-panel" style={{ marginBottom: 14, padding: 12, borderRadius: 12, flexWrap: 'wrap', gap: 10 }} onSubmit={e => void applyBulkPrice('main', e)}>
+                <strong className="small">Bulk Adjust Main Menu Prices:</strong>
+                <select value={bulkTarget} onChange={e => setBulkTarget(e.target.value)}>
+                  <option value="all">All Categories</option>
+                  {categoryOrder.map(cat => (
+                    <option key={cat} value={cat}>
+                      {cat}
                     </option>
                   ))}
                 </select>
-              </label>
-            </div>
+                <select value={bulkMode} onChange={e => setBulkMode(e.target.value as 'percent' | 'fixed_minor')}>
+                  <option value="percent">Percent (%)</option>
+                  <option value="fixed_minor">Fixed TRY</option>
+                </select>
+                <input
+                  type="number"
+                  step="any"
+                  style={{ width: 96 }}
+                  value={bulkValue}
+                  onChange={e => setBulkValue(e.target.value)}
+                  placeholder="e.g. 10 or -5"
+                  required
+                />
+                <button type="submit" disabled={busy}>
+                  Apply
+                </button>
+                <button type="button" className="ghost-btn" onClick={() => setShowBulkMain(false)}>
+                  Cancel
+                </button>
+              </form>
+            )}
 
             <div className="catalog-filters" role="tablist" aria-label="Filter menu variants by category">
               <button type="button" aria-pressed={catalogCategory === 'all'} onClick={() => setCatalogCategory('all')}>
@@ -1900,8 +1993,16 @@ function AdminConsole({
 
             <div className="catalog-category-list">
               {categoryOrder.filter(cat => catalogCategory === 'all' || catalogCategory === cat).map(cat => {
+                const q = menuSearch.trim().toLowerCase();
                 const catItems = regularMenu.filter(
-                  m => m.category === cat && (catalogSection === 'all' || m.meal_role === catalogSection)
+                  m =>
+                    m.category === cat &&
+                    (catalogSection === 'all' || m.meal_role === catalogSection) &&
+                    (!q ||
+                      m.name.toLowerCase().includes(q) ||
+                      m.size.toLowerCase().includes(q) ||
+                      m.category.toLowerCase().includes(q) ||
+                      String(m.id).includes(q))
                 );
                 if (catItems.length === 0) return null;
 
@@ -2367,11 +2468,73 @@ function AdminConsole({
           </article>
 
           <article className="panel-card">
-            <p className="eyebrow">CRAFT BASES BY STYLE</p>
-            <h2>Existing Craft Meal Bases ({craftBases.length})</h2>
+            <div className="catalog-head">
+              <div>
+                <p className="eyebrow">CRAFT BASES BY STYLE</p>
+                <h2>Existing Craft Meal Bases ({craftBases.length})</h2>
+              </div>
+              <div className="form-inline" style={{ flexWrap: 'wrap', gap: 8 }}>
+                <input
+                  type="search"
+                  placeholder="Search craft base..."
+                  value={craftSearch}
+                  onChange={e => setCraftSearch(e.target.value)}
+                />
+                <button
+                  type="button"
+                  className="ghost-btn"
+                  onClick={() => {
+                    setBulkTarget('all');
+                    setShowBulkCraft(prev => !prev);
+                  }}
+                >
+                  {showBulkCraft ? 'Close Bulk Price' : 'Bulk Price Adjust'}
+                </button>
+              </div>
+            </div>
+            {showBulkCraft && (
+              <form className="form-inline alert-panel" style={{ marginBottom: 14, padding: 12, borderRadius: 12, flexWrap: 'wrap', gap: 10 }} onSubmit={e => void applyBulkPrice('craft', e)}>
+                <strong className="small">Bulk Adjust Craft Base Prices:</strong>
+                <select value={bulkTarget} onChange={e => setBulkTarget(e.target.value)}>
+                  <option value="all">All Craft Styles</option>
+                  {craftStyleItems.map(s => (
+                    <option key={s.key} value={s.key}>
+                      {s.label}
+                    </option>
+                  ))}
+                </select>
+                <select value={bulkMode} onChange={e => setBulkMode(e.target.value as 'percent' | 'fixed_minor')}>
+                  <option value="percent">Percent (%)</option>
+                  <option value="fixed_minor">Fixed TRY</option>
+                </select>
+                <input
+                  type="number"
+                  step="any"
+                  style={{ width: 96 }}
+                  value={bulkValue}
+                  onChange={e => setBulkValue(e.target.value)}
+                  placeholder="e.g. 10 or -5"
+                  required
+                />
+                <button type="submit" disabled={busy}>
+                  Apply
+                </button>
+                <button type="button" className="ghost-btn" onClick={() => setShowBulkCraft(false)}>
+                  Cancel
+                </button>
+              </form>
+            )}
             <div className="catalog-category-list">
               {craftStyleItems.map(styleOpt => {
-                const items = craftBases.filter(m => matchesCraftStyle(styleOpt.key, m));
+                const q = craftSearch.trim().toLowerCase();
+                const items = craftBases.filter(
+                  m =>
+                    matchesCraftStyle(styleOpt.key, m) &&
+                    (!q ||
+                      m.name.toLowerCase().includes(q) ||
+                      m.size.toLowerCase().includes(q) ||
+                      styleOpt.label.toLowerCase().includes(q))
+                );
                 if (items.length === 0) return null;
                 return (
                   <section key={styleOpt.key} className="catalog-category-block">

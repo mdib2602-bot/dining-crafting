@@ -505,3 +505,54 @@ export async function ensureIstanbulCatalogSeeded(db) {
   );
   console.log('Seeded Istanbul fine-dining 10x10 catalog, soft drinks, raw supplies, and recipes.');
 }
+
+const SUPPLY_UNIT_COST_BY_SKU = {
+  'RAW-CHK-01': 32000,
+  'RAW-SHW-02': 68000,
+  'RAW-BRK-03': 78000,
+  'RAW-PEP-04': 62000,
+  'RAW-BEEF-05': 115000,
+  'RAW-LAMB-06': 95000,
+  'RAW-PLTY-07': 48000,
+  'RAW-SEA-01': 68000,
+  'RAW-SEA-02': 89000,
+  'RAW-TRF-01': 420000,
+  'RAW-VEG-01': 9500,
+  'RAW-VEG-02': 18000,
+  'RAW-FRT-01': 14000,
+  'RAW-DAI-01': 42000,
+  'RAW-DAI-02': 48000,
+  'RAW-DAI-03': 54000,
+  'RAW-DAI-04': 62000,
+  'RAW-FLR-02': 6500,
+  'RAW-PST-01': 14000,
+  'RAW-BRD-03': 2500,
+  'RAW-GRN-01': 13000,
+  'RAW-OIL-01': 42000,
+  'RAW-PAT-01': 92000,
+  'RAW-PAT-02': 78000,
+  'RAW-PAT-03': 46000,
+  'RAW-BEV-01': 3800,
+  'RAW-BEV-02': 7500,
+  'RAW-BEV-03': 15000
+};
+
+export async function ensureSupplyCostsSeeded(db) {
+  const { rowCount } = await db.query(
+    "SELECT 1 FROM app_settings WHERE key = 'seeded_supply_costs_v1'"
+  );
+  if (rowCount > 0) return;
+
+  for (const [sku, costMinor] of Object.entries(SUPPLY_UNIT_COST_BY_SKU)) {
+    await db.query(
+      'UPDATE inventory_items SET unit_cost_minor = $2 WHERE sku = $1 AND variant_id IS NULL AND unit_cost_minor = 0',
+      [sku, costMinor]
+    );
+  }
+  await db.query(
+    'UPDATE inventory_items SET unit_cost_minor = 15000 WHERE variant_id IS NULL AND unit_cost_minor = 0'
+  );
+  await db.query(
+    "INSERT INTO app_settings(key, value) VALUES ('seeded_supply_costs_v1', 'true'::jsonb) ON CONFLICT (key) DO NOTHING"
+  );
+}
