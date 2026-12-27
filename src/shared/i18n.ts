@@ -155,9 +155,13 @@ export function localizeVariantName(v: Pick<MenuVariant, 'name' | 'name_tr'>, la
   return v.name;
 }
 
+const LEAKED_EN_DESC_RE = /\b(tomato|tomatoes|sweet basil|fresh buffalo|stone-baked|sourdough crust|and sweet)\b/i;
+
 export function localizeVariantDesc(v: Pick<MenuVariant, 'description' | 'description_tr'>, lang: Lang): string {
   if (lang === 'tr') {
-    if (v.description_tr && v.description_tr.trim()) return v.description_tr;
+    if (v.description_tr && v.description_tr.trim() && !LEAKED_EN_DESC_RE.test(v.description_tr)) {
+      return v.description_tr;
+    }
     return translateDishDescTr(v.description);
   }
   return v.description;

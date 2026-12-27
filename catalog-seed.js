@@ -632,7 +632,80 @@ const EXACT_TR_DISH_NAMES = {
   'artisan craft plate': 'El Yapımı Özel Tabak'
 };
 
+const EXACT_TR_DESCRIPTIONS = {
+  'char-grilled herb chicken, crisp greens, and garlic aioli on toasted brioche.':
+    'Kızarmış brioche ekmeği üzerinde ızgara otlu tavuk, taze yeşillikler ve sarımsaklı aioli.',
+  'double-cut char-grilled herb chicken with toasted brioche and herb slaw.':
+    'Kızarmış brioche ekmeği ve otlu lahana salatası ile çift porsiyon ızgara otlu tavuk.',
+  'hand-cut golden potatoes tossed in rosemary sea salt.':
+    'Biberiyeli deniz tuzu ile harmanlanmış el kesimi altın sarısı patates kızartması.',
+  'generous sharing portion of rosemary sea-salt golden fries.':
+    'Biberiyeli deniz tuzlu altın sarısı patates kızartması, bol paylaşım porsiyonu.',
+  'san marzano tomato, fresh buffalo mozzarella, and sweet basil.':
+    'San Marzano domatesi, taze manda mozzarella ve taze fesleğen.',
+  '14-inch stone-baked sourdough crust with mozzarella and basil.':
+    'Mozzarella ve taze fesleğenli 35 cm taş fırında ekşi mayalı pizza hamuru.',
+  'crisp beef pepperoni, aged provolone, oregano, and chili honey.':
+    'Çıtır dana pepperoni, dinlendirilmiş provolone, kekik ve acılı bal.',
+  '14-inch stone-baked crust loaded with crisp pepperoni and honey.':
+    'Çıtır pepperoni ve balla hazırlanan 35 cm taş fırın pizza hamuru.',
+  'slow-braised brisket, caramelized onions, and aged cheddar.':
+    'Ağır pişmiş dana döş, karamelize soğan ve dinlendirilmiş cheddar.',
+  'extra brisket and melted cheddar on artisan sourdough.':
+    'Artizan ekşi mayalı ekmek üzerinde ekstra dana döş ve eritilmiş cheddar.',
+  'golden fried cypriot halloumi with pomegranate glaze and mint.':
+    'Nar ekşisi glazürü ve taze nane ile altın sarısı kızarmış Kıbrıs hellimi.',
+  'table-sized platter of crispy halloumi and pomegranate glaze.':
+    'Nar ekşisi glazürü ile masaya paylaşım boy çıtır hellim tabağı.',
+  'warm rosemary focaccia brushed with roasted garlic olive oil.':
+    'Fırınlanmış sarımsaklı zeytinyağı sürülmüş ılık biberiyeli focaccia.',
+  'baby greens, roasted chickpeas, cucumber, and lemon vinaigrette.':
+    'Körpe yeşillikler, fırınlanmış nohut, salatalık ve limonlu sos.',
+  'freshly pressed lemon, crushed garden mint, and cane syrup.':
+    'Taze sıkılmış limon, ezilmiş bahçe nanesi ve kamış şekeri şurubu.',
+  'tall chilled pitcher glass of fresh mint lemonade.':
+    'Buz gibi uzun bardakta taze naneli limonata.',
+  'cold-brewed black tea infused with white peach and soda.':
+    'Beyaz şeftali ve maden suyu ile demlenmiş soğuk siyah çay.',
+  'tall sparkling peach iced tea over clear ice.':
+    'Berrak buz üzerinde uzun bardak gazlı şeftalili soğuk çay.',
+  '48-hour sourdough crust, creamy pugliese burrata, shaved black truffle, and aged parmesan.':
+    '48 saat fermente ekşi mayalı hamur, kremalı Puglia burrata, rendelenmiş siyah trüf ve dinlendirilmiş parmesan.',
+  '14-inch stone-baked sourdough crust finished tableside with black truffle oil.':
+    'Masada siyah trüf yağı ile tamamlanan 35 cm taş fırında ekşi mayalı hamur.',
+  'air-cured beef bresaola, baby wild arugula, shaved grana, and lemon olive oil.':
+    'Kurutulmuş dana bresaola, yabani roka, rendelenmiş grana peyniri ve limonlu zeytinyağı.',
+  'mozzarella, gorgonzola, aged kashar, parmesan, caramelized figs, and wildflower honey.':
+    'Mozzarella, gorgonzola, eski kaşar, parmesan, karamelize incir ve kır çiçeği balı.',
+  'spiced anatolian beef sucuk, melted kars kashar, charred green peppers, and oregano.':
+    'Baharatlı Anadolu dana sucuğu, eritilmiş Kars kaşarı, közlenmiş yeşil biber ve kekik.',
+  'chargrilled herb chicken, genovese basil pesto, buffalo mozzarella, and toasted pine nuts.':
+    'Izgara otlu tavuk, Cenova fesleğen pesto, manda mozzarella ve kavrulmuş çam fıstığı.',
+  'seared prime ribeye slices, truffle aioli, aged gruyere, and caramelized shallots on warm ciabatta.':
+    'Ilık ciabatta ekmeği üzerinde mühürlenmiş antrikot dilimleri, trüflü aioli, dinlendirilmiş gruyere ve karamelize arpacık soğan.',
+  'charred cypriot halloumi, black fig jam, wild arugula, and toasted pistachio on rosemary focaccia.':
+    'Biberiyeli focaccia üzerinde ızgara Kıbrıs hellimi, siyah incir reçeli, yabani roka ve kavrulmuş Antep fıstığı.'
+};
+
 const TR_TERM_MAP = [
+  ['san marzano tomato', 'San Marzano domatesi'],
+  ['fresh buffalo mozzarella', 'taze manda mozzarella'],
+  ['stone-baked sourdough crust', 'taş fırında ekşi mayalı hamur'],
+  ['sweet basil', 'taze fesleğen'],
+  ['pomegranate glaze', 'nar ekşisi glazürü'],
+  ['chili honey', 'acılı bal'],
+  ['sea salt', 'deniz tuzu'],
+  ['caramelized onions', 'karamelize soğan'],
+  ['aged cheddar', 'dinlendirilmiş cheddar'],
+  ['baby greens', 'körpe yeşillikler'],
+  ['roasted chickpeas', 'fırınlanmış nohut'],
+  ['lemon vinaigrette', 'limonlu sos'],
+  ['crisp greens', 'taze yeşillikler'],
+  ['garlic aioli', 'sarımsaklı aioli'],
+  ['herb slaw', 'otlu lahana salatası'],
+  ['freshly pressed', 'taze sıkılmış'],
+  ['cold-brewed', 'soğuk demlenmiş'],
+  ['olive oil', 'zeytinyağı'],
   ['wood-fired', 'Odun Ateşinde'],
   ['charcoal-grilled', 'Kömürde Izgara'],
   ['char-grilled', 'Izgara'],
@@ -644,19 +717,37 @@ const TR_TERM_MAP = [
   ['hand-tossed', 'El Açması'],
   ['stone-baked', 'Taş Fırın'],
   ['house-made', 'Ev Yapımı'],
-  ['grilled', 'Izgara'],
-  ['roasted', 'Fırınlanmış'],
-  ['smoked', 'Tütsülenmiş'],
-  ['crispy', 'Çıtır'],
-  ['spicy', 'Acılı'],
-  ['creamy', 'Kremalı'],
-  ['truffle', 'Trüflü'],
-  ['classic', 'Klasik'],
-  ['fresh', 'Taze'],
-  ['warm', 'Ilık'],
-  ['iced', 'Soğuk'],
-  ['chilled', 'Soğuk'],
-  ['sparkling', 'Maden'],
+  ['grilled', 'ızgara'],
+  ['roasted', 'fırınlanmış'],
+  ['smoked', 'füme'],
+  ['golden', 'altın sarısı'],
+  ['crispy', 'çıtır'],
+  ['spicy', 'acılı'],
+  ['creamy', 'kremalı'],
+  ['truffle', 'trüflü'],
+  ['classic', 'klasik'],
+  ['fresh', 'taze'],
+  ['buffalo', 'manda'],
+  ['sourdough', 'ekşi mayalı'],
+  ['brioche', 'brioche ekmeği'],
+  ['rosemary', 'biberiye'],
+  ['oregano', 'kekik'],
+  ['tomatoes', 'domates'],
+  ['tomato', 'domates'],
+  ['basil', 'fesleğen'],
+  ['cucumber', 'salatalık'],
+  ['melted', 'eritilmiş'],
+  ['served', 'servis edilir'],
+  ['topped', 'süslenir'],
+  ['tossed', 'harmanlanır'],
+  ['brushed', 'sürülerek'],
+  ['over', 'üzerinde'],
+  ['on', 'üzerinde'],
+  ['in', 'içinde'],
+  ['warm', 'sıcak'],
+  ['iced', 'soğuk'],
+  ['chilled', 'soğutulmuş'],
+  ['sparkling', 'gazlı'],
   ['chicken', 'Tavuk'],
   ['beef', 'Dana'],
   ['lamb', 'Kuzu'],
@@ -747,9 +838,23 @@ function autoTranslateDishNameTr(name) {
   return out;
 }
 
+const LEAKED_EN_DESC_RE = /\b(tomato|tomatoes|sweet basil|basil|fresh|buffalo|sourdough|stone-baked|brioche|served|topped|tossed|with|and)\b/i;
+
+function autoTranslateDishDescTr(desc) {
+  const key = String(desc ?? '').trim().toLowerCase();
+  if (!key) return '';
+  if (EXACT_TR_DESCRIPTIONS[key]) return EXACT_TR_DESCRIPTIONS[key];
+  let out = String(desc);
+  for (const [en, tr] of TR_TERM_MAP) {
+    const escaped = en.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    out = out.replace(new RegExp(`\\b${escaped}\\b`, 'gi'), tr);
+  }
+  return out;
+}
+
 export async function ensureTurkishCatalogSeeded(db) {
   const { rowCount } = await db.query(
-    "SELECT 1 FROM app_settings WHERE key = 'seeded_tr_catalog_v2'"
+    "SELECT 1 FROM app_settings WHERE key = 'seeded_tr_catalog_v3'"
   );
   if (rowCount > 0) return;
 
@@ -758,17 +863,23 @@ export async function ensureTurkishCatalogSeeded(db) {
   );
   for (const row of rows) {
     const nextNameTr = row.name_tr && String(row.name_tr).trim() ? row.name_tr : autoTranslateDishNameTr(row.name);
-    const nextDescTr = row.description_tr && String(row.description_tr).trim()
-      ? row.description_tr
-      : autoTranslateDishNameTr(row.description);
-    if (nextNameTr !== row.name_tr || nextDescTr !== row.description_tr) {
+    const descKey = String(row.description ?? '').trim().toLowerCase();
+    const hasExactDesc = Boolean(EXACT_TR_DESCRIPTIONS[descKey]);
+    const currentDescTr = row.description_tr ? String(row.description_tr).trim() : '';
+    const needsDescUpdate = hasExactDesc || !currentDescTr || LEAKED_EN_DESC_RE.test(currentDescTr);
+    const nextDescTr = needsDescUpdate
+      ? autoTranslateDishDescTr(row.description)
+      : row.description_tr;
+    const finalDescTr = nextDescTr === row.description ? (row.description_tr || '') : nextDescTr;
+    const finalNameTr = nextNameTr === row.name ? (row.name_tr || '') : nextNameTr;
+    if (finalNameTr !== row.name_tr || finalDescTr !== row.description_tr) {
       await db.query(
         'UPDATE menu_variants SET name_tr = $2, description_tr = $3 WHERE id = $1',
-        [row.id, nextNameTr === row.name ? (row.name_tr || '') : nextNameTr, nextDescTr === row.description ? (row.description_tr || '') : nextDescTr]
+        [row.id, finalNameTr, finalDescTr]
       );
     }
   }
   await db.query(
-    "INSERT INTO app_settings(key, value) VALUES ('seeded_tr_catalog_v2', 'true'::jsonb) ON CONFLICT (key) DO NOTHING"
+    "INSERT INTO app_settings(key, value) VALUES ('seeded_tr_catalog_v3', 'true'::jsonb) ON CONFLICT (key) DO NOTHING"
   );
 }

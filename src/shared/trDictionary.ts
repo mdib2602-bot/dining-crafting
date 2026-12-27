@@ -632,7 +632,7 @@ const PATTERNS: [RegExp, (...args: string[]) => string][] = [
   [/^(\d+) orders?$/, (_, n) => `${n} sipariş`],
   [/^(\d+) refunds? in period$/, (_, n) => `Bu dönemde ${n} iade`],
   [/^(\d+) reports?$/, (_, n) => `${n} kayıt`],
-  [/^Sign in with a (\w+) account$/i, (_, role) => `Bir ${ROLE_TR[role.toLowerCase()] ?? role} hesabı ile giriş yapın`],
+  [/^Sign in with an? (\w+) account$/i, (_, role) => `Bir ${ROLE_TR[role.toLowerCase()] ?? role} hesabı ile giriş yapın`],
   [/^Orders Queue \((\d+)\)$/, (_, n) => `Sipariş Kuyruğu (${n})`],
   [/^Take from Storage \((\d+)\)$/, (_, n) => `Depodan Al (${n})`],
   [/^Food Waste \((\d+)\)$/, (_, n) => `Gıda İsrafı (${n})`],

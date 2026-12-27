@@ -114,6 +114,7 @@ export function StaffLayout({ requiredRole, title, subtitle, onNavigate, childre
   }
 
   const authorized = Boolean(user && user.role === requiredRole);
+  const roleArticle = /^[aeiou]/i.test(requiredRole) ? 'an' : 'a';
 
   return (
     <div className="staff-shell">
@@ -219,7 +220,7 @@ export function StaffLayout({ requiredRole, title, subtitle, onNavigate, childre
         ) : (
           <article className="access-card">
             <p className="eyebrow">ROLE-PROTECTED CONSOLE</p>
-            <h2>Sign in with a {requiredRole} account</h2>
+            <h2>Sign in with {roleArticle} {requiredRole} account</h2>
             {user && user.role !== requiredRole && (
               <div className="error-banner" role="alert">
                 <span>

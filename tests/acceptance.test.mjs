@@ -2040,7 +2040,7 @@ describe('DineCraft Approved QR & Dining Session Acceptance Tests', () => {
 
   test('AT-36: Project-wide EN/TR translation dictionary, culinary helpers, and seeded Turkish dish names/descriptions', async () => {
     const { translateTextToTr } = await import('../src/shared/trDictionary.ts');
-    const { localizeAddonName, localizeCategoryBlurb, localizeCategoryLabel, localizeSize, translateDishNameTr } = await import('../src/shared/culinaryTr.ts');
+    const { localizeAddonName, localizeCategoryBlurb, localizeCategoryLabel, localizeSize, translateDishDescTr, translateDishNameTr } = await import('../src/shared/culinaryTr.ts');
 
     // 1. Seeded Turkish dish names & descriptions exist in GET /api/menu
     const menu = (await api('/api/menu')).data;
@@ -2084,5 +2084,22 @@ describe('DineCraft Approved QR & Dining Session Acceptance Tests', () => {
     assert.equal(translateTextToTr('DineCraft'), 'DineCraft');
     assert.equal(translateTextToTr('TRY 250.00'), 'TRY 250.00');
     assert.equal(translateTextToTr('RAW-CHK-01'), 'RAW-CHK-01');
+
+    // 5. UI-02 regression: Margherita Turkish descriptions contain no leaked English terms
+    const margheritas = menu.filter(m => m.item_key === 'margherita-pizza');
+    assert.ok(margheritas.length >= 2, 'expected margherita-pizza variants');
+    for (const m of margheritas) {
+      assert.ok(m.description_tr && /fesleğen/i.test(m.description_tr), `expected clean Turkish description_tr for margherita ${m.size}: ${m.description_tr}`);
+      assert.ok(!/\b(tomato|sweet basil|fresh|buffalo|sourdough|crust|and)\b/i.test(m.description_tr), `unexpected leaked English in margherita description_tr: ${m.description_tr}`);
+    }
+    const localMargheritaDesc = translateDishDescTr('San Marzano tomato, fresh buffalo mozzarella, and sweet basil.');
+    assert.ok(/domates/i.test(localMargheritaDesc) && /fesleğen/i.test(localMargheritaDesc));
+    assert.ok(!/\b(tomato|sweet basil|fresh|buffalo|and)\b/i.test(localMargheritaDesc));
+
+    // 6. UI-03 regression: correct a/an article for vowel-initial staff roles
+    assert.equal(translateTextToTr('Sign in with an admin account'), 'Bir yönetici hesabı ile giriş yapın');
+    assert.equal(translateTextToTr('Sign in with an administration account'), 'Bir yönetim hesabı ile giriş yapın');
+    const staffLayoutSrc = await (await import('node:fs/promises')).readFile(new URL('../src/features/staff/StaffLayout.tsx', import.meta.url), 'utf8');
+    assert.ok(!staffLayoutSrc.includes('Sign in with a {requiredRole}'), 'StaffLayout must use dynamic a/an article');
   });
 });
