@@ -1,6 +1,7 @@
 import { useState } from 'react';
 import { backgroundStyle, money, resolveItemImage } from '../../shared/format';
-import type { CartLine, MenuImages, MenuVariant, SessionBilling } from '../../shared/types';
+import { t, useLang } from '../../shared/i18n';
+import type { CartLine, CourseKind, MenuImages, MenuVariant, SessionBilling } from '../../shared/types';
 import { Icon } from './CxIcons';
 
 type Props = {
@@ -12,14 +13,17 @@ type Props = {
   locked: boolean;
   onBack: () => void;
   onChangeQty: (lineKey: string, delta: number) => void;
-  onPlace: (kitchenNote: string) => void;
+  onPlace: (kitchenNote: string, course: CourseKind, holdCourse: boolean) => void;
   onBrowse: () => void;
 };
 
 const QUICK_NOTES = ['No onions', 'Medium-rare', 'Extra spicy', 'Gluten-free', 'Nut allergy'];
 
 export function CartView({ cart, menu, images, billing, busy, locked, onBack, onChangeQty, onPlace, onBrowse }: Props) {
+  const [lang] = useLang();
   const [kitchenNote, setKitchenNote] = useState('');
+  const [course, setCourse] = useState<CourseKind>('immediate');
+  const [holdCourse, setHoldCourse] = useState(false);
   const subtotal = cart.reduce((s, l) => s + l.unitPrice * l.quantity, 0);
   const kcal = cart.reduce((s, l) => s + l.calories * l.quantity, 0);
   const count = cart.reduce((s, l) => s + l.quantity, 0);
@@ -98,7 +102,35 @@ export function CartView({ cart, menu, images, billing, busy, locked, onBack, on
       {cart.length > 0 && (
         <div className="cx-card" style={{ marginTop: 14 }}>
           <div className="cx-card-head">
-            <h2>Kitchen note &amp; allergies</h2>
+            <h2>{t(lang, 'courseLabel')}</h2>
+            <span className="cx-optional">Optional</span>
+          </div>
+          <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6, marginBottom: 14 }}>
+            {(
+              [
+                { value: 'immediate', label: t(lang, 'courseImmediate'), hold: false },
+                { value: 'starter', label: t(lang, 'courseStarter'), hold: false },
+                { value: 'main', label: t(lang, 'courseMainHold'), hold: true },
+                { value: 'dessert', label: t(lang, 'courseDessertHold'), hold: true }
+              ] as const
+            ).map(opt => (
+              <button
+                key={opt.value}
+                type="button"
+                className={course === opt.value ? 'cx-tag hot' : 'cx-ghost'}
+                style={{ width: 'auto', padding: '7px 12px', fontSize: 12.5, border: '1px solid var(--cx-line)', cursor: 'pointer' }}
+                onClick={() => {
+                  setCourse(opt.value);
+                  setHoldCourse(opt.hold);
+                }}
+              >
+                {opt.label}
+              </button>
+            ))}
+          </div>
+
+          <div className="cx-card-head">
+            <h2>{t(lang, 'kitchenNote')}</h2>
             <span className="cx-optional">Optional</span>
           </div>
           <p className="cx-muted small" style={{ marginBottom: 8 }}>
@@ -167,8 +199,8 @@ export function CartView({ cart, menu, images, billing, busy, locked, onBack, on
               </div>
             </div>
           )}
-          <button type="button" className="cx-cta full" disabled={busy || locked || cart.length === 0} onClick={() => onPlace(kitchenNote)}>
-            {locked ? 'Ordering closed' : busy ? 'Sending...' : 'Place order'}
+          <button type="button" className="cx-cta full" disabled={busy || locked || cart.length === 0} onClick={() => onPlace(kitchenNote, course, holdCourse)}>
+            {locked ? 'Ordering closed' : busy ? 'Sending...' : t(lang, 'placeOrder')}
           </button>
         </div>
       </div>

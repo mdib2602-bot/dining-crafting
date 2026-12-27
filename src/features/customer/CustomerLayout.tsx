@@ -1,4 +1,5 @@
 import type { ReactNode } from 'react';
+import { t, useLang } from '../../shared/i18n';
 import { Icon } from './CxIcons';
 
 export type CxTab = 'home' | 'menu' | 'craft' | 'orders';
@@ -15,11 +16,11 @@ type Props = {
   children: ReactNode;
 };
 
-const TABS: { key: CxTab; label: string; path: string; icon: (p: object) => ReactNode }[] = [
-  { key: 'home', label: 'Home', path: '', icon: Icon.Home },
-  { key: 'menu', label: 'Menu', path: '/menu', icon: Icon.Menu },
-  { key: 'craft', label: 'Craft', path: '/craft', icon: Icon.Craft },
-  { key: 'orders', label: 'Orders', path: '/orders', icon: Icon.Orders }
+const TABS: { key: CxTab; labelKey: 'tabHome' | 'tabMenu' | 'tabCraft' | 'tabOrders'; path: string; icon: (p: object) => ReactNode }[] = [
+  { key: 'home', labelKey: 'tabHome', path: '', icon: Icon.Home },
+  { key: 'menu', labelKey: 'tabMenu', path: '/menu', icon: Icon.Menu },
+  { key: 'craft', labelKey: 'tabCraft', path: '/craft', icon: Icon.Craft },
+  { key: 'orders', labelKey: 'tabOrders', path: '/orders', icon: Icon.Orders }
 ];
 
 export function CustomerLayout({
@@ -33,6 +34,7 @@ export function CustomerLayout({
   children
 }: Props) {
   const base = `/table/${encodeURIComponent(tableCode)}`;
+  const [lang, setLang] = useLang();
 
   return (
     <div className="cx">
@@ -49,6 +51,15 @@ export function CustomerLayout({
             Dine<span>Craft</span>
           </a>
           <div className="cx-topbar-right">
+            <button
+              type="button"
+              className="cx-table-pill"
+              aria-label="Switch language EN / TR"
+              onClick={() => setLang(lang === 'en' ? 'tr' : 'en')}
+              style={{ cursor: 'pointer', fontWeight: 700 }}
+            >
+              {lang === 'en' ? 'EN | TR' : 'TR | EN'}
+            </button>
             {tableLabel && <span className="cx-table-pill">{tableLabel}</span>}
             <button
               type="button"
@@ -81,7 +92,7 @@ export function CustomerLayout({
                   <TabIcon />
                   {tab.key === 'orders' && ordersCount > 0 && <span className="cx-badge sm">{ordersCount}</span>}
                 </span>
-                <span>{tab.label}</span>
+                <span>{t(lang, tab.labelKey)}</span>
               </button>
             );
           })}

@@ -5,6 +5,8 @@ export type PaymentMethod = 'cash' | 'card' | 'mobile' | 'apple_pay';
 export type AddonSection = string;
 export type CraftBaseType = string;
 export type TaxonomyKind = 'menu_category' | 'craft_base' | 'addon_section' | 'product_type';
+export type DietaryTag = 'vegetarian' | 'vegan' | 'gluten_free' | 'spicy' | 'halal' | 'contains_nuts' | 'contains_dairy';
+export type CourseKind = 'immediate' | 'starter' | 'main' | 'dessert';
 
 export type CategoryConfig = {
   id: number;
@@ -62,6 +64,9 @@ export type MenuVariant = {
   sort_order?: number;
   deleted_at?: string | null;
   active?: boolean;
+  dietary_tags?: DietaryTag[];
+  name_tr?: string;
+  description_tr?: string;
 };
 
 export type TableOrderItem = {
@@ -72,6 +77,9 @@ export type TableOrderItem = {
   unitPrice: number;
   mealGroup: string | null;
   addonsSummary?: string;
+  voidedAt?: string | null;
+  voidType?: 'void' | 'comp' | null;
+  voidReason?: string;
 };
 
 export type TableOrder = {
@@ -83,12 +91,16 @@ export type TableOrder = {
   completion_status: CompletionStatus | null;
   device_id?: string;
   kitchen_note?: string;
+  course?: CourseKind;
+  held_until_fired?: boolean;
+  fired_at?: string | null;
   items: TableOrderItem[];
 };
 
 export type TablePayment = {
   id: string;
   amount_minor: number;
+  tipMinor?: number;
   method: PaymentMethod;
   created_at: string;
   status?: 'completed' | 'refunded';
@@ -157,9 +169,41 @@ export type PaymentBreakdownRow = {
   method: PaymentMethod;
   count: number;
   collectedMinor: number;
+  tipMinor?: number;
   refundCount: number;
   refundedMinor: number;
   netMinor: number;
+};
+
+export type VoidAuditRow = {
+  id: string;
+  orderId: string;
+  sessionId: string;
+  tableLabel: string;
+  itemName: string;
+  portionSize: string;
+  quantity: number;
+  amountMinor: number;
+  voidType: 'void' | 'comp';
+  voidedAt: string;
+  voidedBy: string;
+  voidReason: string;
+};
+
+export type PeakHourRow = {
+  hour: number;
+  orderCount: number;
+  revenueMinor: number;
+};
+
+export type DishMarginRow = {
+  itemName: string;
+  category: string;
+  portions: number;
+  revenueMinor: number;
+  cogsMinor: number;
+  profitMinor: number;
+  marginPct: number;
 };
 
 export type CashierZReport = {
@@ -167,6 +211,7 @@ export type CashierZReport = {
   to: string;
   methods: PaymentBreakdownRow[];
   totalCollectedMinor: number;
+  totalTipMinor?: number;
   totalRefundedMinor: number;
   refundCount: number;
   netTotalMinor: number;
@@ -247,7 +292,11 @@ export type KitchenOrder = {
   ready_at: string | null;
   completion_status: CompletionStatus | null;
   kitchen_note?: string;
+  course?: CourseKind;
+  held_until_fired?: boolean;
+  fired_at?: string | null;
   items: {
+    id?: string;
     name: string;
     size: string;
     quantity: number;
@@ -257,6 +306,9 @@ export type KitchenOrder = {
     capacity?: number | null;
     craftBase?: CraftBaseType | null;
     stock: number | null;
+    voidedAt?: string | null;
+    voidType?: 'void' | 'comp' | null;
+    voidReason?: string;
   }[];
 };
 
@@ -280,7 +332,9 @@ export type CashierTable = {
   billing?: SessionBilling | null;
   totalOrders: number;
   openOrders: number;
+  heldOrders?: number;
   items: {
+    id?: string;
     orderId: string;
     name: string;
     size: string;
@@ -288,10 +342,16 @@ export type CashierTable = {
     unitPriceMinor: number;
     mealGroup: string | null;
     ready: boolean;
+    course?: CourseKind;
+    heldUntilFired?: boolean;
+    voidedAt?: string | null;
+    voidType?: 'void' | 'comp' | null;
+    voidReason?: string;
   }[];
   payments: {
     id: string;
     amountMinor: number;
+    tipMinor?: number;
     method: PaymentMethod;
     note: string;
     recordedBy: string;
@@ -532,11 +592,17 @@ export type AdministrationOverview = {
     paidMinor: number;
     refundedMinor?: number;
     refundCount?: number;
+    voidedMinor?: number;
+    voidCount?: number;
   }[];
   profitAndLoss: {
     revenueMinor: number;
+    tipsMinor?: number;
     refundedMinor?: number;
     refundCount?: number;
+    voidedMinor?: number;
+    compedMinor?: number;
+    voidCount?: number;
     billedMinor?: number;
     taxCollectedMinor?: number;
     serviceCollectedMinor?: number;
@@ -547,6 +613,9 @@ export type AdministrationOverview = {
     grossMarginPct: number;
   };
   refunds?: RefundAuditRow[];
+  voids?: VoidAuditRow[];
+  peakHours?: PeakHourRow[];
+  dishMargins?: DishMarginRow[];
   paymentBreakdown?: PaymentBreakdownRow[];
   attendanceQr?: AttendanceQrConfig;
   billingSettings?: BillingSettings;
@@ -620,6 +689,10 @@ export type SessionBillItem = {
   lineTotalMinor: number;
   mealGroup: string;
   addonsSummary: string | null;
+  voidedAt?: string | null;
+  voidedBy?: string | null;
+  voidType?: 'void' | 'comp' | null;
+  voidReason?: string;
 };
 
 export type SessionBillOrder = {
@@ -630,6 +703,9 @@ export type SessionBillOrder = {
   readyAt: string | null;
   completionStatus: string | null;
   kitchenNote?: string;
+  course?: CourseKind;
+  heldUntilFired?: boolean;
+  firedAt?: string | null;
   orderTotalMinor: number;
   items: SessionBillItem[];
 };
@@ -637,6 +713,7 @@ export type SessionBillOrder = {
 export type SessionBillPayment = {
   id: string;
   amountMinor: number;
+  tipMinor?: number;
   method: PaymentMethod;
   note: string | null;
   recordedBy: string;
@@ -654,6 +731,7 @@ export type SessionBillDetails = {
   closedAt: string | null;
   totalMinor: number;
   paidMinor: number;
+  totalTipMinor?: number;
   balanceMinor: number;
   billing?: SessionBilling;
   orders: SessionBillOrder[];

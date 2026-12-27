@@ -1734,4 +1734,230 @@ describe('DineCraft Approved QR & Dining Session Acceptance Tests', () => {
       assert.equal(item.price, expected, `expected ${item.name} (${item.size}) price ${expected}, got ${item.price}`);
     }
   });
+
+  test('AT-31: Security headers, gzip compression, instant token revocation, and self-passcode change', async () => {
+    const adminToken = await login('admin', 'admin123');
+
+    // 1. Security headers + gzip response check
+    const health = await fetch(`${API_BASE}/api/health`);
+    assert.equal(health.status, 200);
+    assert.equal(health.headers.get('x-content-type-options'), 'nosniff');
+    assert.equal(health.headers.get('x-frame-options'), 'SAMEORIGIN');
+    assert.equal(health.headers.get('referrer-policy'), 'strict-origin-when-cross-origin');
+
+    const gzipMenu = await fetch(`${API_BASE}/api/menu`, {
+      headers: { 'Accept-Encoding': 'gzip' }
+    });
+    assert.equal(gzipMenu.status, 200);
+    assert.equal(gzipMenu.headers.get('content-encoding'), 'gzip');
+    const menuData = await gzipMenu.json();
+    assert.ok(Array.isArray(menuData) && menuData.length > 0);
+
+    // 2. Create staff account, log in, revoke active JWT -> immediate 401
+    const createRes = await api('/api/admin/staff', {
+      method: 'POST',
+      token: adminToken,
+      body: { name: 'Revoke Tester', username: 'revoketest', role: 'kitchen', passcode: 'RevokePass1!' }
+    });
+    assert.equal(createRes.status, 201);
+    const overview = (await api('/api/admin/overview', { token: adminToken })).data;
+    const acc = overview.staff.find(s => s.username === 'revoketest');
+    assert.ok(acc);
+
+    const tok1 = await login('revoketest', 'RevokePass1!');
+    assert.equal((await api('/api/staff/me', { token: tok1 })).status, 200);
+
+    assert.equal((await api(`/api/admin/staff/${acc.id}/revoke`, { method: 'POST', token: adminToken })).status, 204);
+    assert.equal((await api('/api/staff/me', { token: tok1 })).status, 401);
+
+    // 3. Re-login and change own passcode -> old token revoked, returned new token works
+    const tok2 = await login('revoketest', 'RevokePass1!');
+    const changeRes = await api('/api/staff/change-passcode', {
+      method: 'POST',
+      token: tok2,
+      body: { currentPasscode: 'RevokePass1!', newPasscode: 'NewPass2026!' }
+    });
+    assert.equal(changeRes.status, 200);
+    assert.ok(changeRes.data.token);
+    assert.equal((await api('/api/staff/me', { token: tok2 })).status, 401);
+    assert.equal((await api('/api/staff/me', { token: changeRes.data.token })).status, 200);
+  });
+
+  test('AT-32: Dietary tags, Turkish localization fields, and Course Hold & Fire', async () => {
+    const adminToken = await login('admin', 'admin123');
+    const kitchenToken = await login('kitchen', 'kitchen123');
+
+    const menuBefore = (await api('/api/menu')).data;
+    assert.ok(
+      menuBefore.some(m => Array.isArray(m.dietary_tags) && m.dietary_tags.length > 0),
+      'expected seeded dietary_tags on menu items'
+    );
+
+    const target = menuBefore.find(m => !m.craft_base && m.stock >= 5);
+    assert.ok(target);
+    assert.equal((await api(`/api/admin/menu/${target.id}`, {
+      method: 'PATCH',
+      token: adminToken,
+      body: {
+        category: target.category,
+        mealRole: target.meal_role,
+        name: target.name,
+        description: target.description,
+        size: target.size,
+        price: target.price,
+        calories: target.calories,
+        proteinG: target.protein_g,
+        fiberG: target.fiber_g,
+        minutes: target.minutes,
+        capacity: target.capacity,
+        active: true,
+        dietaryTags: ['vegetarian', 'spicy'],
+        nameTr: 'Özel Test Yemeği',
+        descriptionTr: 'Türkçe açıklama'
+      }
+    })).status, 204);
+
+    const menuAfter = (await api('/api/menu')).data;
+    const updated = menuAfter.find(m => m.id === target.id);
+    assert.deepEqual(updated.dietary_tags, ['vegetarian', 'spicy']);
+    assert.equal(updated.name_tr, 'Özel Test Yemeği');
+    assert.equal(updated.description_tr, 'Türkçe açıklama');
+
+    // Place a held Main course order and fire it
+    const qr4 = (await api('/api/ipad/table-04')).data.currentQrToken;
+    const t4 = (await api(`/api/table/${qr4}`)).data;
+    assert.equal((await api(`/api/table/${qr4}/orders`, {
+      method: 'POST',
+      body: {
+        sessionId: t4.session,
+        deviceId: 'dev-course-test',
+        requestId: randomUUID(),
+        course: 'main',
+        holdCourse: true,
+        items: [{ id: target.id, quantity: 1 }]
+      }
+    })).status, 204);
+
+    const heldOrder = (await api('/api/kitchen/orders', { token: kitchenToken })).data
+      .find(o => o.qr_slug === 'table-04' && o.held_until_fired === true);
+    assert.ok(heldOrder, 'expected held main-course order in kitchen queue');
+    assert.equal(heldOrder.course, 'main');
+
+    assert.equal((await api(`/api/staff/orders/${heldOrder.id}/fire`, {
+      method: 'POST',
+      token: kitchenToken
+    })).status, 204);
+
+    const firedOrder = (await api('/api/kitchen/orders', { token: kitchenToken })).data
+      .find(o => o.id === heldOrder.id);
+    assert.equal(firedOrder.held_until_fired, false);
+    assert.ok(firedOrder.fired_at);
+  });
+
+  test('AT-33: Staff Void/Comp excludes item from bill and surfaces in P&L analytics (voids, peak hours, dish margins)', async () => {
+    const cashierToken = await login('cashier', 'cashier123');
+    const dirToken = await login('director', 'director123');
+
+    const cT4 = (await api('/api/cashier/tables', { token: cashierToken })).data.find(t => t.qrSlug === 'table-04');
+    assert.ok(cT4 && cT4.session);
+    const activeItem = cT4.items.find(i => !i.voidedAt && i.id);
+    assert.ok(activeItem, 'expected an unvoided order item on Table 04');
+    const totalBefore = cT4.totalMinor;
+
+    const voidRes = await api(`/api/staff/order-items/${activeItem.id}/void`, {
+      method: 'POST',
+      token: cashierToken,
+      body: { type: 'comp', reason: 'VIP complimentary' }
+    });
+    assert.equal(voidRes.status, 200);
+    assert.equal(voidRes.data.voidType, 'comp');
+
+    const billAfter = (await api(`/api/staff/sessions/${cT4.session}`, { token: dirToken })).data;
+    assert.ok(billAfter.totalMinor < totalBefore, 'expected comped item to reduce session total');
+    const compedLine = billAfter.orders.flatMap(o => o.items).find(i => i.id === activeItem.id);
+    assert.equal(compedLine.voidType, 'comp');
+    assert.equal(compedLine.voidReason, 'VIP complimentary');
+
+    const pnl = (await api('/api/administration/pnl', { token: dirToken })).data;
+    assert.ok(pnl.profitAndLoss.compedMinor >= activeItem.unitPriceMinor * activeItem.quantity);
+    assert.ok(pnl.profitAndLoss.voidCount >= 1);
+    assert.ok(pnl.voids.some(v => v.id === activeItem.id && v.voidReason === 'VIP complimentary'));
+    assert.ok(Array.isArray(pnl.peakHours) && pnl.peakHours.length > 0);
+    assert.ok(Array.isArray(pnl.dishMargins) && pnl.dishMargins.length > 0);
+  });
+
+  test('AT-34: Cashier assisted ordering, table transfer, bill merge, and tip tracking in Z-report & P&L', async () => {
+    const adminToken = await login('admin', 'admin123');
+    const cashierToken = await login('cashier', 'cashier123');
+    const kitchenToken = await login('kitchen', 'kitchen123');
+    const dirToken = await login('director', 'director123');
+
+    for (const [label, slug] of [['Table T1', 'table-t1'], ['Table T2', 'table-t2'], ['Table T3', 'table-t3']]) {
+      assert.equal((await api('/api/admin/tables', {
+        method: 'POST', token: adminToken, body: { label, qrSlug: slug }
+      })).status, 201);
+    }
+
+    const drink = (await api('/api/menu')).data.find(m => m.category === 'Drinks' && m.stock >= 10);
+    assert.ok(drink);
+
+    // 1. Assisted order on empty Table T1
+    const assist1 = await api('/api/cashier/tables/table-t1/orders', {
+      method: 'POST',
+      token: cashierToken,
+      body: { items: [{ id: drink.id, quantity: 1 }], kitchenNote: 'No ice' }
+    });
+    assert.equal(assist1.status, 201);
+    assert.ok(assist1.data.sessionId);
+
+    // 2. Transfer Table T1 -> empty Table T2
+    const xferRes = await api('/api/cashier/tables/table-t1/transfer', {
+      method: 'POST',
+      token: cashierToken,
+      body: { targetSlug: 'table-t2' }
+    });
+    assert.equal(xferRes.status, 200);
+    const tablesAfterXfer = (await api('/api/cashier/tables', { token: cashierToken })).data;
+    assert.equal(tablesAfterXfer.find(t => t.qrSlug === 'table-t1').session, null);
+    assert.equal(tablesAfterXfer.find(t => t.qrSlug === 'table-t2').session, assist1.data.sessionId);
+
+    // 3. Assisted order on Table T3, then merge Table T3 -> Table T2
+    const assist3 = await api('/api/cashier/tables/table-t3/orders', {
+      method: 'POST',
+      token: cashierToken,
+      body: { items: [{ id: drink.id, quantity: 1 }] }
+    });
+    assert.equal(assist3.status, 201);
+
+    const mergeRes = await api('/api/cashier/tables/table-t3/merge', {
+      method: 'POST',
+      token: cashierToken,
+      body: { targetSlug: 'table-t2' }
+    });
+    assert.equal(mergeRes.status, 200);
+    assert.equal(mergeRes.data.targetSessionId, assist1.data.sessionId);
+    const tablesAfterMerge = (await api('/api/cashier/tables', { token: cashierToken })).data;
+    assert.equal(tablesAfterMerge.find(t => t.qrSlug === 'table-t3').session, null);
+    const mergedT2 = tablesAfterMerge.find(t => t.qrSlug === 'table-t2');
+    assert.equal(mergedT2.totalOrders, 2);
+
+    // 4. Finish kitchen orders on Table T2 and record payment with 50 TRY tip
+    const t2Orders = (await api('/api/kitchen/orders', { token: kitchenToken })).data.filter(o => o.qr_slug === 'table-t2');
+    for (const o of t2Orders) {
+      assert.equal((await api(`/api/kitchen/orders/${o.id}`, { method: 'POST', token: kitchenToken, body: { action: 'start' } })).status, 204);
+      assert.equal((await api(`/api/kitchen/orders/${o.id}`, { method: 'POST', token: kitchenToken, body: { action: 'ready' } })).status, 204);
+    }
+    const freshT2 = (await api('/api/cashier/tables', { token: cashierToken })).data.find(t => t.qrSlug === 'table-t2');
+    assert.equal((await api('/api/cashier/tables/table-t2/payments', {
+      method: 'POST',
+      token: cashierToken,
+      body: { sessionId: freshT2.session, amountMinor: freshT2.balanceMinor, tipMinor: 5000, method: 'card' }
+    })).status, 204);
+
+    const zReport = (await api('/api/cashier/z-report', { token: cashierToken })).data;
+    assert.ok(zReport.totalTipMinor >= 5000, `expected totalTipMinor >= 5000, got ${zReport.totalTipMinor}`);
+
+    const pnl = (await api('/api/administration/pnl', { token: dirToken })).data;
+    assert.ok(pnl.profitAndLoss.tipsMinor >= 5000, `expected tipsMinor >= 5000, got ${pnl.profitAndLoss.tipsMinor}`);
+  });
 });

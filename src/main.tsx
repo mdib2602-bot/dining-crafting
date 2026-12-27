@@ -1,14 +1,15 @@
-import { useEffect, useState } from 'react';
+import { lazy, Suspense, useEffect, useState } from 'react';
 import { createRoot } from 'react-dom/client';
 import '../style.css';
 import '../customer.css';
-import { AdminPage } from './features/admin/AdminPage';
-import { AdministrationPage } from './features/administration/AdministrationPage';
-import { CashierPage } from './features/cashier/CashierPage';
-import { CustomerPage } from './features/customer/CustomerPage';
-import { TableIpadPage } from './features/customer/TableIpadPage';
-import { KitchenPage } from './features/kitchen/KitchenPage';
-import { AttendanceQrPage } from './features/staff/AttendanceQrPage';
+
+const AdminPage = lazy(() => import('./features/admin/AdminPage').then(m => ({ default: m.AdminPage })));
+const AdministrationPage = lazy(() => import('./features/administration/AdministrationPage').then(m => ({ default: m.AdministrationPage })));
+const CashierPage = lazy(() => import('./features/cashier/CashierPage').then(m => ({ default: m.CashierPage })));
+const CustomerPage = lazy(() => import('./features/customer/CustomerPage').then(m => ({ default: m.CustomerPage })));
+const TableIpadPage = lazy(() => import('./features/customer/TableIpadPage').then(m => ({ default: m.TableIpadPage })));
+const KitchenPage = lazy(() => import('./features/kitchen/KitchenPage').then(m => ({ default: m.KitchenPage })));
+const AttendanceQrPage = lazy(() => import('./features/staff/AttendanceQrPage').then(m => ({ default: m.AttendanceQrPage })));
 
 export type CustomerSubView =
   | { kind: 'home' }
@@ -63,6 +64,17 @@ function matchRoute(pathname: string) {
   return { kind: 'not_found' as const };
 }
 
+function RouteFallback() {
+  return (
+    <main className="customer">
+      <article className="status-card">
+        <p className="eyebrow">DINECRAFT</p>
+        <h2>Loading...</h2>
+      </article>
+    </main>
+  );
+}
+
 function RouterApp() {
   const [pathname, setPathname] = useState(() => window.location.pathname);
 
@@ -82,45 +94,48 @@ function RouterApp() {
 
   const route = matchRoute(pathname);
 
-  if (route.kind === 'customer') {
+  const view = (() => {
+    if (route.kind === 'customer') {
+      return (
+        <CustomerPage
+          key={route.tableCode}
+          tableCode={route.tableCode}
+          subView={route.subView}
+          onNavigate={navigate}
+        />
+      );
+    }
+    if (route.kind === 'ipad') {
+      return <TableIpadPage key={route.tableSlug} tableSlug={route.tableSlug} onNavigate={navigate} />;
+    }
+    if (route.kind === 'attendance') {
+      return <AttendanceQrPage key={route.token} token={route.token} />;
+    }
+    if (route.kind === 'kitchen') {
+      return <KitchenPage onNavigate={navigate} />;
+    }
+    if (route.kind === 'cashier') {
+      return <CashierPage onNavigate={navigate} />;
+    }
+    if (route.kind === 'admin') {
+      return <AdminPage initialTab={route.tab} onNavigate={navigate} />;
+    }
+    if (route.kind === 'administration') {
+      return <AdministrationPage onNavigate={navigate} />;
+    }
     return (
-      <CustomerPage
-        key={route.tableCode}
-        tableCode={route.tableCode}
-        subView={route.subView}
-        onNavigate={navigate}
-      />
+      <main className="customer">
+        <article className="status-card">
+          <p className="eyebrow">DINECRAFT</p>
+          <h1>Page not found</h1>
+          <p className="muted">Scan your table QR code or return to the table menu.</p>
+          <a href="/table/table-01">Go to Table 01 menu</a>
+        </article>
+      </main>
     );
-  }
-  if (route.kind === 'ipad') {
-    return <TableIpadPage key={route.tableSlug} tableSlug={route.tableSlug} onNavigate={navigate} />;
-  }
-  if (route.kind === 'attendance') {
-    return <AttendanceQrPage key={route.token} token={route.token} />;
-  }
-  if (route.kind === 'kitchen') {
-    return <KitchenPage onNavigate={navigate} />;
-  }
-  if (route.kind === 'cashier') {
-    return <CashierPage onNavigate={navigate} />;
-  }
-  if (route.kind === 'admin') {
-    return <AdminPage initialTab={route.tab} onNavigate={navigate} />;
-  }
-  if (route.kind === 'administration') {
-    return <AdministrationPage onNavigate={navigate} />;
-  }
+  })();
 
-  return (
-    <main className="customer">
-      <article className="status-card">
-        <p className="eyebrow">DINECRAFT</p>
-        <h1>Page not found</h1>
-        <p className="muted">Scan your table QR code or return to the table menu.</p>
-        <a href="/table/table-01">Go to Table 01 menu</a>
-      </article>
-    </main>
-  );
+  return <Suspense fallback={<RouteFallback />}>{view}</Suspense>;
 }
 
 createRoot(document.getElementById('root')!).render(<RouterApp />);

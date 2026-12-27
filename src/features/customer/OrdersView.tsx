@@ -1,5 +1,6 @@
 import { useState } from 'react';
 import { formatDateTime, money, timing } from '../../shared/format';
+import { t, useLang } from '../../shared/i18n';
 import type { TableOrder, TableState } from '../../shared/types';
 
 type Review = { rating: number; foodRating: number; serviceRating: number; comment: string };
@@ -16,7 +17,7 @@ type Props = {
   onDelete: (orderId: string) => void;
   onRequestBill: (note: string, scope?: 'shared' | 'individual', cancel?: boolean) => void;
   onCallWaiter: (kind: string, note?: string) => void;
-  onApplePay: () => void;
+  onApplePay: (tipMinor: number) => void;
   onSubmitReview: (review: Review) => Promise<boolean>;
   go: (path: string) => void;
 };
@@ -38,13 +39,19 @@ function OrderCard({
   deleting: boolean;
   onDelete: () => void;
 }) {
+  const [lang] = useLang();
   const status = timing(order, now);
   return (
     <div className={`cx-order ${mine ? 'mine' : ''}`}>
       <div className="cx-order-top">
         <div>
           <strong>Order #{order.id}</strong>
-          <span className={`cx-who ${mine ? 'you' : ''}`}>{mine ? 'Your phone' : 'Another phone'}</span>
+          <span className={`cx-who ${mine ? 'you' : ''}`}>{mine ? t(lang, 'yourPhone') : t(lang, 'anotherPhone')}</span>
+          {order.held_until_fired && !order.ready_at && (
+            <span className="cx-tag" style={{ marginLeft: 6, background: '#fdf3dc', color: '#7b550d' }}>
+              {t(lang, 'heldBadge')}
+            </span>
+          )}
         </div>
         <span className={`cx-st ${status.tone}`}>{status.label}</span>
       </div>
@@ -69,10 +76,15 @@ function OrderCard({
       )}
       <ul className="cx-order-items">
         {order.items.map(item => (
-          <li key={item.id}>
+          <li key={item.id} style={item.voidedAt ? { textDecoration: 'line-through', opacity: 0.65 } : undefined}>
             {item.quantity} × {item.name} ({item.size})
             {item.addonsSummary ? ` + ${item.addonsSummary}` : ''}
             {item.mealGroup ? ` · ${item.mealGroup}` : ''}
+            {item.voidedAt && (
+              <span className="cx-tag out" style={{ marginLeft: 6 }}>
+                {item.voidType === 'comp' ? t(lang, 'comped') : t(lang, 'voided')}
+              </span>
+            )}
           </li>
         ))}
       </ul>
@@ -107,7 +119,10 @@ export function OrdersView({
   onSubmitReview,
   go
 }: Props) {
+  const [lang] = useLang();
   const [note, setNote] = useState('');
+  const [splitWays, setSplitWays] = useState<number>(1);
+  const [tipPct, setTipPct] = useState<number>(0);
   const [reviewOpen, setReviewOpen] = useState(false);
   const [reviewSaved, setReviewSaved] = useState(false);
   const [rating, setRating] = useState(5);
@@ -419,14 +434,56 @@ export function OrdersView({
                 </div>
               )}
 
-              {table.applePay?.enabled && table.balanceMinor > 0 && (
+              {table.balanceMinor > 0 && (
+                <div style={{ marginTop: 10, padding: '10px 12px', borderRadius: 12, border: '1px solid var(--cx-line)', background: 'rgba(255,255,255,0.55)' }}>
+                  <div className="cx-card-head" style={{ marginBottom: 6 }}>
+                    <span className="small" style={{ fontWeight: 700 }}>{t(lang, 'splitCalculator')}</span>
+                    <strong className="small">
+                      {money(Math.ceil(table.balanceMinor / splitWays))} {splitWays > 1 ? `/ ${t(lang, 'perPerson')}` : ''}
+                    </strong>
+                  </div>
+                  <div style={{ display: 'flex', gap: 6 }}>
+                    {[1, 2, 3, 4].map(n => (
+                      <button
+                        key={n}
+                        type="button"
+                        className={splitWays === n ? 'cx-tag hot' : 'cx-ghost'}
+                        style={{ width: 'auto', padding: '5px 12px', fontSize: 12, border: '1px solid var(--cx-line)', cursor: 'pointer' }}
+                        onClick={() => setSplitWays(n)}
+                      >
+                        {n === 1 ? 'Full' : `÷ ${n}`}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+              )}
+
+              {table.applePay?.enabled && table.balanceMinor > 0 && (() => {
+                const tipMinor = Math.round((table.balanceMinor * tipPct) / 100);
+                return (
                 <div className="cx-applepay">
-                  <button type="button" className="cx-apple-btn" disabled={busy || !allOrdersReady} onClick={onApplePay}>
+                  <div style={{ marginBottom: 8 }}>
+                    <div className="small" style={{ fontWeight: 600, marginBottom: 6 }}>{t(lang, 'tipOptional')}: {money(tipMinor)}</div>
+                    <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
+                      {[0, 5, 10, 15].map(pct => (
+                        <button
+                          key={pct}
+                          type="button"
+                          className={tipPct === pct ? 'cx-tag hot' : 'cx-ghost'}
+                          style={{ width: 'auto', padding: '5px 12px', fontSize: 12, border: '1px solid var(--cx-line)', cursor: 'pointer' }}
+                          onClick={() => setTipPct(pct)}
+                        >
+                          {pct === 0 ? 'No tip' : `${pct}%`}
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+                  <button type="button" className="cx-apple-btn" disabled={busy || !allOrdersReady} onClick={() => onApplePay(tipMinor)}>
                     {!allOrdersReady
                       ? 'Payment unlocks when the kitchen finishes your meals'
                       : table.applePay.demoSimulation
-                        ? `Apple Pay (Demo Simulation) · ${money(table.balanceMinor)}`
-                        : `Pay with Apple Pay · ${money(table.balanceMinor)}`}
+                        ? `Apple Pay (Demo Simulation) · ${money(table.balanceMinor + tipMinor)}`
+                        : `Pay with Apple Pay · ${money(table.balanceMinor + tipMinor)}`}
                   </button>
                   {allOrdersReady && table.applePay.demoSimulation && (
                     <p className="cx-muted small">
@@ -434,7 +491,8 @@ export function OrdersView({
                     </p>
                   )}
                 </div>
-              )}
+                );
+              })()}
             </div>
 
             <div className="cx-card">

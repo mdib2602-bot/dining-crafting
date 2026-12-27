@@ -1,5 +1,6 @@
 import { useMemo, useState } from 'react';
 import { backgroundStyle, money, resolveItemImage } from '../../shared/format';
+import { DIETARY_LABELS, localizeVariantDesc, localizeVariantName, useLang } from '../../shared/i18n';
 import type { MenuAddon, MenuImages, MenuVariant } from '../../shared/types';
 import { Icon } from './CxIcons';
 import type { Dish } from './dishes';
@@ -52,6 +53,7 @@ export function MacroBars({ calories, protein, fiber }: { calories: number; prot
 }
 
 export function DishView({ dish, addons, images, locked, busy, onBack, onAdd }: Props) {
+  const [lang] = useLang();
   const [variantId, setVariantId] = useState<number>(dish.variants[0].id);
   const [addonIds, setAddonIds] = useState<number[]>([]);
   const [qty, setQty] = useState(1);
@@ -87,8 +89,17 @@ export function DishView({ dish, addons, images, locked, busy, onBack, onAdd }: 
       <div className="cx-sheet">
         <div className="cx-card">
           <p className="cx-eyebrow">{dish.category}</p>
-          <h1 className="cx-dish-title">{dish.name}</h1>
-          {dish.description && <p className="cx-muted">{dish.description}</p>}
+          <h1 className="cx-dish-title">{localizeVariantName(variant, lang)}</h1>
+          {(variant.dietary_tags?.length ?? 0) > 0 && (
+            <div className="cx-tags" style={{ marginBottom: 8 }}>
+              {(variant.dietary_tags ?? []).map(tag => (
+                <span key={tag} className="cx-tag" style={{ background: 'rgba(180,148,96,0.14)', color: '#6b4e1e' }}>
+                  {DIETARY_LABELS[tag]?.[lang] ?? tag}
+                </span>
+              ))}
+            </div>
+          )}
+          {localizeVariantDesc(variant, lang) && <p className="cx-muted">{localizeVariantDesc(variant, lang)}</p>}
           <p className="cx-big-price">{money(totals.price)}</p>
         </div>
 

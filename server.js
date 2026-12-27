@@ -5,10 +5,11 @@ import { existsSync, readFileSync } from 'node:fs';
 import { networkInterfaces } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { gzip } from 'node:zlib';
 import { PGlite } from '@electric-sql/pglite';
 import pg from 'pg';
 import { Server } from 'socket.io';
-import { ensureIstanbulCatalogSeeded, ensureSupplyCostsSeeded } from './catalog-seed.js';
+import { ensureDietaryTagsSeeded, ensureIstanbulCatalogSeeded, ensureSupplyCostsSeeded } from './catalog-seed.js';
 
 const { DATABASE_URL, STAFF_KEY } = process.env;
 if (!DATABASE_URL || !STAFF_KEY) {
@@ -24,6 +25,8 @@ const RESERVED_USERNAMES = new Set(['system', 'root', 'guest', 'customer', 'tabl
 const RESERVED_TABLE_SLUGS = new Set(['admin', 'administration', 'cashier', 'kitchen', 'api', 'ipad', 'table', 'assets', 'attendance']);
 const MEAL_ROLES = new Set(['main', 'side', 'drink', 'extra']);
 const TAXONOMY_KINDS = new Set(['menu_category', 'craft_base', 'addon_section', 'product_type']);
+const DIETARY_TAGS = new Set(['vegetarian', 'vegan', 'gluten_free', 'spicy', 'halal', 'contains_nuts', 'contains_dairy']);
+const COURSE_KINDS = new Set(['immediate', 'starter', 'main', 'dessert']);
 const DEFAULT_TOP_DISH_KEYS = ['margherita-pizza', 'chicken-sandwich', 'crispy-fries', 'mint-lemonade', 'halloumi-bites'];
 const PAYMENT_METHODS = new Set(['cash', 'card', 'mobile', 'apple_pay']);
 const APPLE_PAY_ENABLED = process.env.ENABLE_APPLE_PAY !== 'false';
@@ -31,6 +34,18 @@ const APPLE_PAY_DEMO = process.env.APPLE_PAY_DEMO !== 'false';
 
 const SCHEMA_COLUMNS_SQL = `
   ALTER TABLE staff_accounts ADD COLUMN IF NOT EXISTS deleted_at timestamptz;
+  ALTER TABLE staff_accounts ADD COLUMN IF NOT EXISTS token_version integer NOT NULL DEFAULT 1;
+  ALTER TABLE menu_variants ADD COLUMN IF NOT EXISTS dietary_tags text[] NOT NULL DEFAULT '{}';
+  ALTER TABLE menu_variants ADD COLUMN IF NOT EXISTS name_tr text NOT NULL DEFAULT '';
+  ALTER TABLE menu_variants ADD COLUMN IF NOT EXISTS description_tr text NOT NULL DEFAULT '';
+  ALTER TABLE orders ADD COLUMN IF NOT EXISTS course text NOT NULL DEFAULT 'immediate';
+  ALTER TABLE orders ADD COLUMN IF NOT EXISTS held_until_fired boolean NOT NULL DEFAULT false;
+  ALTER TABLE orders ADD COLUMN IF NOT EXISTS fired_at timestamptz;
+  ALTER TABLE order_items ADD COLUMN IF NOT EXISTS voided_at timestamptz;
+  ALTER TABLE order_items ADD COLUMN IF NOT EXISTS voided_by text;
+  ALTER TABLE order_items ADD COLUMN IF NOT EXISTS void_type text;
+  ALTER TABLE order_items ADD COLUMN IF NOT EXISTS void_reason text NOT NULL DEFAULT '';
+  ALTER TABLE payments ADD COLUMN IF NOT EXISTS tip_minor bigint NOT NULL DEFAULT 0;
   ALTER TABLE menu_addons ADD COLUMN IF NOT EXISTS section text NOT NULL DEFAULT 'extra';
   ALTER TABLE menu_addons ADD COLUMN IF NOT EXISTS minutes integer NOT NULL DEFAULT 0;
   ALTER TABLE menu_addons ADD COLUMN IF NOT EXISTS craft_bases text[] NOT NULL DEFAULT '{}';
@@ -123,7 +138,7 @@ const SCHEMA_COLUMNS_SQL = `
     SELECT COALESCE(SUM(i.quantity::bigint * i.unit_price_minor), 0)::bigint AS subtotal_minor
     FROM orders o
     JOIN order_items i ON i.order_id = o.id
-    WHERE o.session_id = s.id
+    WHERE o.session_id = s.id AND i.voided_at IS NULL
   ) sub
   CROSS JOIN LATERAL (
     SELECT COALESCE(SUM(p.amount_minor), 0)::bigint AS paid_minor
@@ -346,6 +361,7 @@ function createDatabase(connectionString) {
         }
         await ensureIstanbulCatalogSeeded(pool);
         await ensureSupplyCostsSeeded(pool);
+        await ensureDietaryTagsSeeded(pool);
       },
       query: (sql, params) => pool.query(sql, params),
       connect: () => pool.connect()
@@ -483,6 +499,7 @@ function createDatabase(connectionString) {
     }
     await ensureIstanbulCatalogSeeded({ query });
     await ensureSupplyCostsSeeded({ query });
+    await ensureDietaryTagsSeeded({ query });
   }
 
   return { init, query, connect };
@@ -493,6 +510,40 @@ const app = express();
 app.set('trust proxy', 1);
 const server = createServer(app);
 const io = new Server(server);
+
+app.use((req, res, next) => {
+  res.setHeader('X-Content-Type-Options', 'nosniff');
+  res.setHeader('X-Frame-Options', 'SAMEORIGIN');
+  res.setHeader('Referrer-Policy', 'strict-origin-when-cross-origin');
+  res.setHeader('Permissions-Policy', 'camera=(self), microphone=(), geolocation=()');
+  next();
+});
+
+app.use((req, res, next) => {
+  const accept = String(req.headers['accept-encoding'] ?? '');
+  if (!accept.includes('gzip') || req.method === 'HEAD' || req.path.startsWith('/socket.io')) {
+    return next();
+  }
+  const origSend = res.send.bind(res);
+  res.send = body => {
+    if (res.headersSent || res.getHeader('Content-Encoding')) return origSend(body);
+    const buf = Buffer.isBuffer(body)
+      ? body
+      : typeof body === 'string'
+        ? Buffer.from(body)
+        : null;
+    if (!buf || buf.length < 1024) return origSend(body);
+    gzip(buf, (err, compressed) => {
+      if (err || res.headersSent) return origSend(body);
+      res.setHeader('Content-Encoding', 'gzip');
+      res.setHeader('Vary', 'Accept-Encoding');
+      res.setHeader('Content-Length', String(compressed.length));
+      origSend(compressed);
+    });
+    return res;
+  };
+  next();
+});
 
 app.use('/api/admin', express.json({ limit: '2mb' }));
 app.use(express.json({ limit: '32kb' }));
@@ -806,6 +857,7 @@ function signToken(user) {
     username: user.username,
     name: user.name,
     role: user.role,
+    tv: Number(user.token_version ?? 1),
     exp: Date.now() + TOKEN_TTL_MS
   })).toString('base64url');
   const sig = createHmac('sha256', STAFF_KEY).update(payload).digest('base64url');
@@ -837,11 +889,17 @@ async function authenticateToken(token) {
   const claims = verifyToken(token);
   if (!claims) return null;
   const { rows: [account] } = await db.query(
-    'SELECT id, name, username, role, active, deleted_at FROM staff_accounts WHERE id = $1',
+    'SELECT id, name, username, role, active, deleted_at, token_version FROM staff_accounts WHERE id = $1',
     [claims.id]
   );
   if (!account || !account.active || account.deleted_at || account.role !== claims.role) return null;
+  if (claims.tv !== undefined && Number(claims.tv) !== Number(account.token_version ?? 1)) return null;
   return account;
+}
+
+function sanitizeDietaryTags(raw) {
+  if (!Array.isArray(raw)) return [];
+  return [...new Set(raw.filter(t => typeof t === 'string' && DIETARY_TAGS.has(t)))];
 }
 
 function requireRole(...allowedRoles) {
@@ -1045,7 +1103,7 @@ app.post('/api/staff/login', async (req, res) => {
   checkLoginThrottle(throttleKey);
 
   const { rows: [account] } = await db.query(
-    'SELECT id, name, username, role, passcode_hash, active, deleted_at FROM staff_accounts WHERE LOWER(username) = LOWER($1)',
+    'SELECT id, name, username, role, passcode_hash, active, deleted_at, token_version FROM staff_accounts WHERE LOWER(username) = LOWER($1)',
     [cleanUsername]
   );
   if (!account || account.deleted_at || !account.active || !verifyPasscode(passcode, account.passcode_hash)) {
@@ -1054,7 +1112,7 @@ app.post('/api/staff/login', async (req, res) => {
   }
   loginFailures.delete(throttleKey);
   const user = { id: Number(account.id), name: account.name, username: account.username, role: account.role };
-  res.json({ token: signToken(user), user });
+  res.json({ token: signToken({ ...user, token_version: Number(account.token_version ?? 1) }), user });
 });
 
 app.get('/api/staff/me', async (req, res) => {
@@ -1065,13 +1123,38 @@ app.get('/api/staff/me', async (req, res) => {
   res.json({ user: { id: Number(account.id), name: account.name, username: account.username, role: account.role } });
 });
 
+app.post('/api/staff/change-passcode', requireRole('kitchen', 'cashier', 'admin', 'administration'), async (req, res) => {
+  const { currentPasscode, newPasscode } = req.body ?? {};
+  if (typeof currentPasscode !== 'string' || !currentPasscode) {
+    fail(400, 'Enter your current passcode.');
+  }
+  const { rows: [account] } = await db.query(
+    'SELECT id, name, username, role, passcode_hash, token_version FROM staff_accounts WHERE id = $1',
+    [req.staff.id]
+  );
+  if (!account || !verifyPasscode(currentPasscode, account.passcode_hash)) {
+    fail(401, 'Current passcode is incorrect.');
+  }
+  assertValidPasscode(newPasscode, account.username);
+  const { rows: [updated] } = await db.query(
+    `UPDATE staff_accounts
+     SET passcode_hash = $2, token_version = token_version + 1
+     WHERE id = $1
+     RETURNING id, name, username, role, token_version`,
+    [account.id, hashPasscode(newPasscode)]
+  );
+  const user = { id: Number(updated.id), name: updated.name, username: updated.username, role: updated.role };
+  res.json({ token: signToken({ ...user, token_version: Number(updated.token_version ?? 1) }), user });
+});
+
 /* ---------------- Customer Endpoints ---------------- */
 
 app.get('/api/menu', async (_, res) => {
   const { data, hit } = await fetchCatalogCached('menu', async () => {
     const { rows } = await db.query(
       `SELECT mv.id, mv.item_key, mv.category, mv.name, mv.description, mv.size, mv.price, mv.calories, mv.protein_g, mv.fiber_g,
-              mv.minutes, mv.capacity, mv.stock, mv.meal_role, mv.craft_base, mv.sort_order
+              mv.minutes, mv.capacity, mv.stock, mv.meal_role, mv.craft_base, mv.sort_order,
+              mv.dietary_tags, mv.name_tr, mv.description_tr
        FROM menu_variants mv
        LEFT JOIN menu_categories mc ON mc.kind = 'menu_category' AND mc.key = mv.category
        WHERE mv.active = true AND mv.deleted_at IS NULL
@@ -1162,7 +1245,8 @@ app.get('/api/table/:tableCode', async (req, res) => {
   let payments = [];
   if (table.session) {
     const orderRows = await db.query(
-      `SELECT o.id, o.placed_at, o.estimate_minutes, o.started_at, o.ready_at, o.completion_status, o.device_id, o.kitchen_note,
+      `SELECT o.id, o.placed_at, o.estimate_minutes, o.started_at, o.ready_at, o.completion_status,
+              o.device_id, o.kitchen_note, o.course, o.held_until_fired, o.fired_at,
               COALESCE(json_agg(json_build_object(
                 'id', i.id,
                 'name', i.item_name,
@@ -1170,7 +1254,10 @@ app.get('/api/table/:tableCode', async (req, res) => {
                 'quantity', i.quantity,
                 'unitPrice', i.unit_price_minor,
                 'mealGroup', i.meal_group,
-                'addonsSummary', i.addons_summary
+                'addonsSummary', i.addons_summary,
+                'voidedAt', i.voided_at,
+                'voidType', i.void_type,
+                'voidReason', i.void_reason
               ) ORDER BY i.id), '[]'::json) AS items
        FROM orders o
        LEFT JOIN order_items i ON i.order_id = o.id
@@ -1182,7 +1269,7 @@ app.get('/api/table/:tableCode', async (req, res) => {
     orders = orderRows.rows;
 
     const paymentRows = await db.query(
-      `SELECT id, amount_minor, method, created_at, status, refunded_at, refund_reason
+      `SELECT id, amount_minor, method, created_at, status, refunded_at, refund_reason, tip_minor
        FROM payments WHERE session_id = $1 ORDER BY id DESC`,
       [table.session]
     );
@@ -1193,7 +1280,8 @@ app.get('/api/table/:tableCode', async (req, res) => {
       created_at: p.created_at,
       status: p.status ?? 'completed',
       refundedAt: p.refunded_at ?? null,
-      refundReason: p.refund_reason ?? ''
+      refundReason: p.refund_reason ?? '',
+      tipMinor: Number(p.tip_minor ?? 0)
     }));
   }
 
@@ -1267,9 +1355,11 @@ function addonServingGrams(addon) {
 }
 
 app.post('/api/table/:tableCode/orders', async (req, res) => {
-  const { sessionId, requestId, deviceId, kitchenNote, items } = req.body ?? {};
+  const { sessionId, requestId, deviceId, kitchenNote, course, holdCourse, items } = req.body ?? {};
   const cleanDeviceId = typeof deviceId === 'string' ? deviceId.trim().slice(0, 80) : '';
   const cleanKitchenNote = typeof kitchenNote === 'string' ? kitchenNote.trim().slice(0, 180) : '';
+  const cleanCourse = typeof course === 'string' && COURSE_KINDS.has(course) ? course : 'immediate';
+  const heldFlag = Boolean(holdCourse && cleanCourse !== 'immediate');
   if (
     (sessionId != null && (typeof sessionId !== 'string' || !/^\d+$/.test(sessionId)))
     || typeof requestId !== 'string' || !/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i.test(requestId)
@@ -1384,8 +1474,9 @@ app.post('/api/table/:tableCode/orders', async (req, res) => {
     }
 
     const { rows: [order] } = await client.query(
-      'INSERT INTO orders(session_id, qr_token, device_id, request_id, estimate_minutes, kitchen_note) VALUES ($1, $2, $3, $4, $5, $6) RETURNING id',
-      [session.id, table.current_qr_token, cleanDeviceId, requestId, Math.max(1, estimate), cleanKitchenNote]
+      `INSERT INTO orders(session_id, qr_token, device_id, request_id, estimate_minutes, kitchen_note, course, held_until_fired)
+       VALUES ($1, $2, $3, $4, $5, $6, $7, $8) RETURNING id`,
+      [session.id, table.current_qr_token, cleanDeviceId, requestId, Math.max(1, estimate), cleanKitchenNote, cleanCourse, heldFlag]
     );
 
     for (const item of items) {
@@ -1487,7 +1578,8 @@ app.delete('/api/table/:tableCode/orders/:orderId', async (req, res) => {
 
 app.post('/api/table/:tableCode/apple-pay-demo', async (req, res) => {
   if (!APPLE_PAY_ENABLED) fail(404, 'Apple Pay is not configured.');
-  const { sessionId } = req.body ?? {};
+  const { sessionId, tipMinor = 0 } = req.body ?? {};
+  const cleanTip = Number.isInteger(tipMinor) && tipMinor >= 0 && tipMinor <= 10_000_000 ? tipMinor : 0;
   if (typeof sessionId !== 'string' || !/^\d+$/.test(sessionId)) {
     fail(400, 'Invalid session.');
   }
@@ -1512,9 +1604,9 @@ app.post('/api/table/:tableCode/apple-pay-demo', async (req, res) => {
     if (balance <= 0) fail(409, 'No remaining balance to pay.');
 
     await client.query(
-      `INSERT INTO payments(session_id, amount_minor, method, note, recorded_by)
-       VALUES ($1, $2, 'apple_pay', $3, 'guest-apple-pay-demo')`,
-      [session.id, balance, APPLE_PAY_DEMO ? 'Demo simulation' : 'Apple Pay']
+      `INSERT INTO payments(session_id, amount_minor, method, note, recorded_by, tip_minor)
+       VALUES ($1, $2, 'apple_pay', $3, 'guest-apple-pay-demo', $4)`,
+      [session.id, balance, APPLE_PAY_DEMO ? 'Demo simulation' : 'Apple Pay', cleanTip]
     );
     await client.query(
       'UPDATE dining_sessions SET payment_confirmed_at = COALESCE(payment_confirmed_at, now()) WHERE id = $1',
@@ -1820,8 +1912,10 @@ app.post('/api/table/:tableCode/service-request', async (req, res) => {
 
 app.get('/api/kitchen/orders', requireRole('kitchen'), async (_, res) => {
   const { rows } = await db.query(
-    `SELECT o.id, t.label, t.qr_slug, o.placed_at, o.estimate_minutes, o.started_at, o.ready_at, o.completion_status, o.kitchen_note,
+    `SELECT o.id, t.label, t.qr_slug, o.placed_at, o.estimate_minutes, o.started_at, o.ready_at,
+            o.completion_status, o.kitchen_note, o.course, o.held_until_fired, o.fired_at,
             json_agg(json_build_object(
+              'id', i.id,
               'name', i.item_name,
               'size', i.portion_size,
               'quantity', i.quantity,
@@ -1830,7 +1924,10 @@ app.get('/api/kitchen/orders', requireRole('kitchen'), async (_, res) => {
               'durationMinutes', mv.minutes,
               'capacity', mv.capacity,
               'craftBase', mv.craft_base,
-              'stock', mv.stock
+              'stock', mv.stock,
+              'voidedAt', i.voided_at,
+              'voidType', i.void_type,
+              'voidReason', i.void_reason
             ) ORDER BY i.id) AS items
      FROM orders o
      JOIN dining_sessions s ON s.id = o.session_id
@@ -1839,9 +1936,27 @@ app.get('/api/kitchen/orders', requireRole('kitchen'), async (_, res) => {
      LEFT JOIN menu_variants mv ON mv.id = i.variant_id
      WHERE s.closed_at IS NULL
      GROUP BY o.id, t.label, t.qr_slug
-     ORDER BY (o.ready_at IS NOT NULL), o.id`
+     ORDER BY (o.ready_at IS NOT NULL), o.held_until_fired, o.id`
   );
   res.json(rows);
+});
+
+app.post('/api/staff/orders/:id/fire', requireRole('kitchen', 'cashier', 'administration'), async (req, res) => {
+  if (!/^\d{1,18}$/.test(req.params.id)) fail(400, 'Invalid order id.');
+  const { rows: [row] } = await db.query(
+    `UPDATE orders o
+     SET held_until_fired = false, fired_at = COALESCE(fired_at, now())
+     FROM dining_sessions s
+     JOIN dining_tables t ON t.id = s.table_id
+     WHERE o.id = $1 AND s.id = o.session_id AND s.closed_at IS NULL
+     RETURNING o.id, t.current_qr_token`,
+    [req.params.id]
+  );
+  if (!row) fail(404, 'Open order not found.');
+  emitTable(row.current_qr_token);
+  emitStaff('kitchen');
+  emitStaff('cashier');
+  res.sendStatus(204);
 });
 
 app.post('/api/kitchen/orders/:id', requireRole('kitchen'), async (req, res) => {
@@ -1891,7 +2006,10 @@ app.post('/api/kitchen/orders/:id', requireRole('kitchen'), async (req, res) => 
         );
       }
       await deductRecipeSupplies(client, order.id, req.staff.username);
-      await client.query('UPDATE orders SET started_at = clock_timestamp() WHERE id = $1', [order.id]);
+      await client.query(
+        'UPDATE orders SET started_at = clock_timestamp(), held_until_fired = false, fired_at = COALESCE(fired_at, clock_timestamp()) WHERE id = $1',
+        [order.id]
+      );
     }
 
     if (action === 'ready') {
@@ -2114,8 +2232,9 @@ app.get('/api/cashier/tables', requireRole('cashier'), async (_, res) => {
 
   if (openSessionIds.length) {
     const { rows: itemRows } = await db.query(
-      `SELECT o.session_id, o.id AS order_id, o.started_at, o.ready_at,
-              i.item_name, i.portion_size, i.quantity, i.unit_price_minor, i.meal_group
+      `SELECT o.session_id, o.id AS order_id, o.started_at, o.ready_at, o.course, o.held_until_fired,
+              i.id AS item_id, i.item_name, i.portion_size, i.quantity, i.unit_price_minor, i.meal_group,
+              i.voided_at, i.void_type, i.void_reason
        FROM orders o
        JOIN order_items i ON i.order_id = o.id
        WHERE o.session_id = ANY($1::bigint[])
@@ -2126,20 +2245,27 @@ app.get('/api/cashier/tables', requireRole('cashier'), async (_, res) => {
       const sid = String(r.session_id);
       if (!itemsBySession.has(sid)) itemsBySession.set(sid, []);
       itemsBySession.get(sid).push({
+        id: String(r.item_id),
         orderId: String(r.order_id),
         name: r.item_name,
         size: r.portion_size,
         quantity: r.quantity,
         unitPriceMinor: r.unit_price_minor,
         mealGroup: r.meal_group,
-        ready: Boolean(r.ready_at)
+        ready: Boolean(r.ready_at),
+        course: r.course ?? 'immediate',
+        heldUntilFired: Boolean(r.held_until_fired),
+        voidedAt: r.voided_at ?? null,
+        voidType: r.void_type ?? null,
+        voidReason: r.void_reason ?? ''
       });
     }
 
     const { rows: orderStats } = await db.query(
       `SELECT session_id,
               COUNT(*)::int AS total_orders,
-              COUNT(*) FILTER (WHERE ready_at IS NULL)::int AS open_orders
+              COUNT(*) FILTER (WHERE ready_at IS NULL)::int AS open_orders,
+              COUNT(*) FILTER (WHERE held_until_fired = true AND ready_at IS NULL)::int AS held_orders
        FROM orders
        WHERE session_id = ANY($1::bigint[])
        GROUP BY session_id`,
@@ -2148,13 +2274,14 @@ app.get('/api/cashier/tables', requireRole('cashier'), async (_, res) => {
     for (const r of orderStats) {
       orderStatsBySession.set(String(r.session_id), {
         totalOrders: r.total_orders,
-        openOrders: r.open_orders
+        openOrders: r.open_orders,
+        heldOrders: r.held_orders
       });
     }
 
     const { rows: paymentRows } = await db.query(
       `SELECT id, session_id, amount_minor, method, note, recorded_by, created_at,
-              status, refunded_at, refunded_by, refund_reason
+              status, refunded_at, refunded_by, refund_reason, tip_minor
        FROM payments
        WHERE session_id = ANY($1::bigint[])
        ORDER BY id DESC`,
@@ -2166,6 +2293,7 @@ app.get('/api/cashier/tables', requireRole('cashier'), async (_, res) => {
       paymentsBySession.get(sid).push({
         id: String(p.id),
         amountMinor: Number(p.amount_minor),
+        tipMinor: Number(p.tip_minor ?? 0),
         method: p.method,
         note: p.note,
         recordedBy: p.recorded_by,
@@ -2226,6 +2354,7 @@ app.get('/api/cashier/tables', requireRole('cashier'), async (_, res) => {
       billing: sid ? mapSessionBilling(t) : null,
       totalOrders: stats.totalOrders,
       openOrders: stats.openOrders,
+      heldOrders: stats.heldOrders ?? 0,
       items: sid ? (itemsBySession.get(sid) ?? []) : [],
       payments: sid ? (paymentsBySession.get(sid) ?? []) : []
     };
@@ -2345,8 +2474,288 @@ app.post('/api/cashier/waitlist/:id/seat', requireRole('cashier'), async (req, r
   res.sendStatus(204);
 });
 
+app.post('/api/cashier/tables/:slug/orders', requireRole('cashier', 'administration'), async (req, res) => {
+  const { items, kitchenNote, course, holdCourse } = req.body ?? {};
+  const cleanKitchenNote = typeof kitchenNote === 'string' ? kitchenNote.trim().slice(0, 180) : '';
+  const cleanCourse = typeof course === 'string' && COURSE_KINDS.has(course) ? course : 'immediate';
+  const heldFlag = Boolean(holdCourse && cleanCourse !== 'immediate');
+  if (
+    !Array.isArray(items) || !items.length || items.length > 40
+    || items.some(item => !item || !Number.isInteger(item.id) || item.id < 1 || !Number.isInteger(item.quantity) || item.quantity < 1 || item.quantity > 30)
+  ) {
+    fail(400, 'Choose at least one valid dish and quantity.');
+  }
+
+  const outcome = await transaction(async client => {
+    const { table, session: existingSession } = await lockTable(client, req.params.slug);
+    const variantIds = [...new Set(items.map(i => i.id))];
+    const { rows: variants } = await client.query(
+      'SELECT * FROM menu_variants WHERE id = ANY($1::int[]) AND active = true AND deleted_at IS NULL',
+      [variantIds]
+    );
+    if (variants.length !== variantIds.length) fail(400, 'A selected dish is unavailable.');
+
+    let session = existingSession;
+    if (!session) {
+      const billingCfg = await getBillingSettings(client);
+      const { rows: [newSession] } = await client.query(
+        `INSERT INTO dining_sessions(
+           table_id, qr_token, tax_mode, tax_label, tax_rate_pct, service_label, service_charge_pct, cover_fee_minor
+         ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
+         RETURNING id, payment_confirmed_at`,
+        [
+          table.id,
+          table.current_qr_token,
+          billingCfg.taxMode,
+          billingCfg.taxLabel,
+          billingCfg.taxRatePct,
+          billingCfg.serviceLabel,
+          billingCfg.serviceChargePct,
+          billingCfg.coverFeeMinor
+        ]
+      );
+      session = newSession;
+    }
+
+    const byId = new Map(variants.map(v => [v.id, v]));
+    const totalsByVariant = new Map();
+    for (const item of items) totalsByVariant.set(item.id, (totalsByVariant.get(item.id) ?? 0) + item.quantity);
+    let estimate = 0;
+    for (const [vid, qty] of totalsByVariant.entries()) {
+      const v = byId.get(vid);
+      estimate += Math.ceil(qty / Math.max(1, v.capacity)) * v.minutes;
+    }
+
+    const { rows: [order] } = await client.query(
+      `INSERT INTO orders(session_id, qr_token, device_id, request_id, estimate_minutes, kitchen_note, course, held_until_fired)
+       VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
+       RETURNING id`,
+      [session.id, table.current_qr_token, `staff:${req.staff.username}`, randomBytes(16).toString('hex').replace(/(.{8})(.{4})(.{4})(.{4})(.{12})/, '$1-$2-$3-$4-$5'), Math.max(1, estimate), cleanKitchenNote, cleanCourse, heldFlag]
+    );
+
+    for (const item of items) {
+      const v = byId.get(item.id);
+      await client.query(
+        `INSERT INTO order_items(order_id, item_name, portion_size, quantity, unit_price_minor, variant_id, meal_group, addons_summary)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, '')`,
+        [order.id, v.name, v.size, item.quantity, v.price, v.id, null]
+      );
+    }
+
+    await client.query(
+      'UPDATE dining_sessions SET payment_confirmed_at = NULL WHERE id = $1',
+      [session.id]
+    );
+    return { qrToken: table.current_qr_token, orderId: String(order.id), sessionId: String(session.id) };
+  });
+
+  emitTable(outcome.qrToken);
+  emitStaff('kitchen');
+  emitStaff('cashier');
+  emitStaff('administration');
+  res.status(201).json({ orderId: outcome.orderId, sessionId: outcome.sessionId });
+});
+
+app.post('/api/cashier/tables/:slug/transfer', requireRole('cashier', 'administration'), async (req, res) => {
+  const targetSlug = typeof req.body?.targetSlug === 'string' ? req.body.targetSlug.trim() : '';
+  if (!targetSlug || targetSlug === req.params.slug) {
+    fail(400, 'Choose a different destination table.');
+  }
+
+  const outcome = await transaction(async client => {
+    const { rows: pair } = await client.query(
+      'SELECT id, label, qr_slug, current_qr_token, assigned_party, active FROM dining_tables WHERE qr_slug = ANY($1::text[]) ORDER BY id FOR UPDATE',
+      [[req.params.slug, targetSlug]]
+    );
+    const source = pair.find(t => t.qr_slug === req.params.slug);
+    const target = pair.find(t => t.qr_slug === targetSlug);
+    if (!source || !source.active || !target || !target.active) {
+      fail(404, 'Source or destination table not found.');
+    }
+
+    const { rows: sessions } = await client.query(
+      'SELECT id, table_id, qr_token FROM dining_sessions WHERE table_id = ANY($1::bigint[]) AND closed_at IS NULL FOR UPDATE',
+      [[source.id, target.id]]
+    );
+    const sourceSession = sessions.find(s => String(s.table_id) === String(source.id));
+    const targetSession = sessions.find(s => String(s.table_id) === String(target.id));
+    if (!sourceSession) fail(409, 'Source table has no active session to transfer.');
+    if (targetSession) fail(409, 'Destination table already has an active session. Use Merge Bill instead.');
+
+    await client.query(
+      'UPDATE dining_sessions SET table_id = $2, qr_token = $3 WHERE id = $1',
+      [sourceSession.id, target.id, target.current_qr_token]
+    );
+    await client.query(
+      'UPDATE orders SET qr_token = $2 WHERE session_id = $1',
+      [sourceSession.id, target.current_qr_token]
+    );
+    await client.query(
+      "UPDATE table_service_requests SET table_id = $2 WHERE table_id = $1 AND status = 'open'",
+      [source.id, target.id]
+    );
+    await client.query(
+      'UPDATE dining_tables SET assigned_party = $2 WHERE id = $1',
+      [target.id, source.assigned_party ?? '']
+    );
+
+    const oldSourceToken = source.current_qr_token;
+    const newSourceToken = generateQrToken(source.qr_slug);
+    await client.query('UPDATE table_qr_tokens SET expired_at = now() WHERE token = $1 AND expired_at IS NULL', [oldSourceToken]);
+    await client.query('INSERT INTO table_qr_tokens(token, table_id) VALUES ($1, $2)', [newSourceToken, source.id]);
+    await client.query(
+      "UPDATE dining_tables SET current_qr_token = $2, qr_rotated_at = now(), assigned_party = '' WHERE id = $1",
+      [source.id, newSourceToken]
+    );
+
+    return {
+      sessionId: String(sourceSession.id),
+      sourceSlug: source.qr_slug,
+      targetSlug: target.qr_slug,
+      oldSourceToken,
+      targetQrToken: target.current_qr_token
+    };
+  });
+
+  emitQrExpired(outcome.oldSourceToken);
+  emitTable(outcome.targetQrToken);
+  emitIpad(outcome.sourceSlug);
+  emitIpad(outcome.targetSlug);
+  emitStaff('cashier');
+  emitStaff('kitchen');
+  emitStaff('administration');
+  res.json({ sessionId: outcome.sessionId, targetSlug: outcome.targetSlug });
+});
+
+app.post('/api/cashier/tables/:slug/merge', requireRole('cashier', 'administration'), async (req, res) => {
+  const targetSlug = typeof req.body?.targetSlug === 'string' ? req.body.targetSlug.trim() : '';
+  if (!targetSlug || targetSlug === req.params.slug) {
+    fail(400, 'Choose a different destination table to merge into.');
+  }
+
+  const outcome = await transaction(async client => {
+    const { rows: pair } = await client.query(
+      'SELECT id, label, qr_slug, current_qr_token, assigned_party, active FROM dining_tables WHERE qr_slug = ANY($1::text[]) ORDER BY id FOR UPDATE',
+      [[req.params.slug, targetSlug]]
+    );
+    const source = pair.find(t => t.qr_slug === req.params.slug);
+    const target = pair.find(t => t.qr_slug === targetSlug);
+    if (!source || !source.active || !target || !target.active) {
+      fail(404, 'Source or destination table not found.');
+    }
+
+    const { rows: sessions } = await client.query(
+      'SELECT id, table_id, qr_token FROM dining_sessions WHERE table_id = ANY($1::bigint[]) AND closed_at IS NULL FOR UPDATE',
+      [[source.id, target.id]]
+    );
+    const sourceSession = sessions.find(s => String(s.table_id) === String(source.id));
+    const targetSession = sessions.find(s => String(s.table_id) === String(target.id));
+    if (!sourceSession || !targetSession) {
+      fail(409, 'Both tables must have active sessions to merge bills.');
+    }
+
+    await client.query('UPDATE orders SET session_id = $2, qr_token = $3 WHERE session_id = $1', [sourceSession.id, targetSession.id, target.current_qr_token]);
+    await client.query('UPDATE payments SET session_id = $2 WHERE session_id = $1', [sourceSession.id, targetSession.id]);
+    await client.query(
+      `DELETE FROM session_bill_requests sbr
+       WHERE sbr.session_id = $1
+         AND EXISTS (
+           SELECT 1 FROM session_bill_requests tbr
+           WHERE tbr.session_id = $2 AND tbr.device_id = sbr.device_id AND tbr.scope = sbr.scope
+         )`,
+      [sourceSession.id, targetSession.id]
+    );
+    await client.query('UPDATE session_bill_requests SET session_id = $2 WHERE session_id = $1', [sourceSession.id, targetSession.id]);
+    await client.query('UPDATE table_service_requests SET table_id = $2, session_id = $3 WHERE session_id = $1 OR (table_id = $4 AND status = \'open\')', [sourceSession.id, target.id, targetSession.id, source.id]);
+    await client.query('UPDATE dining_sessions SET payment_confirmed_at = NULL WHERE id = $1', [targetSession.id]);
+
+    const rotated = await closeSessionAndRotateQr(client, source, sourceSession.id);
+    return {
+      targetSessionId: String(targetSession.id),
+      closedSessionId: String(sourceSession.id),
+      targetQrToken: target.current_qr_token,
+      targetSlug: target.qr_slug,
+      ...rotated
+    };
+  });
+
+  emitQrExpired(outcome.oldQrToken);
+  emitTable(outcome.targetQrToken);
+  emitIpad(outcome.tableSlug);
+  emitIpad(outcome.targetSlug);
+  emitStaff('cashier');
+  emitStaff('kitchen');
+  emitStaff('administration');
+  res.json({ targetSessionId: outcome.targetSessionId, closedSessionId: outcome.closedSessionId });
+});
+
+app.post('/api/staff/order-items/:id/void', requireRole('cashier', 'administration'), async (req, res) => {
+  if (!/^\d+$/.test(req.params.id)) fail(400, 'Invalid order item id.');
+  const { type = 'void', reason } = req.body ?? {};
+  if (!['void', 'comp'].includes(type)) {
+    fail(400, 'Type must be "void" or "comp".');
+  }
+  const cleanReason = typeof reason === 'string' ? reason.trim().slice(0, 160) : '';
+  if (cleanReason.length < 2) {
+    fail(400, 'Enter a short reason (at least 2 characters).');
+  }
+
+  const outcome = await transaction(async client => {
+    const { rows: [item] } = await client.query(
+      `SELECT i.id, i.order_id, i.item_name, i.portion_size, i.quantity, i.unit_price_minor, i.voided_at,
+              o.session_id, s.closed_at, t.current_qr_token
+       FROM order_items i
+       JOIN orders o ON o.id = i.order_id
+       JOIN dining_sessions s ON s.id = o.session_id
+       JOIN dining_tables t ON t.id = s.table_id
+       WHERE i.id = $1
+       FOR UPDATE OF i`,
+      [req.params.id]
+    );
+    if (!item) fail(404, 'Order item not found.');
+    if (item.voided_at) fail(409, 'This item has already been voided or comped.');
+
+    const { rows: [updated] } = await client.query(
+      `UPDATE order_items
+       SET voided_at = now(), voided_by = $2, void_type = $3, void_reason = $4
+       WHERE id = $1
+       RETURNING id, order_id, item_name, portion_size, quantity, unit_price_minor, voided_at, voided_by, void_type, void_reason`,
+      [item.id, req.staff.username, type, cleanReason]
+    );
+
+    if (!item.closed_at) {
+      const { rows: [totals] } = await client.query(
+        'SELECT total_minor, paid_minor FROM session_bill_totals WHERE session_id = $1',
+        [item.session_id]
+      );
+      if (Number(totals?.total_minor ?? 0) > 0 && Number(totals?.paid_minor ?? 0) >= Number(totals?.total_minor ?? 0)) {
+        await client.query(
+          'UPDATE dining_sessions SET payment_confirmed_at = COALESCE(payment_confirmed_at, now()) WHERE id = $1',
+          [item.session_id]
+        );
+      }
+    }
+
+    return { qrToken: item.closed_at ? null : item.current_qr_token, item: updated };
+  });
+
+  if (outcome.qrToken) emitTable(outcome.qrToken);
+  emitStaff('kitchen');
+  emitStaff('cashier');
+  emitStaff('administration');
+  res.json({
+    id: String(outcome.item.id),
+    orderId: String(outcome.item.order_id),
+    voidType: outcome.item.void_type,
+    voidedAt: outcome.item.voided_at,
+    voidedBy: outcome.item.voided_by,
+    voidReason: outcome.item.void_reason
+  });
+});
+
 app.post('/api/cashier/tables/:slug/payments', requireRole('cashier'), async (req, res) => {
-  const { sessionId, amountMinor, method, note, individualDeviceId } = req.body ?? {};
+  const { sessionId, amountMinor, tipMinor = 0, method, note, individualDeviceId } = req.body ?? {};
+  const cleanTip = Number.isInteger(tipMinor) && tipMinor >= 0 && tipMinor <= 10_000_000 ? tipMinor : 0;
   if (
     typeof sessionId !== 'string' || !/^\d+$/.test(sessionId)
     || !Number.isInteger(amountMinor) || amountMinor <= 0 || amountMinor > 100_000_000
@@ -2372,10 +2781,10 @@ app.post('/api/cashier/tables/:slug/payments', requireRole('cashier'), async (re
       fail(409, 'Payment can only be recorded after the kitchen finishes all orders for this table.');
     }
     const { rows: [createdPay] } = await client.query(
-      `INSERT INTO payments(session_id, amount_minor, method, note, recorded_by, status)
-       VALUES ($1, $2, $3, $4, $5, 'completed')
+      `INSERT INTO payments(session_id, amount_minor, method, note, recorded_by, status, tip_minor)
+       VALUES ($1, $2, $3, $4, $5, 'completed', $6)
        RETURNING id`,
-      [session.id, amountMinor, method, cleanNote, req.staff.username]
+      [session.id, amountMinor, method, cleanNote, req.staff.username, cleanTip]
     );
     if (cleanIndDev && createdPay) {
       await client.query(
@@ -2493,6 +2902,7 @@ app.get('/api/cashier/z-report', requireRole('cashier', 'administration'), async
     `SELECT method,
             COUNT(*) FILTER (WHERE status = 'completed' AND created_at >= $1 AND created_at <= $2)::int AS count,
             COALESCE(SUM(amount_minor) FILTER (WHERE status = 'completed' AND created_at >= $1 AND created_at <= $2), 0)::bigint AS collected_minor,
+            COALESCE(SUM(tip_minor) FILTER (WHERE status = 'completed' AND created_at >= $1 AND created_at <= $2), 0)::bigint AS tip_minor,
             COUNT(*) FILTER (WHERE status = 'refunded' AND refunded_at >= $1 AND refunded_at <= $2)::int AS refund_count,
             COALESCE(SUM(amount_minor) FILTER (WHERE status = 'refunded' AND refunded_at >= $1 AND refunded_at <= $2), 0)::bigint AS refunded_minor
      FROM payments
@@ -2509,6 +2919,7 @@ app.get('/api/cashier/z-report', requireRole('cashier', 'administration'), async
       method,
       count: Number(r?.count ?? 0),
       collectedMinor,
+      tipMinor: Number(r?.tip_minor ?? 0),
       refundCount: Number(r?.refund_count ?? 0),
       refundedMinor,
       netMinor: collectedMinor - refundedMinor
@@ -2516,6 +2927,7 @@ app.get('/api/cashier/z-report', requireRole('cashier', 'administration'), async
   });
   const totalCollectedMinor = methods.reduce((s, m) => s + m.collectedMinor, 0);
   const totalRefundedMinor = methods.reduce((s, m) => s + m.refundedMinor, 0);
+  const totalTipMinor = methods.reduce((s, m) => s + m.tipMinor, 0);
   const refundCount = methods.reduce((s, m) => s + m.refundCount, 0);
 
   res.json({
@@ -2523,6 +2935,7 @@ app.get('/api/cashier/z-report', requireRole('cashier', 'administration'), async
     to: toIso,
     methods,
     totalCollectedMinor,
+    totalTipMinor,
     totalRefundedMinor,
     refundCount,
     netTotalMinor: totalCollectedMinor - totalRefundedMinor
@@ -2593,14 +3006,14 @@ app.get('/api/staff/sessions/:id', requireRole('administration', 'cashier'), asy
 
   const [{ rows: orderRows }, { rows: paymentRows }] = await Promise.all([
     db.query(
-      `SELECT id, placed_at, estimate_minutes, started_at, ready_at, completion_status, kitchen_note
+      `SELECT id, placed_at, estimate_minutes, started_at, ready_at, completion_status, kitchen_note, course, held_until_fired, fired_at
        FROM orders
        WHERE session_id = $1
        ORDER BY placed_at ASC, id ASC`,
       [sessionId]
     ),
     db.query(
-      `SELECT id, amount_minor, method, note, recorded_by, created_at, status, refunded_at, refunded_by, refund_reason
+      `SELECT id, amount_minor, method, note, recorded_by, created_at, status, refunded_at, refunded_by, refund_reason, tip_minor
        FROM payments
        WHERE session_id = $1
        ORDER BY created_at ASC, id ASC`,
@@ -2611,7 +3024,8 @@ app.get('/api/staff/sessions/:id', requireRole('administration', 'cashier'), asy
   const orderIds = orderRows.map(o => o.id);
   const { rows: itemRows } = orderIds.length
     ? await db.query(
-        `SELECT id, order_id, item_name, portion_size, quantity, unit_price_minor, meal_group, addons_summary
+        `SELECT id, order_id, item_name, portion_size, quantity, unit_price_minor, meal_group, addons_summary,
+                voided_at, voided_by, void_type, void_reason
          FROM order_items
          WHERE order_id = ANY($1::bigint[])
          ORDER BY id ASC`,
@@ -2632,7 +3046,11 @@ app.get('/api/staff/sessions/:id', requireRole('administration', 'cashier'), asy
       unitPriceMinor: unitMinor,
       lineTotalMinor: qty * unitMinor,
       mealGroup: row.meal_group,
-      addonsSummary: row.addons_summary || null
+      addonsSummary: row.addons_summary || null,
+      voidedAt: row.voided_at ?? null,
+      voidedBy: row.voided_by ?? null,
+      voidType: row.void_type ?? null,
+      voidReason: row.void_reason ?? ''
     };
     const arr = itemsByOrder.get(key) ?? [];
     arr.push(item);
@@ -2641,6 +3059,9 @@ app.get('/api/staff/sessions/:id', requireRole('administration', 'cashier'), asy
 
   const totalMinor = Number(sessionRow.total_minor);
   const paidMinor = Number(sessionRow.paid_minor);
+  const totalTipMinor = paymentRows
+    .filter(p => (p.status ?? 'completed') === 'completed')
+    .reduce((s, p) => s + Number(p.tip_minor ?? 0), 0);
 
   res.json({
     sessionId: String(sessionRow.session_id),
@@ -2649,6 +3070,7 @@ app.get('/api/staff/sessions/:id', requireRole('administration', 'cashier'), asy
     closedAt: sessionRow.closed_at,
     totalMinor,
     paidMinor,
+    totalTipMinor,
     balanceMinor: totalMinor - paidMinor,
     billing: mapSessionBilling(sessionRow),
     orders: orderRows.map(o => {
@@ -2661,13 +3083,17 @@ app.get('/api/staff/sessions/:id', requireRole('administration', 'cashier'), asy
         readyAt: o.ready_at,
         completionStatus: o.completion_status,
         kitchenNote: o.kitchen_note || '',
-        orderTotalMinor: items.reduce((sum, item) => sum + item.lineTotalMinor, 0),
+        course: o.course ?? 'immediate',
+        heldUntilFired: Boolean(o.held_until_fired),
+        firedAt: o.fired_at ?? null,
+        orderTotalMinor: items.filter(i => !i.voidedAt).reduce((sum, item) => sum + item.lineTotalMinor, 0),
         items
       };
     }),
     payments: paymentRows.map(p => ({
       id: String(p.id),
       amountMinor: Number(p.amount_minor),
+      tipMinor: Number(p.tip_minor ?? 0),
       method: p.method,
       note: p.note || null,
       recordedBy: p.recorded_by,
@@ -3006,8 +3432,12 @@ app.post('/api/admin/menu/bulk-price', requireRole('admin'), async (req, res) =>
 app.post('/api/admin/menu', requireRole('admin'), async (req, res) => {
   const {
     itemKey, category, name, description, size, price,
-    calories, proteinG, fiberG, minutes, capacity, stock, mealRole, craftBase, imageUrl, pinToTopDishes
+    calories, proteinG, fiberG, minutes, capacity, stock, mealRole, craftBase, imageUrl, pinToTopDishes,
+    dietaryTags, nameTr, descriptionTr
   } = req.body ?? {};
+  const cleanDietaryTags = sanitizeDietaryTags(dietaryTags);
+  const cleanNameTr = typeof nameTr === 'string' ? nameTr.trim().slice(0, 80) : '';
+  const cleanDescTr = typeof descriptionTr === 'string' ? descriptionTr.trim().slice(0, 240) : '';
   const cleanCraftBase = typeof craftBase === 'string' && craftBase.trim() ? craftBase.trim() : null;
   const [validCategories, validCraftBases] = await Promise.all([
     getActiveTaxonomySet('menu_category'),
@@ -3038,10 +3468,10 @@ app.post('/api/admin/menu', requireRole('admin'), async (req, res) => {
 
   const createdVariant = await transaction(async client => {
     const { rows: [variant] } = await client.query(
-      `INSERT INTO menu_variants(item_key, category, name, description, size, price, calories, protein_g, fiber_g, minutes, capacity, stock, meal_role, craft_base, sort_order)
-       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, COALESCE((SELECT MAX(sort_order) FROM menu_variants), 0) + 1)
+      `INSERT INTO menu_variants(item_key, category, name, description, size, price, calories, protein_g, fiber_g, minutes, capacity, stock, meal_role, craft_base, sort_order, dietary_tags, name_tr, description_tr)
+       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, COALESCE((SELECT MAX(sort_order) FROM menu_variants), 0) + 1, $15, $16, $17)
        RETURNING *`,
-      [slugKey, category, name.trim(), String(description ?? '').trim(), size.trim(), price, calories, proteinG, fiberG, minutes, capacity, stock, mealRole, cleanCraftBase]
+      [slugKey, category, name.trim(), String(description ?? '').trim(), size.trim(), price, calories, proteinG, fiberG, minutes, capacity, stock, mealRole, cleanCraftBase, cleanDietaryTags, cleanNameTr, cleanDescTr]
     );
     const { rows: [inv] } = await client.query(
       `INSERT INTO inventory_items(name, sku, unit, storage_quantity, reorder_level, variant_id)
@@ -3075,8 +3505,15 @@ app.patch('/api/admin/menu/:id', requireRole('admin'), async (req, res) => {
   if (!/^\d+$/.test(req.params.id)) fail(400, 'Invalid menu item id.');
   const {
     category, name, description, size, price,
-    calories, proteinG, fiberG, minutes, capacity, active, mealRole, craftBase, imageUrl, pinToTopDishes
+    calories, proteinG, fiberG, minutes, capacity, active, mealRole, craftBase, imageUrl, pinToTopDishes,
+    dietaryTags, nameTr, descriptionTr
   } = req.body ?? {};
+  const hasDietary = dietaryTags !== undefined;
+  const cleanDietaryTags = sanitizeDietaryTags(dietaryTags);
+  const hasNameTr = nameTr !== undefined;
+  const cleanNameTr = typeof nameTr === 'string' ? nameTr.trim().slice(0, 80) : '';
+  const hasDescTr = descriptionTr !== undefined;
+  const cleanDescTr = typeof descriptionTr === 'string' ? descriptionTr.trim().slice(0, 240) : '';
   const cleanCraftBase = typeof craftBase === 'string' && craftBase.trim() ? craftBase.trim() : null;
   const [validCategories, validCraftBases] = await Promise.all([
     getActiveTaxonomySet('menu_category'),
@@ -3103,10 +3540,17 @@ app.patch('/api/admin/menu/:id', requireRole('admin'), async (req, res) => {
     `UPDATE menu_variants
      SET category = $2, name = $3, description = $4, size = $5, price = $6,
          calories = $7, protein_g = $8, fiber_g = $9, minutes = $10, capacity = $11,
-         active = $12, meal_role = $13, craft_base = COALESCE($14, craft_base)
+         active = $12, meal_role = $13, craft_base = COALESCE($14, craft_base),
+         dietary_tags = CASE WHEN $15 THEN $16::text[] ELSE dietary_tags END,
+         name_tr = CASE WHEN $17 THEN $18 ELSE name_tr END,
+         description_tr = CASE WHEN $19 THEN $20 ELSE description_tr END
      WHERE id = $1
      RETURNING id, item_key`,
-    [Number(req.params.id), category, name.trim(), String(description ?? '').trim(), size.trim(), price, calories, proteinG, fiberG, minutes, capacity, active, mealRole, cleanCraftBase]
+    [
+      Number(req.params.id), category, name.trim(), String(description ?? '').trim(), size.trim(), price,
+      calories, proteinG, fiberG, minutes, capacity, active, mealRole, cleanCraftBase,
+      hasDietary, cleanDietaryTags, hasNameTr, cleanNameTr, hasDescTr, cleanDescTr
+    ]
   );
   if (!updated) fail(404, 'Menu item not found.');
 
@@ -3589,16 +4033,19 @@ app.patch('/api/admin/staff/:id', requireRole('admin'), async (req, res) => {
       );
       if (countRow.cnt <= 1) fail(409, 'Keep at least one active admin account.');
     }
+    const shouldBump = !active || role !== target.role || (typeof passcode === 'string' && passcode.length > 0);
     if (typeof passcode === 'string' && passcode.length > 0) {
       assertValidPasscode(passcode, target.username);
       await client.query(
-        'UPDATE staff_accounts SET role = $2, active = $3, passcode_hash = $4 WHERE id = $1',
+        'UPDATE staff_accounts SET role = $2, active = $3, passcode_hash = $4, token_version = token_version + 1 WHERE id = $1',
         [req.params.id, role, active, hashPasscode(passcode)]
       );
     } else {
       await client.query(
-        'UPDATE staff_accounts SET role = $2, active = $3 WHERE id = $1',
-        [req.params.id, role, active]
+        `UPDATE staff_accounts
+         SET role = $2, active = $3, token_version = token_version + CASE WHEN $4 THEN 1 ELSE 0 END
+         WHERE id = $1`,
+        [req.params.id, role, active, shouldBump]
       );
     }
   });
@@ -3625,14 +4072,25 @@ app.delete('/api/admin/staff/:id', requireRole('admin'), async (req, res) => {
       );
       if (countRow.cnt <= 1) fail(409, 'Keep at least one active admin account.');
     }
-    // Soft delete: disables login access while keeping the staff record in the database.
+    // Soft delete: disables login access and immediately revokes active tokens while keeping record in DB.
     await client.query(
-      'UPDATE staff_accounts SET active = false, deleted_at = now() WHERE id = $1',
+      'UPDATE staff_accounts SET active = false, deleted_at = now(), token_version = token_version + 1 WHERE id = $1',
       [target.id]
     );
   });
   emitStaff('admin');
   emitStaff('administration');
+  res.sendStatus(204);
+});
+
+app.post('/api/admin/staff/:id/revoke', requireRole('admin'), async (req, res) => {
+  if (!/^\d+$/.test(req.params.id)) fail(400, 'Invalid staff id.');
+  const { rowCount } = await db.query(
+    'UPDATE staff_accounts SET token_version = token_version + 1 WHERE id = $1 AND deleted_at IS NULL',
+    [req.params.id]
+  );
+  if (!rowCount) fail(404, 'Staff account not found.');
+  emitStaff('admin');
   res.sendStatus(204);
 });
 
@@ -3752,13 +4210,17 @@ app.get('/api/administration/consumption', requireRole('administration'), async 
 });
 
 async function loadPnlReport(fromIso = null, toIso = null) {
-  const [pnlRes, histRes, refundsRes, payBreakRes] = await Promise.all([
+  const [pnlRes, histRes, refundsRes, payBreakRes, voidsRes, peakHoursRes, dishMarginsRes] = await Promise.all([
     db.query(
       `SELECT
          COALESCE((SELECT SUM(p.amount_minor) FROM payments p
                    WHERE p.status = 'completed'
                      AND ($1::timestamptz IS NULL OR p.created_at >= $1)
                      AND ($2::timestamptz IS NULL OR p.created_at <= $2)), 0)::bigint AS revenue_minor,
+         COALESCE((SELECT SUM(p.tip_minor) FROM payments p
+                   WHERE p.status = 'completed'
+                     AND ($1::timestamptz IS NULL OR p.created_at >= $1)
+                     AND ($2::timestamptz IS NULL OR p.created_at <= $2)), 0)::bigint AS tips_minor,
          COALESCE((SELECT SUM(p.amount_minor) FROM payments p
                    WHERE p.status = 'refunded'
                      AND ($1::timestamptz IS NULL OR p.refunded_at >= $1)
@@ -3767,6 +4229,18 @@ async function loadPnlReport(fromIso = null, toIso = null) {
           WHERE p.status = 'refunded'
             AND ($1::timestamptz IS NULL OR p.refunded_at >= $1)
             AND ($2::timestamptz IS NULL OR p.refunded_at <= $2)) AS refund_count,
+         COALESCE((SELECT SUM(oi.quantity::bigint * oi.unit_price_minor) FROM order_items oi
+                   WHERE oi.voided_at IS NOT NULL AND COALESCE(oi.void_type, 'void') = 'void'
+                     AND ($1::timestamptz IS NULL OR oi.voided_at >= $1)
+                     AND ($2::timestamptz IS NULL OR oi.voided_at <= $2)), 0)::bigint AS voided_minor,
+         COALESCE((SELECT SUM(oi.quantity::bigint * oi.unit_price_minor) FROM order_items oi
+                   WHERE oi.voided_at IS NOT NULL AND oi.void_type = 'comp'
+                     AND ($1::timestamptz IS NULL OR oi.voided_at >= $1)
+                     AND ($2::timestamptz IS NULL OR oi.voided_at <= $2)), 0)::bigint AS comped_minor,
+         (SELECT COUNT(*)::int FROM order_items oi
+          WHERE oi.voided_at IS NOT NULL
+            AND ($1::timestamptz IS NULL OR oi.voided_at >= $1)
+            AND ($2::timestamptz IS NULL OR oi.voided_at <= $2)) AS void_count,
          COALESCE((SELECT SUM(b.total_minor) FROM session_bill_totals b
                    JOIN dining_sessions s ON s.id = b.session_id
                    WHERE ($1::timestamptz IS NULL OR COALESCE(s.closed_at, s.opened_at) >= $1)
@@ -3806,7 +4280,8 @@ async function loadPnlReport(fromIso = null, toIso = null) {
                    FROM order_items oi
                    JOIN orders o ON o.id = oi.order_id
                    LEFT JOIN menu_variants mv ON mv.id = oi.variant_id
-                   WHERE ($1::timestamptz IS NULL OR o.placed_at >= $1)
+                   WHERE oi.voided_at IS NULL
+                     AND ($1::timestamptz IS NULL OR o.placed_at >= $1)
                      AND ($2::timestamptz IS NULL OR o.placed_at <= $2)), 0)::bigint AS cogs_minor,
          COALESCE((SELECT SUM(
                      ROUND(ABS(m.storage_delta) * COALESCE(NULLIF(i.unit_cost_minor, 0), mv.unit_cost_minor, 0)) +
@@ -3830,7 +4305,9 @@ async function loadPnlReport(fromIso = null, toIso = null) {
               COALESCE(b.total_minor, 0)::bigint AS total_minor,
               COALESCE(b.paid_minor, 0)::bigint AS paid_minor,
               COALESCE((SELECT SUM(p.amount_minor) FROM payments p WHERE p.session_id = s.id AND p.status = 'refunded'), 0)::bigint AS refunded_minor,
-              (SELECT COUNT(*)::int FROM payments p WHERE p.session_id = s.id AND p.status = 'refunded') AS refund_count
+              (SELECT COUNT(*)::int FROM payments p WHERE p.session_id = s.id AND p.status = 'refunded') AS refund_count,
+              COALESCE((SELECT SUM(oi2.quantity::bigint * oi2.unit_price_minor) FROM order_items oi2 JOIN orders o2 ON o2.id = oi2.order_id WHERE o2.session_id = s.id AND oi2.voided_at IS NOT NULL), 0)::bigint AS voided_minor,
+              (SELECT COUNT(*)::int FROM order_items oi2 JOIN orders o2 ON o2.id = oi2.order_id WHERE o2.session_id = s.id AND oi2.voided_at IS NOT NULL) AS void_count
        FROM dining_sessions s
        JOIN dining_tables t ON t.id = s.table_id
        LEFT JOIN orders o ON o.session_id = s.id
@@ -3861,18 +4338,76 @@ async function loadPnlReport(fromIso = null, toIso = null) {
       `SELECT method,
               COUNT(*) FILTER (WHERE status = 'completed' AND ($1::timestamptz IS NULL OR created_at >= $1) AND ($2::timestamptz IS NULL OR created_at <= $2))::int AS count,
               COALESCE(SUM(amount_minor) FILTER (WHERE status = 'completed' AND ($1::timestamptz IS NULL OR created_at >= $1) AND ($2::timestamptz IS NULL OR created_at <= $2)), 0)::bigint AS collected_minor,
+              COALESCE(SUM(tip_minor) FILTER (WHERE status = 'completed' AND ($1::timestamptz IS NULL OR created_at >= $1) AND ($2::timestamptz IS NULL OR created_at <= $2)), 0)::bigint AS tip_minor,
               COUNT(*) FILTER (WHERE status = 'refunded' AND ($1::timestamptz IS NULL OR refunded_at >= $1) AND ($2::timestamptz IS NULL OR refunded_at <= $2))::int AS refund_count,
               COALESCE(SUM(amount_minor) FILTER (WHERE status = 'refunded' AND ($1::timestamptz IS NULL OR refunded_at >= $1) AND ($2::timestamptz IS NULL OR refunded_at <= $2)), 0)::bigint AS refunded_minor
        FROM payments
        GROUP BY method`,
+      [fromIso, toIso]
+    ),
+    db.query(
+      `SELECT oi.id, oi.order_id, o.session_id, t.label AS table_label,
+              oi.item_name, oi.portion_size, oi.quantity,
+              (oi.quantity::bigint * oi.unit_price_minor)::bigint AS amount_minor,
+              COALESCE(oi.void_type, 'void') AS void_type,
+              oi.voided_at, oi.voided_by, oi.void_reason
+       FROM order_items oi
+       JOIN orders o ON o.id = oi.order_id
+       JOIN dining_sessions s ON s.id = o.session_id
+       JOIN dining_tables t ON t.id = s.table_id
+       WHERE oi.voided_at IS NOT NULL
+         AND ($1::timestamptz IS NULL OR oi.voided_at >= $1)
+         AND ($2::timestamptz IS NULL OR oi.voided_at <= $2)
+       ORDER BY oi.voided_at DESC, oi.id DESC
+       LIMIT 100`,
+      [fromIso, toIso]
+    ),
+    db.query(
+      `SELECT EXTRACT(HOUR FROM o.placed_at)::int AS hour,
+              COUNT(DISTINCT o.id)::int AS order_count,
+              COALESCE(SUM(CASE WHEN oi.voided_at IS NULL THEN oi.quantity::bigint * oi.unit_price_minor ELSE 0 END), 0)::bigint AS revenue_minor
+       FROM orders o
+       LEFT JOIN order_items oi ON oi.order_id = o.id
+       WHERE ($1::timestamptz IS NULL OR o.placed_at >= $1)
+         AND ($2::timestamptz IS NULL OR o.placed_at <= $2)
+       GROUP BY EXTRACT(HOUR FROM o.placed_at)::int
+       ORDER BY hour ASC`,
+      [fromIso, toIso]
+    ),
+    db.query(
+      `SELECT oi.item_name,
+              COALESCE(mv.category, 'Other') AS category,
+              SUM(oi.quantity)::int AS portions,
+              SUM(oi.quantity::bigint * oi.unit_price_minor)::bigint AS revenue_minor,
+              SUM(oi.quantity::numeric * COALESCE(
+                (SELECT NULLIF(SUM(rl.quantity * i2.unit_cost_minor), 0)
+                 FROM recipe_lines rl
+                 JOIN inventory_items i2 ON i2.id = rl.inventory_item_id
+                 WHERE rl.variant_id = oi.variant_id),
+                mv.unit_cost_minor,
+                ROUND(oi.unit_price_minor * 0.34)
+              ))::bigint AS cogs_minor
+       FROM order_items oi
+       JOIN orders o ON o.id = oi.order_id
+       LEFT JOIN menu_variants mv ON mv.id = oi.variant_id
+       WHERE oi.voided_at IS NULL
+         AND ($1::timestamptz IS NULL OR o.placed_at >= $1)
+         AND ($2::timestamptz IS NULL OR o.placed_at <= $2)
+       GROUP BY oi.item_name, COALESCE(mv.category, 'Other')
+       ORDER BY revenue_minor DESC
+       LIMIT 15`,
       [fromIso, toIso]
     )
   ]);
 
   const pnlRow = pnlRes.rows[0] ?? {};
   const revenueMinor = Number(pnlRow.revenue_minor ?? 0);
+  const tipsMinor = Number(pnlRow.tips_minor ?? 0);
   const refundedMinor = Number(pnlRow.refunded_minor ?? 0);
   const refundCount = Number(pnlRow.refund_count ?? 0);
+  const voidedMinor = Number(pnlRow.voided_minor ?? 0);
+  const compedMinor = Number(pnlRow.comped_minor ?? 0);
+  const voidCount = Number(pnlRow.void_count ?? 0);
   const billedMinor = Number(pnlRow.billed_minor ?? 0);
   const taxCollectedMinor = Number(pnlRow.tax_collected_minor ?? 0);
   const serviceCollectedMinor = Number(pnlRow.service_collected_minor ?? 0);
@@ -3891,6 +4426,7 @@ async function loadPnlReport(fromIso = null, toIso = null) {
       method,
       count: Number(r?.count ?? 0),
       collectedMinor,
+      tipMinor: Number(r?.tip_minor ?? 0),
       refundCount: Number(r?.refund_count ?? 0),
       refundedMinor: refMinor,
       netMinor: collectedMinor - refMinor
@@ -3900,8 +4436,12 @@ async function loadPnlReport(fromIso = null, toIso = null) {
   return {
     profitAndLoss: {
       revenueMinor,
+      tipsMinor,
       refundedMinor,
       refundCount,
+      voidedMinor,
+      compedMinor,
+      voidCount,
       billedMinor,
       taxCollectedMinor,
       serviceCollectedMinor,
@@ -3923,6 +4463,39 @@ async function loadPnlReport(fromIso = null, toIso = null) {
       refundedBy: r.refunded_by ?? 'staff',
       refundReason: r.refund_reason ?? ''
     })),
+    voids: voidsRes.rows.map(r => ({
+      id: String(r.id),
+      orderId: String(r.order_id),
+      sessionId: String(r.session_id),
+      tableLabel: r.table_label,
+      itemName: r.item_name,
+      portionSize: r.portion_size,
+      quantity: Number(r.quantity),
+      amountMinor: Number(r.amount_minor),
+      voidType: r.void_type === 'comp' ? 'comp' : 'void',
+      voidedAt: r.voided_at,
+      voidedBy: r.voided_by ?? 'staff',
+      voidReason: r.void_reason ?? ''
+    })),
+    peakHours: peakHoursRes.rows.map(r => ({
+      hour: Number(r.hour),
+      orderCount: Number(r.order_count),
+      revenueMinor: Number(r.revenue_minor)
+    })),
+    dishMargins: dishMarginsRes.rows.map(r => {
+      const rev = Number(r.revenue_minor);
+      const cogs = Number(r.cogs_minor);
+      const profit = rev - cogs;
+      return {
+        itemName: r.item_name,
+        category: r.category,
+        portions: Number(r.portions),
+        revenueMinor: rev,
+        cogsMinor: cogs,
+        profitMinor: profit,
+        marginPct: rev > 0 ? Math.round((profit / rev) * 1000) / 10 : 0
+      };
+    }),
     paymentBreakdown,
     orderHistory: histRes.rows.map(r => ({
       sessionId: String(r.session_id),
@@ -3939,7 +4512,9 @@ async function loadPnlReport(fromIso = null, toIso = null) {
       totalMinor: Number(r.total_minor),
       paidMinor: Number(r.paid_minor),
       refundedMinor: Number(r.refunded_minor ?? 0),
-      refundCount: Number(r.refund_count ?? 0)
+      refundCount: Number(r.refund_count ?? 0),
+      voidedMinor: Number(r.voided_minor ?? 0),
+      voidCount: Number(r.void_count ?? 0)
     }))
   };
 }
@@ -4090,6 +4665,9 @@ app.get('/api/administration/overview', requireRole('administration'), async (_,
     orderHistory: pnlReport.orderHistory,
     profitAndLoss: pnlReport.profitAndLoss,
     refunds: pnlReport.refunds,
+    voids: pnlReport.voids,
+    peakHours: pnlReport.peakHours,
+    dishMargins: pnlReport.dishMargins,
     paymentBreakdown: pnlReport.paymentBreakdown,
     attendanceQr,
     billingSettings,

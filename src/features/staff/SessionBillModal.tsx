@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useState } from 'react';
 import { apiFetch } from '../../shared/api';
 import { formatDateTime, money } from '../../shared/format';
+import { printGuestReceipt } from '../../shared/print';
 import type { SessionBillDetails } from '../../shared/types';
 
 export function useSessionBillModal(token: string) {
@@ -36,17 +37,24 @@ type Props = {
   loading: boolean;
   error: string;
   onRefundPayment?: (paymentId: string, reason: string) => Promise<void>;
+  onVoidItem?: (itemId: string, type: 'void' | 'comp', reason: string) => Promise<void>;
   onClose: () => void;
 };
 
-export function SessionBillModal({ bill, loading, error, onRefundPayment, onClose }: Props) {
+export function SessionBillModal({ bill, loading, error, onRefundPayment, onVoidItem, onClose }: Props) {
   const [refundingId, setRefundingId] = useState<string | null>(null);
   const [refundReason, setRefundReason] = useState('');
   const [refundBusy, setRefundBusy] = useState(false);
+  const [voidingId, setVoidingId] = useState<string | null>(null);
+  const [voidType, setVoidType] = useState<'void' | 'comp'>('void');
+  const [voidReason, setVoidReason] = useState('');
+  const [voidBusy, setVoidBusy] = useState(false);
 
   useEffect(() => {
     setRefundingId(null);
     setRefundReason('');
+    setVoidingId(null);
+    setVoidReason('');
   }, [bill?.sessionId]);
 
   useEffect(() => {
@@ -131,8 +139,8 @@ export function SessionBillModal({ bill, loading, error, onRefundPayment, onClos
           </div>
           <div className="inline-actions">
             {bill && (
-              <button type="button" className="ghost-btn" onClick={() => window.print()}>
-                Print receipt
+              <button type="button" className="ghost-btn" onClick={() => printGuestReceipt(bill)}>
+                Print Receipt (80mm)
               </button>
             )}
             <button type="button" onClick={onClose}>
@@ -154,6 +162,9 @@ export function SessionBillModal({ bill, loading, error, onRefundPayment, onClos
               <article className="kpi-card">
                 <p className="eyebrow">TOTAL PAID</p>
                 <strong>{money(bill.paidMinor)}</strong>
+                {(bill.totalTipMinor ?? 0) > 0 && (
+                  <div className="muted small">+ {money(bill.totalTipMinor ?? 0)} tips</div>
+                )}
               </article>
               <article className="kpi-card">
                 <p className="eyebrow">{balanceLabel}</p>
@@ -259,27 +270,96 @@ export function SessionBillModal({ bill, loading, error, onRefundPayment, onClos
                         <strong>{money(order.orderTotalMinor)}</strong>
                       </div>
                       <ul className="line-list">
-                        {order.items.map(item => (
-                          <li key={item.id} className="line-row" style={{ alignItems: 'flex-start' }}>
-                            <div>
-                              <div>
-                                <strong>
-                                  {item.quantity} × {item.name}
-                                </strong>{' '}
-                                <span className="muted small">
-                                  ({item.portionSize}) · {money(item.unitPriceMinor)} each
-                                  {item.mealGroup ? ` · ${item.mealGroup}` : ''}
-                                </span>
+                        {order.items.map(item => {
+                          const isVoided = Boolean(item.voidedAt);
+                          return (
+                            <li key={item.id} className="line-row" style={{ flexDirection: 'column', alignItems: 'stretch', gap: 6 }}>
+                              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', gap: 10 }}>
+                                <div>
+                                  <div>
+                                    <strong style={isVoided ? { textDecoration: 'line-through', opacity: 0.6 } : undefined}>
+                                      {item.quantity} × {item.name}
+                                    </strong>{' '}
+                                    <span className="muted small">
+                                      ({item.portionSize}) · {money(item.unitPriceMinor)} each
+                                      {item.mealGroup ? ` · ${item.mealGroup}` : ''}
+                                    </span>
+                                    {isVoided && (
+                                      <>
+                                        {' '}
+                                        <span className="badge red">
+                                          {item.voidType === 'comp' ? 'COMPED' : 'VOIDED'}
+                                        </span>
+                                      </>
+                                    )}
+                                  </div>
+                                  {item.addonsSummary && (
+                                    <p className="muted small" style={{ marginTop: 4 }}>
+                                      + {item.addonsSummary}
+                                    </p>
+                                  )}
+                                  {isVoided && (
+                                    <p className="muted small" style={{ color: '#f3a3ad', marginTop: 2 }}>
+                                      {item.voidType === 'comp' ? 'Comped' : 'Voided'} {formatDateTime(item.voidedAt ?? null)} by {item.voidedBy ?? 'staff'}
+                                      {item.voidReason ? ` — ${item.voidReason}` : ''}
+                                    </p>
+                                  )}
+                                </div>
+                                <div className="inline-actions">
+                                  <strong style={isVoided ? { textDecoration: 'line-through', opacity: 0.6 } : undefined}>
+                                    {money(item.lineTotalMinor)}
+                                  </strong>
+                                  {!isVoided && onVoidItem && voidingId !== item.id && (
+                                    <button
+                                      type="button"
+                                      className="ghost-btn"
+                                      style={{ padding: '3px 9px', fontSize: 11.5 }}
+                                      onClick={() => {
+                                        setVoidingId(item.id);
+                                        setVoidType('void');
+                                        setVoidReason('');
+                                      }}
+                                    >
+                                      Void/Comp
+                                    </button>
+                                  )}
+                                </div>
                               </div>
-                              {item.addonsSummary && (
-                                <p className="muted small" style={{ marginTop: 4 }}>
-                                  + {item.addonsSummary}
-                                </p>
+                              {voidingId === item.id && onVoidItem && (
+                                <div className="form-inline" style={{ flexWrap: 'wrap', gap: 6 }}>
+                                  <select value={voidType} onChange={e => setVoidType(e.target.value as 'void' | 'comp')}>
+                                    <option value="void">Void (error / cancelled)</option>
+                                    <option value="comp">Comp (on the house)</option>
+                                  </select>
+                                  <input
+                                    placeholder="Reason (e.g. dropped plate, VIP comp)"
+                                    value={voidReason}
+                                    onChange={e => setVoidReason(e.target.value)}
+                                  />
+                                  <button
+                                    type="button"
+                                    className="danger-btn"
+                                    disabled={voidBusy || voidReason.trim().length < 2}
+                                    onClick={() => {
+                                      setVoidBusy(true);
+                                      void onVoidItem(item.id, voidType, voidReason.trim())
+                                        .then(() => {
+                                          setVoidingId(null);
+                                          setVoidReason('');
+                                        })
+                                        .finally(() => setVoidBusy(false));
+                                    }}
+                                  >
+                                    {voidBusy ? 'Saving...' : `Confirm ${voidType === 'comp' ? 'Comp' : 'Void'}`}
+                                  </button>
+                                  <button type="button" className="ghost-btn" onClick={() => setVoidingId(null)}>
+                                    Cancel
+                                  </button>
+                                </div>
                               )}
-                            </div>
-                            <strong>{money(item.lineTotalMinor)}</strong>
-                          </li>
-                        ))}
+                            </li>
+                          );
+                        })}
                       </ul>
                     </div>
                   ))}
@@ -316,6 +396,11 @@ export function SessionBillModal({ bill, loading, error, onRefundPayment, onClos
                           <div className="inline-actions">
                             <strong style={isRefunded ? { textDecoration: 'line-through', opacity: 0.65 } : undefined}>
                               {money(p.amountMinor)}
+                              {!isRefunded && (p.tipMinor ?? 0) > 0 && (
+                                <span className="muted small" style={{ fontWeight: 400 }}>
+                                  {' '}(+{money(p.tipMinor ?? 0)} tip)
+                                </span>
+                              )}
                             </strong>
                             {!isRefunded && onRefundPayment && refundingId !== p.id && (
                               <button

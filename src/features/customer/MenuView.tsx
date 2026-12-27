@@ -1,8 +1,11 @@
 import { useEffect, useRef, useState } from 'react';
 import { backgroundStyle, money, resolveItemImage } from '../../shared/format';
-import type { CartLine, MenuImages, MenuVariant } from '../../shared/types';
+import { DIETARY_LABELS, localizeVariantName, t, useLang } from '../../shared/i18n';
+import type { CartLine, DietaryTag, MenuImages, MenuVariant } from '../../shared/types';
 import { Icon } from './CxIcons';
 import { CATEGORY_META, POPULAR_KEYS, categoryFromSlug, dishInStock, type CategoryMeta, type Dish } from './dishes';
+
+const FILTER_TAGS: DietaryTag[] = ['vegetarian', 'vegan', 'gluten_free', 'spicy', 'halal'];
 
 type Props = {
   dishes: Dish[];
@@ -36,11 +39,14 @@ function DishRow({
   onQuickAdd: (variant: MenuVariant) => void;
   onChangeLine: (lineKey: string, delta: number) => void;
 }) {
+  const [lang] = useLang();
   const first = dish.variants[0];
   const inStock = dishInStock(dish);
   const lineKey = `plate:${first.id}:`;
   const line = cart.find(l => l.key === lineKey);
   const multiSize = dish.variants.length > 1;
+  const displayName = localizeVariantName(first, lang);
+  const tags = first.dietary_tags ?? [];
 
   return (
     <div
@@ -54,18 +60,27 @@ function DishRow({
     >
       <div className="cx-dish-info">
         <div className="cx-tags">
-          {!inStock && <span className="cx-tag out">Out of stock</span>}
-          {popularSet.has(dish.itemKey) && <span className="cx-tag hot">Popular</span>}
+          {!inStock && <span className="cx-tag out">{t(lang, 'outOfStock')}</span>}
+          {popularSet.has(dish.itemKey) && <span className="cx-tag hot">{t(lang, 'popular')}</span>}
+          {tags.slice(0, 3).map(tag => (
+            <span
+              key={tag}
+              className="cx-tag"
+              style={{ background: 'rgba(180,148,96,0.14)', color: '#6b4e1e' }}
+            >
+              {DIETARY_LABELS[tag]?.[lang] ?? tag}
+            </span>
+          ))}
         </div>
-        <h3>{dish.name}</h3>
+        <h3>{displayName}</h3>
         <p className="cx-kcal">
           {first.calories} kcal · {first.protein_g}g protein
         </p>
         <p className="cx-price">
-          {multiSize ? 'From ' : ''}
+          {multiSize ? `${t(lang, 'from')} ` : ''}
           {money(first.price)}
         </p>
-        <span className="cx-craft-hint">{dish.category === 'Drinks' ? 'Choose size' : 'Choose size and ingredients'}</span>
+        <span className="cx-craft-hint">{dish.category === 'Drinks' ? t(lang, 'chooseSize') : t(lang, 'chooseSizeAndIngredients')}</span>
       </div>
 
       <div className="cx-dish-thumb" style={backgroundStyle(resolveItemImage(images, first))}>
@@ -99,6 +114,8 @@ function DishRow({
 }
 
 export function MenuView({ dishes, images, categoryMeta = CATEGORY_META, topDishKeys, categorySlug, cart, locked, go, onQuickAdd, onChangeLine }: Props) {
+  const [lang] = useLang();
+  const [dietFilter, setDietFilter] = useState<'all' | DietaryTag>('all');
   const popularSet = topDishKeys && topDishKeys.length > 0 ? new Set(topDishKeys) : POPULAR_KEYS;
   const activeMeta = categoryMeta.length > 0 ? categoryMeta : CATEGORY_META;
   const activeCat = categoryFromSlug(categorySlug, activeMeta);
@@ -115,10 +132,10 @@ export function MenuView({ dishes, images, categoryMeta = CATEGORY_META, topDish
     return (
       <>
         <div className="cx-page-title">
-          <h1>Menu Categories</h1>
+          <h1>{t(lang, 'menuCategories')}</h1>
         </div>
         <p className="cx-muted cx-lead">
-          Explore our 10 curated Istanbul dining collections. Select any category to view its full plate list.
+          {t(lang, 'menuLead')}
         </p>
 
         <div className="cx-hub-grid">
@@ -152,10 +169,13 @@ export function MenuView({ dishes, images, categoryMeta = CATEGORY_META, topDish
   }
 
   // Dedicated Category Page (/menu/:slug)
-  const list = dishes.filter(d => d.category === activeCat.category);
+  const rawList = dishes.filter(d => d.category === activeCat.category);
+  const list = dietFilter === 'all'
+    ? rawList
+    : rawList.filter(d => d.variants.some(v => (v.dietary_tags ?? []).includes(dietFilter)));
   const heroImg =
     images.categories?.[activeCat.category] ??
-    (list[0] ? resolveItemImage(images, list[0].variants[0]) : undefined) ??
+    (rawList[0] ? resolveItemImage(images, rawList[0].variants[0]) : undefined) ??
     images.hero ??
     '/hero-craft.jpg';
 
@@ -171,7 +191,7 @@ export function MenuView({ dishes, images, categoryMeta = CATEGORY_META, topDish
 
       <div className="cx-tabs" role="tablist" aria-label="Menu categories">
         <button type="button" className="cx-tab" onClick={() => go('/menu')}>
-          ALL
+          {t(lang, 'all')}
         </button>
         {activeMeta.map(cat => (
           <button
@@ -195,6 +215,28 @@ export function MenuView({ dishes, images, categoryMeta = CATEGORY_META, topDish
           <h2>{activeCat.label}</h2>
           {activeCat.blurb && <p>{activeCat.blurb}</p>}
         </div>
+      </div>
+
+      <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6, margin: '10px 0 8px' }} aria-label="Dietary filters">
+        <button
+          type="button"
+          className={dietFilter === 'all' ? 'cx-tag hot' : 'cx-tag'}
+          style={{ border: 'none', cursor: 'pointer', padding: '5px 10px' }}
+          onClick={() => setDietFilter('all')}
+        >
+          {t(lang, 'all')}
+        </button>
+        {FILTER_TAGS.map(tag => (
+          <button
+            key={tag}
+            type="button"
+            className={dietFilter === tag ? 'cx-tag hot' : 'cx-tag'}
+            style={{ border: 'none', cursor: 'pointer', padding: '5px 10px' }}
+            onClick={() => setDietFilter(prev => (prev === tag ? 'all' : tag))}
+          >
+            {DIETARY_LABELS[tag][lang]}
+          </button>
+        ))}
       </div>
 
       {list.length === 0 ? (

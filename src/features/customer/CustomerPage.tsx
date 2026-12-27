@@ -3,7 +3,7 @@ import { io } from 'socket.io-client';
 import type { CustomerSubView } from '../../main';
 import { ApiError, apiFetch } from '../../shared/api';
 import { addonServingGrams, generateRequestId, money, scaleAddonNutrition } from '../../shared/format';
-import type { CartLine, CategoryConfig, MenuAddon, MenuImages, MenuVariant, TableState } from '../../shared/types';
+import type { CartLine, CategoryConfig, CourseKind, MenuAddon, MenuImages, MenuVariant, TableState } from '../../shared/types';
 import { CartView } from './CartView';
 import { CustomerLayout, type CxTab } from './CustomerLayout';
 import { DishView } from './DishView';
@@ -307,7 +307,7 @@ export function CustomerPage({ tableCode, subView, onNavigate }: Props) {
     );
   }
 
-  async function placeOrder(kitchenNote = '') {
+  async function placeOrder(kitchenNote = '', course: CourseKind = 'immediate', holdCourse = false) {
     if (!cart.length || qrExpired) return;
     const submit = async () => {
       setBusy(true);
@@ -320,6 +320,8 @@ export function CustomerPage({ tableCode, subView, onNavigate }: Props) {
             sessionId: joinedSession ?? table?.session ?? null,
             deviceId,
             kitchenNote: kitchenNote.trim(),
+            course,
+            holdCourse,
             requestId: requestIdRef.current,
             items: cart.map(line => ({
               id: line.variantId,
@@ -377,7 +379,7 @@ export function CustomerPage({ tableCode, subView, onNavigate }: Props) {
     }
   }
 
-  async function payWithApplePayDemo() {
+  async function payWithApplePayDemo(tipMinor = 0) {
     if (!joinedSession) return;
     setBusy(true);
     setError('');
@@ -386,7 +388,7 @@ export function CustomerPage({ tableCode, subView, onNavigate }: Props) {
         `/api/table/${encodeURIComponent(tableCode)}/apple-pay-demo`,
         {
           method: 'POST',
-          body: { sessionId: joinedSession }
+          body: { sessionId: joinedSession, tipMinor }
         }
       );
       setJustPaidOnline(true);
@@ -578,7 +580,7 @@ export function CustomerPage({ tableCode, subView, onNavigate }: Props) {
             locked={orderingLocked}
             onBack={() => go('/menu')}
             onChangeQty={changeLineQty}
-            onPlace={kitchenNote => void placeOrder(kitchenNote)}
+            onPlace={(kitchenNote, course, holdCourse) => void placeOrder(kitchenNote, course, holdCourse)}
             onBrowse={() => go('/menu')}
           />
         );
@@ -596,7 +598,7 @@ export function CustomerPage({ tableCode, subView, onNavigate }: Props) {
             onDelete={id => void deleteMyOrder(id)}
             onRequestBill={(note, scope, cancel) => void requestBill(note, scope, cancel)}
             onCallWaiter={(kind, note) => void callWaiter(kind, note)}
-            onApplePay={() => void payWithApplePayDemo()}
+            onApplePay={tipMinor => void payWithApplePayDemo(tipMinor)}
             onSubmitReview={submitReview}
             go={go}
           />

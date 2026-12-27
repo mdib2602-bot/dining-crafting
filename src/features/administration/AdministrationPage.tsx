@@ -25,6 +25,7 @@ import type {
 } from '../../shared/types';
 import { DateRangeFilterBar } from '../staff/DateRangeFilterBar';
 import { SessionBillModal, useSessionBillModal } from '../staff/SessionBillModal';
+import { SocketStatusPill } from '../staff/SocketStatusPill';
 import { RecipeEditor } from '../staff/RecipeEditor';
 import { StaffLayout } from '../staff/StaffLayout';
 import { TaxBillingPanel, formatBillingSummaryBadge } from './TaxBillingPanel';
@@ -37,6 +38,7 @@ function AdministrationConsole({ token }: { token: string }) {
   const [error, setError] = useState('');
   const [notice, setNotice] = useState('');
   const [busy, setBusy] = useState(false);
+  const [socketConnected, setSocketConnected] = useState(false);
 
   // Purchased supply & product type controls
   const [typeFilter, setTypeFilter] = useState<string>('all');
@@ -86,6 +88,9 @@ function AdministrationConsole({ token }: { token: string }) {
     profitAndLoss: AdministrationOverview['profitAndLoss'];
     orderHistory: AdministrationOverview['orderHistory'];
     refunds?: AdministrationOverview['refunds'];
+    voids?: AdministrationOverview['voids'];
+    peakHours?: AdministrationOverview['peakHours'];
+    dishMargins?: AdministrationOverview['dishMargins'];
     paymentBreakdown?: AdministrationOverview['paymentBreakdown'];
   } | null>(null);
   const [pnlLoading, setPnlLoading] = useState(false);
@@ -133,11 +138,13 @@ function AdministrationConsole({ token }: { token: string }) {
     void loadOverview();
     const socket = io();
     socket.on('connect', () => {
+      setSocketConnected(true);
       socket.emit('subscribe:staff', { token, role: 'administration' }, (ack: { ok: boolean; error?: string }) => {
         if (!ack?.ok) setError(ack?.error ?? 'Socket authorization failed.');
       });
       void loadOverview();
     });
+    socket.on('disconnect', () => setSocketConnected(false));
     socket.on('administration:changed', () => {
       void loadOverview();
     });
@@ -479,6 +486,9 @@ function AdministrationConsole({ token }: { token: string }) {
       profitAndLoss: AdministrationOverview['profitAndLoss'];
       orderHistory: AdministrationOverview['orderHistory'];
       refunds?: AdministrationOverview['refunds'];
+      voids?: AdministrationOverview['voids'];
+      peakHours?: AdministrationOverview['peakHours'];
+      dishMargins?: AdministrationOverview['dishMargins'];
       paymentBreakdown?: AdministrationOverview['paymentBreakdown'];
     }>(`/api/administration/pnl?${params.toString()}`, { token })
       .then(report => {
@@ -626,6 +636,29 @@ function AdministrationConsole({ token }: { token: string }) {
     }
   }
 
+  async function voidOrderItem(itemId: string, type: 'void' | 'comp', reason: string) {
+    setBusy(true);
+    setError('');
+    setNotice('');
+    try {
+      await apiFetch<void>(`/api/staff/order-items/${itemId}/void`, {
+        method: 'POST',
+        token,
+        body: { type, reason }
+      });
+      setNotice(`${type === 'comp' ? 'Comped' : 'Voided'} order item #${itemId} (${reason}).`);
+      const openSessionId = billModal.bill?.sessionId;
+      await loadOverview();
+      if (openSessionId) {
+        await billModal.openBill(openSessionId);
+      }
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Void/comp failed.');
+    } finally {
+      setBusy(false);
+    }
+  }
+
   return (
     <>
       {error && (
@@ -710,6 +743,9 @@ function AdministrationConsole({ token }: { token: string }) {
         <button type="button" aria-pressed={tab === 'reviews'} onClick={() => setTab('reviews')}>
           Reviews
         </button>
+        <div style={{ marginLeft: 'auto', display: 'flex', alignItems: 'center' }}>
+          <SocketStatusPill connected={socketConnected} />
+        </div>
       </div>
 
       {!data ? (
@@ -1528,9 +1564,15 @@ function AdministrationConsole({ token }: { token: string }) {
           const effectivePnl = hasPnlFilter && pnlReport ? pnlReport.profitAndLoss : data.profitAndLoss;
           const effectiveHistory = hasPnlFilter && pnlReport ? pnlReport.orderHistory : data.orderHistory;
           const effectiveRefunds = hasPnlFilter && pnlReport ? (pnlReport.refunds ?? []) : (data.refunds ?? []);
+          const effectiveVoids = hasPnlFilter && pnlReport ? (pnlReport.voids ?? []) : (data.voids ?? []);
+          const effectivePeakHours = hasPnlFilter && pnlReport ? (pnlReport.peakHours ?? []) : (data.peakHours ?? []);
+          const effectiveDishMargins = hasPnlFilter && pnlReport ? (pnlReport.dishMargins ?? []) : (data.dishMargins ?? []);
           const effectivePayBreakdown = hasPnlFilter && pnlReport ? (pnlReport.paymentBreakdown ?? []) : (data.paymentBreakdown ?? []);
           const refundedTotalMinor = effectivePnl.refundedMinor ?? effectiveRefunds.reduce((s, r) => s + r.amountMinor, 0);
           const refundedCount = effectivePnl.refundCount ?? effectiveRefunds.length;
+          const voidedAndCompedMinor = (effectivePnl.voidedMinor ?? 0) + (effectivePnl.compedMinor ?? 0);
+          const voidTotalCount = effectivePnl.voidCount ?? effectiveVoids.length;
+          const maxHourOrders = Math.max(1, ...effectivePeakHours.map(h => h.orderCount));
           const taxMinor = effectivePnl.taxCollectedMinor ?? 0;
           const baseRevenue = deductKdvFromProfit
             ? (effectivePnl.netRevenueMinor ?? Math.max(0, effectivePnl.revenueMinor - taxMinor))
@@ -1590,13 +1632,27 @@ function AdministrationConsole({ token }: { token: string }) {
                   <strong>{money(effectivePnl.wasteCostMinor)}</strong>
                 </article>
                 <article className="kpi-card">
-                  <p className="eyebrow">REFUNDS / VOIDS</p>
+                  <p className="eyebrow">REFUNDS</p>
                   <strong style={refundedTotalMinor > 0 ? { color: '#ff8a80' } : undefined}>
                     {money(refundedTotalMinor)}
                   </strong>
                   <div className="muted small">
                     {refundedCount} refund{refundedCount === 1 ? '' : 's'} in period
                   </div>
+                </article>
+                <article className="kpi-card">
+                  <p className="eyebrow">VOIDS &amp; COMPS</p>
+                  <strong style={voidedAndCompedMinor > 0 ? { color: '#fde68a' } : undefined}>
+                    {money(voidedAndCompedMinor)}
+                  </strong>
+                  <div className="muted small">
+                    {voidTotalCount} item{voidTotalCount === 1 ? '' : 's'} (Void {money(effectivePnl.voidedMinor ?? 0)} · Comp {money(effectivePnl.compedMinor ?? 0)})
+                  </div>
+                </article>
+                <article className="kpi-card">
+                  <p className="eyebrow">TIPS COLLECTED</p>
+                  <strong>{money(effectivePnl.tipsMinor ?? 0)}</strong>
+                  <div className="muted small">Tracked separately from food revenue</div>
                 </article>
                 <article className="kpi-card">
                   <p className="eyebrow">FLEXIBLE PROFIT / LOSS</p>
@@ -1747,6 +1803,14 @@ function AdministrationConsole({ token }: { token: string }) {
                                 ) : (
                                   <span className="badge green">Paid</span>
                                 )}
+                                {(row.voidCount ?? 0) > 0 && (
+                                  <>
+                                    {' '}
+                                    <span className="badge yellow">
+                                      Void/Comp ({row.voidCount})
+                                    </span>
+                                  </>
+                                )}
                               </td>
                               <td>
                                 <button type="button" className="ghost-btn" onClick={() => void billModal.openBill(row.sessionId)}>
@@ -1841,6 +1905,194 @@ function AdministrationConsole({ token }: { token: string }) {
                   </table>
                 </div>
               </article>
+
+              <article className="panel-card">
+                <div className="catalog-head">
+                  <div>
+                    <p className="eyebrow">VOIDS &amp; COMPS AUDIT LOG</p>
+                    <h2>Voided &amp; comped dishes ({effectiveVoids.length})</h2>
+                  </div>
+                  {effectiveVoids.length > 0 && (
+                    <button
+                      type="button"
+                      className="ghost-btn"
+                      onClick={() =>
+                        downloadCsv(
+                          `dinecraft-voids-comps-${toLocalYmd()}.csv`,
+                          ['Item ID', 'Order ID', 'Session ID', 'Table', 'Dish', 'Size', 'Qty', 'Amount (TRY)', 'Type', 'At', 'By', 'Reason'],
+                          effectiveVoids.map(v => [
+                            v.id,
+                            v.orderId,
+                            v.sessionId,
+                            v.tableLabel,
+                            v.itemName,
+                            v.portionSize,
+                            v.quantity,
+                            (v.amountMinor / 100).toFixed(2),
+                            v.voidType,
+                            v.voidedAt,
+                            v.voidedBy,
+                            v.voidReason
+                          ])
+                        )
+                      }
+                    >
+                      Export Voids CSV
+                    </button>
+                  )}
+                </div>
+                <div className="table-wrap">
+                  <table>
+                    <thead>
+                      <tr>
+                        <th>At</th>
+                        <th>Table / Session</th>
+                        <th>Dish</th>
+                        <th>Type</th>
+                        <th>Amount</th>
+                        <th>By</th>
+                        <th>Reason</th>
+                        <th>Bill</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {effectiveVoids.length === 0 ? (
+                        <tr>
+                          <td colSpan={8} className="muted small">
+                            No voided or comped dishes recorded in this period.
+                          </td>
+                        </tr>
+                      ) : (
+                        effectiveVoids.map(v => (
+                          <tr key={v.id}>
+                            <td style={{ whiteSpace: 'nowrap' }}>{formatDateTime(v.voidedAt)}</td>
+                            <td>
+                              {v.tableLabel} · #{v.sessionId}
+                            </td>
+                            <td>
+                              {v.quantity}× {v.itemName} ({v.portionSize})
+                            </td>
+                            <td>
+                              <span className={`badge ${v.voidType === 'comp' ? 'yellow' : 'red'}`}>
+                                {v.voidType === 'comp' ? 'Comp' : 'Void'}
+                              </span>
+                            </td>
+                            <td>-{money(v.amountMinor)}</td>
+                            <td>{v.voidedBy}</td>
+                            <td>{v.voidReason || '—'}</td>
+                            <td>
+                              <button type="button" className="ghost-btn" onClick={() => void billModal.openBill(v.sessionId)}>
+                                View bill
+                              </button>
+                            </td>
+                          </tr>
+                        ))
+                      )}
+                    </tbody>
+                  </table>
+                </div>
+              </article>
+
+              <div className="staff-grid">
+                <article className="panel-card">
+                  <p className="eyebrow">PEAK HOURS INSIGHTS</p>
+                  <h2>Orders by hour of day</h2>
+                  {effectivePeakHours.length === 0 ? (
+                    <p className="muted small">No orders in the selected period.</p>
+                  ) : (
+                    <div className="stack" style={{ gap: 8, marginTop: 10 }}>
+                      {effectivePeakHours.map(h => {
+                        const pct = Math.max(4, Math.round((h.orderCount / maxHourOrders) * 100));
+                        const hh = String(h.hour).padStart(2, '0');
+                        return (
+                          <div key={h.hour} style={{ display: 'grid', gridTemplateColumns: '56px 1fr 120px', alignItems: 'center', gap: 10 }}>
+                            <span className="muted small">{hh}:00</span>
+                            <div style={{ height: 10, borderRadius: 999, background: 'rgba(255,255,255,0.08)', overflow: 'hidden' }}>
+                              <div style={{ width: `${pct}%`, height: '100%', borderRadius: 999, background: 'linear-gradient(90deg, #d4af63, #f3d9a4)' }} />
+                            </div>
+                            <span className="small" style={{ textAlign: 'right', whiteSpace: 'nowrap' }}>
+                              {h.orderCount} · {money(h.revenueMinor)}
+                            </span>
+                          </div>
+                        );
+                      })}
+                    </div>
+                  )}
+                </article>
+
+                <article className="panel-card">
+                  <div className="catalog-head">
+                    <div>
+                      <p className="eyebrow">RECIPE MARGIN INSIGHTS</p>
+                      <h2>Top dishes by profit margin</h2>
+                    </div>
+                    {effectiveDishMargins.length > 0 && (
+                      <button
+                        type="button"
+                        className="ghost-btn"
+                        onClick={() =>
+                          downloadCsv(
+                            `dinecraft-dish-margins-${toLocalYmd()}.csv`,
+                            ['Dish', 'Category', 'Portions', 'Revenue (TRY)', 'Recipe COGS (TRY)', 'Profit (TRY)', 'Margin %'],
+                            effectiveDishMargins.map(d => [
+                              d.itemName,
+                              d.category,
+                              d.portions,
+                              (d.revenueMinor / 100).toFixed(2),
+                              (d.cogsMinor / 100).toFixed(2),
+                              (d.profitMinor / 100).toFixed(2),
+                              d.marginPct
+                            ])
+                          )
+                        }
+                      >
+                        Export Margins CSV
+                      </button>
+                    )}
+                  </div>
+                  <div className="table-wrap">
+                    <table>
+                      <thead>
+                        <tr>
+                          <th>Dish</th>
+                          <th>Qty</th>
+                          <th>Revenue</th>
+                          <th>COGS</th>
+                          <th>Profit</th>
+                          <th>Margin</th>
+                        </tr>
+                      </thead>
+                      <tbody>
+                        {effectiveDishMargins.length === 0 ? (
+                          <tr>
+                            <td colSpan={6} className="muted small">
+                              No dish sales in the selected period.
+                            </td>
+                          </tr>
+                        ) : (
+                          effectiveDishMargins.map(d => (
+                            <tr key={`${d.itemName}-${d.category}`}>
+                              <td>
+                                <strong>{d.itemName}</strong>
+                                <div className="muted small">{d.category}</div>
+                              </td>
+                              <td>{d.portions}</td>
+                              <td>{money(d.revenueMinor)}</td>
+                              <td>{money(d.cogsMinor)}</td>
+                              <td>{money(d.profitMinor)}</td>
+                              <td>
+                                <span className={`badge ${d.marginPct >= 60 ? 'green' : d.marginPct >= 40 ? 'yellow' : 'red'}`}>
+                                  {d.marginPct}%
+                                </span>
+                              </td>
+                            </tr>
+                          ))
+                        )}
+                      </tbody>
+                    </table>
+                  </div>
+                </article>
+              </div>
             </div>
           );
         })()
@@ -2083,6 +2335,7 @@ function AdministrationConsole({ token }: { token: string }) {
         loading={billModal.loading}
         error={billModal.error}
         onRefundPayment={refundPayment}
+        onVoidItem={voidOrderItem}
         onClose={billModal.closeBill}
       />
     </>

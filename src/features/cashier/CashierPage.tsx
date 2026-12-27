@@ -3,25 +3,37 @@ import { io } from 'socket.io-client';
 import { apiFetch } from '../../shared/api';
 import { formatDateTime, matchesDateFilter, money } from '../../shared/format';
 import type { DateFilterPreset } from '../../shared/format';
-import type { CashierHistoryRow, CashierTable, CashierZReport, PaymentMethod, WaitlistEntry } from '../../shared/types';
+import type { CashierHistoryRow, CashierTable, CashierZReport, CourseKind, MenuVariant, PaymentMethod, WaitlistEntry } from '../../shared/types';
 import { DateRangeFilterBar } from '../staff/DateRangeFilterBar';
 import { SessionBillModal, useSessionBillModal } from '../staff/SessionBillModal';
+import { SocketStatusPill } from '../staff/SocketStatusPill';
 import { StaffLayout } from '../staff/StaffLayout';
 
 function CashierConsole({ token }: { token: string }) {
   const [tables, setTables] = useState<CashierTable[]>([]);
+  const [menuList, setMenuList] = useState<MenuVariant[]>([]);
   const [history, setHistory] = useState<CashierHistoryRow[]>([]);
   const [waitlist, setWaitlist] = useState<WaitlistEntry[]>([]);
   const [zReport, setZReport] = useState<CashierZReport | null>(null);
+  const [socketConnected, setSocketConnected] = useState(false);
   const [refundingId, setRefundingId] = useState<string | null>(null);
   const [refundReason, setRefundReason] = useState('');
   const [partyName, setPartyName] = useState('');
   const [partySize, setPartySize] = useState('2');
   const [seatTable, setSeatTable] = useState<Record<string, string>>({});
   const [payAmount, setPayAmount] = useState<Record<string, string>>({});
+  const [payTip, setPayTip] = useState<Record<string, string>>({});
   const [payMethod, setPayMethod] = useState<Record<string, PaymentMethod>>({});
   const [payNote, setPayNote] = useState<Record<string, string>>({});
+  const [targetSlugMap, setTargetSlugMap] = useState<Record<string, string>>({});
+  const [assistSlug, setAssistSlug] = useState<string | null>(null);
+  const [assistVariantId, setAssistVariantId] = useState<number>(0);
+  const [assistQty, setAssistQty] = useState('1');
+  const [assistNote, setAssistNote] = useState('');
+  const [assistCourse, setAssistCourse] = useState<CourseKind>('immediate');
+  const [assistSearch, setAssistSearch] = useState('');
   const [lastReplacementQr, setLastReplacementQr] = useState<Record<string, string>>({});
+  const [notice, setNotice] = useState('');
   const [error, setError] = useState('');
   const [busySlug, setBusySlug] = useState<string | null>(null);
   const [historyDatePreset, setHistoryDatePreset] = useState<DateFilterPreset>('all');
@@ -52,16 +64,21 @@ function CashierConsole({ token }: { token: string }) {
   const loadTables = useCallback(async () => {
     setError('');
     try {
-      const [rows, histRows, waitRows, zData] = await Promise.all([
+      const [rows, histRows, waitRows, zData, menuRows] = await Promise.all([
         apiFetch<CashierTable[]>('/api/cashier/tables', { token }),
         apiFetch<CashierHistoryRow[]>('/api/cashier/history', { token }),
         apiFetch<WaitlistEntry[]>('/api/cashier/waitlist', { token }),
-        apiFetch<CashierZReport>('/api/cashier/z-report', { token }).catch(() => null)
+        apiFetch<CashierZReport>('/api/cashier/z-report', { token }).catch(() => null),
+        apiFetch<MenuVariant[]>('/api/menu').catch(() => [])
       ]);
       setTables(rows);
       setHistory(histRows);
       setWaitlist(waitRows);
       if (zData) setZReport(zData);
+      if (menuRows.length > 0) {
+        setMenuList(menuRows);
+        setAssistVariantId(prev => prev || menuRows[0].id);
+      }
       setPayAmount(prev => {
         const next: Record<string, string> = {};
         for (const t of rows) {
@@ -80,11 +97,13 @@ function CashierConsole({ token }: { token: string }) {
     void loadTables();
     const socket = io();
     socket.on('connect', () => {
+      setSocketConnected(true);
       socket.emit('subscribe:staff', { token, role: 'cashier' }, (ack: { ok: boolean; error?: string }) => {
         if (!ack?.ok) setError(ack?.error ?? 'Socket authorization failed.');
       });
       void loadTables();
     });
+    socket.on('disconnect', () => setSocketConnected(false));
     socket.on('cashier:changed', () => {
       void loadTables();
     });
@@ -160,17 +179,20 @@ function CashierConsole({ token }: { token: string }) {
     setBusySlug(table.qrSlug);
     setError('');
     try {
+      const tipMinor = Math.max(0, Math.round((Number(payTip[table.qrSlug] ?? '0') || 0) * 100));
       await apiFetch<void>(`/api/cashier/tables/${encodeURIComponent(table.qrSlug)}/payments`, {
         method: 'POST',
         token,
         body: {
           sessionId: table.session,
           amountMinor,
+          tipMinor,
           method: payMethod[table.qrSlug] ?? 'card',
           note: payNote[table.qrSlug] ?? ''
         }
       });
       setPayNote(prev => ({ ...prev, [table.qrSlug]: '' }));
+      setPayTip(prev => ({ ...prev, [table.qrSlug]: '' }));
       const updated = await apiFetch<CashierTable[]>('/api/cashier/tables', { token });
       setTables(updated);
       const fresh = updated.find(t => t.qrSlug === table.qrSlug);
@@ -261,6 +283,112 @@ function CashierConsole({ token }: { token: string }) {
     }
   }
 
+  async function voidOrderItem(itemId: string, type: 'void' | 'comp', reason: string) {
+    setError('');
+    try {
+      await apiFetch<unknown>(`/api/staff/order-items/${itemId}/void`, {
+        method: 'POST',
+        token,
+        body: { type, reason }
+      });
+      setNotice(`${type === 'comp' ? 'Comped' : 'Voided'} item #${itemId} (${reason}).`);
+      await loadTables();
+      if (billModal.bill) {
+        await billModal.openBill(billModal.bill.sessionId);
+      }
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Void/comp failed.');
+      throw err;
+    }
+  }
+
+  async function placeAssistedOrder(slug: string) {
+    const qty = Math.max(1, Math.min(30, Math.round(Number(assistQty) || 1)));
+    if (!assistVariantId) return;
+    setBusySlug(slug);
+    setError('');
+    setNotice('');
+    try {
+      await apiFetch<unknown>(`/api/cashier/tables/${encodeURIComponent(slug)}/orders`, {
+        method: 'POST',
+        token,
+        body: {
+          items: [{ id: assistVariantId, quantity: qty }],
+          kitchenNote: assistNote.trim(),
+          course: assistCourse,
+          holdCourse: assistCourse === 'main' || assistCourse === 'dessert'
+        }
+      });
+      setNotice(`Added assisted order to ${slug}.`);
+      setAssistSlug(null);
+      setAssistNote('');
+      setAssistQty('1');
+      await loadTables();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Could not add dish to table.');
+    } finally {
+      setBusySlug(null);
+    }
+  }
+
+  async function transferTable(sourceSlug: string, targetSlug: string) {
+    if (!targetSlug || targetSlug === sourceSlug) return;
+    setBusySlug(sourceSlug);
+    setError('');
+    setNotice('');
+    try {
+      await apiFetch<unknown>(`/api/cashier/tables/${encodeURIComponent(sourceSlug)}/transfer`, {
+        method: 'POST',
+        token,
+        body: { targetSlug }
+      });
+      setNotice(`Moved session from ${sourceSlug} to ${targetSlug}.`);
+      await loadTables();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Table transfer failed.');
+    } finally {
+      setBusySlug(null);
+    }
+  }
+
+  async function mergeTableBills(sourceSlug: string, targetSlug: string) {
+    if (!targetSlug || targetSlug === sourceSlug) return;
+    setBusySlug(sourceSlug);
+    setError('');
+    setNotice('');
+    try {
+      await apiFetch<unknown>(`/api/cashier/tables/${encodeURIComponent(sourceSlug)}/merge`, {
+        method: 'POST',
+        token,
+        body: { targetSlug }
+      });
+      setNotice(`Merged ${sourceSlug} bill into ${targetSlug}.`);
+      await loadTables();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Bill merge failed.');
+    } finally {
+      setBusySlug(null);
+    }
+  }
+
+  async function fireHeldOrders(table: CashierTable) {
+    const heldOrderIds = [...new Set(table.items.filter(i => i.heldUntilFired && !i.ready).map(i => i.orderId))];
+    if (!heldOrderIds.length) return;
+    setBusySlug(table.qrSlug);
+    setError('');
+    try {
+      for (const oid of heldOrderIds) {
+        await apiFetch<void>(`/api/staff/orders/${oid}/fire`, { method: 'POST', token });
+      }
+      setNotice(`Fired ${heldOrderIds.length} held course order${heldOrderIds.length === 1 ? '' : 's'} for ${table.label}.`);
+      await loadTables();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Could not fire courses.');
+    } finally {
+      setBusySlug(null);
+    }
+  }
+
   const billRequests = tables.filter(
     t => t.session && (t.billRequestedAt || (t.billApproval?.individualRequests.some(r => !r.settledAt) ?? false))
   );
@@ -283,10 +411,21 @@ function CashierConsole({ token }: { token: string }) {
           </button>
         </div>
       )}
+      {notice && (
+        <div className="notice-banner" role="status">
+          <span>{notice}</span>
+          <button type="button" className="ghost-light-btn" onClick={() => setNotice('')}>
+            Dismiss
+          </button>
+        </div>
+      )}
 
       {zReport && (
         <section className="panel-card" style={{ marginBottom: 18 }} aria-label="Today's shift Z-report">
-          <p className="eyebrow">TODAY&apos;S SHIFT Z-REPORT (DRAWER SUMMARY)</p>
+          <div className="catalog-head">
+            <p className="eyebrow">TODAY&apos;S SHIFT Z-REPORT (DRAWER SUMMARY)</p>
+            <SocketStatusPill connected={socketConnected} />
+          </div>
           <div className="kpi-row" style={{ marginTop: 10 }}>
             {zReport.methods.map(m => (
               <article key={m.method} className="kpi-card">
@@ -301,6 +440,7 @@ function CashierConsole({ token }: { token: string }) {
               <p className="eyebrow">NET COLLECTED TODAY</p>
               <strong>{money(zReport.netTotalMinor)}</strong>
               <div className="muted small">
+                {(zReport.totalTipMinor ?? 0) > 0 ? `Tips: ${money(zReport.totalTipMinor ?? 0)} · ` : ''}
                 {zReport.refundCount > 0 ? `Refunds: ${money(zReport.totalRefundedMinor)} (${zReport.refundCount})` : 'No refunds today'}
               </div>
             </article>
@@ -622,6 +762,16 @@ function CashierConsole({ token }: { token: string }) {
                           <option value="mobile">Mobile</option>
                         </select>
                         <input
+                          type="number"
+                          step="0.01"
+                          min="0"
+                          placeholder="Tip (TRY)"
+                          aria-label={`Tip amount for ${table.label}`}
+                          value={payTip[table.qrSlug] ?? ''}
+                          onChange={e => setPayTip(prev => ({ ...prev, [table.qrSlug]: e.target.value }))}
+                          style={{ width: 96 }}
+                        />
+                        <input
                           type="text"
                           placeholder="Payment note (optional)"
                           value={payNote[table.qrSlug] ?? ''}
@@ -639,7 +789,67 @@ function CashierConsole({ token }: { token: string }) {
                   </div>
                 )}
 
-                <div className="card-footer-actions">
+                <div className="card-footer-actions" style={{ flexWrap: 'wrap', gap: 8 }}>
+                  <button
+                    type="button"
+                    className="ghost-btn"
+                    onClick={() => {
+                      setAssistSlug(prev => (prev === table.qrSlug ? null : table.qrSlug));
+                      setAssistSearch('');
+                    }}
+                  >
+                    + Add dish
+                  </button>
+                  {(table.heldOrders ?? 0) > 0 && (
+                    <button
+                      type="button"
+                      className="ghost-btn"
+                      disabled={busySlug === table.qrSlug}
+                      onClick={() => void fireHeldOrders(table)}
+                    >
+                      Fire course ({table.heldOrders})
+                    </button>
+                  )}
+                  {tables.length > 1 && (() => {
+                    const otherTables = tables.filter(t => t.qrSlug !== table.qrSlug);
+                    const targetSlug = targetSlugMap[table.qrSlug] ?? otherTables[0]?.qrSlug ?? '';
+                    const targetObj = otherTables.find(t => t.qrSlug === targetSlug);
+                    return (
+                      <div className="inline-actions" style={{ gap: 6 }}>
+                        <select
+                          aria-label={`Target table for ${table.label}`}
+                          value={targetSlug}
+                          onChange={e => setTargetSlugMap(prev => ({ ...prev, [table.qrSlug]: e.target.value }))}
+                          style={{ padding: '6px 8px', fontSize: 12 }}
+                        >
+                          {otherTables.map(ot => (
+                            <option key={ot.qrSlug} value={ot.qrSlug}>
+                              {ot.label} {ot.session ? '(active)' : '(empty)'}
+                            </option>
+                          ))}
+                        </select>
+                        {targetObj?.session ? (
+                          <button
+                            type="button"
+                            className="ghost-btn"
+                            disabled={busySlug === table.qrSlug}
+                            onClick={() => void mergeTableBills(table.qrSlug, targetSlug)}
+                          >
+                            Merge bill
+                          </button>
+                        ) : (
+                          <button
+                            type="button"
+                            className="ghost-btn"
+                            disabled={busySlug === table.qrSlug}
+                            onClick={() => void transferTable(table.qrSlug, targetSlug)}
+                          >
+                            Move table
+                          </button>
+                        )}
+                      </div>
+                    );
+                  })()}
                   <button
                     type="button"
                     className="danger-btn"
@@ -651,10 +861,80 @@ function CashierConsole({ token }: { token: string }) {
                 </div>
               </>
             ) : (
-              <p className="muted small">
-                Guests can scan the iPad QR and browse immediately. A dining session opens automatically on the first accepted order.
-              </p>
+              <div className="stack" style={{ gap: 8 }}>
+                <p className="muted small">
+                  Guests can scan the iPad QR and browse immediately. A dining session opens automatically on the first accepted order.
+                </p>
+                <button
+                  type="button"
+                  className="ghost-btn"
+                  style={{ alignSelf: 'flex-start' }}
+                  onClick={() => {
+                    setAssistSlug(prev => (prev === table.qrSlug ? null : table.qrSlug));
+                    setAssistSearch('');
+                  }}
+                >
+                  + Add dish (assisted order)
+                </button>
+              </div>
             )}
+
+            {assistSlug === table.qrSlug && (() => {
+              const q = assistSearch.trim().toLowerCase();
+              const filtered = menuList.filter(
+                m => !q || m.name.toLowerCase().includes(q) || m.category.toLowerCase().includes(q)
+              );
+              return (
+                <div className="payment-box" style={{ marginTop: 10 }}>
+                  <p className="eyebrow">ASSISTED ORDER · {table.label}</p>
+                  <div className="form-inline" style={{ flexWrap: 'wrap', gap: 6, marginTop: 6 }}>
+                    <input
+                      placeholder="Filter dish..."
+                      value={assistSearch}
+                      onChange={e => setAssistSearch(e.target.value)}
+                      style={{ flex: '1 1 140px' }}
+                    />
+                    <select
+                      value={assistVariantId}
+                      onChange={e => setAssistVariantId(Number(e.target.value))}
+                      style={{ flex: '2 1 180px' }}
+                    >
+                      {filtered.slice(0, 60).map(m => (
+                        <option key={m.id} value={m.id}>
+                          {m.name} ({m.size}) — {money(m.price)}
+                        </option>
+                      ))}
+                    </select>
+                    <input
+                      type="number"
+                      min="1"
+                      max="30"
+                      value={assistQty}
+                      onChange={e => setAssistQty(e.target.value)}
+                      style={{ width: 64 }}
+                    />
+                    <select value={assistCourse} onChange={e => setAssistCourse(e.target.value as CourseKind)}>
+                      <option value="immediate">Serve now</option>
+                      <option value="starter">Starter</option>
+                      <option value="main">Main (Hold)</option>
+                      <option value="dessert">Dessert (Hold)</option>
+                    </select>
+                    <input
+                      placeholder="Note / allergy"
+                      value={assistNote}
+                      onChange={e => setAssistNote(e.target.value)}
+                      style={{ flex: '1 1 140px' }}
+                    />
+                    <button type="button" disabled={busySlug === table.qrSlug} onClick={() => void placeAssistedOrder(table.qrSlug)}>
+                      Send to kitchen
+                    </button>
+                    <button type="button" className="ghost-btn" onClick={() => setAssistSlug(null)}>
+                      Cancel
+                    </button>
+                  </div>
+                </div>
+              );
+            })()}
           </article>
         ))}
       </div>
@@ -772,6 +1052,7 @@ function CashierConsole({ token }: { token: string }) {
         loading={billModal.loading}
         error={billModal.error}
         onRefundPayment={refundPayment}
+        onVoidItem={voidOrderItem}
         onClose={billModal.closeBill}
       />
     </>

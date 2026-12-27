@@ -4,12 +4,14 @@ import QRCode from 'qrcode';
 import { io } from 'socket.io-client';
 import { apiFetch } from '../../shared/api';
 import { backgroundStyle, formatDateTime, money, resolveItemImage } from '../../shared/format';
+import { DIETARY_LABELS } from '../../shared/i18n';
 import type {
   AddonSection,
   AdminOverview,
   Category,
   CategoryConfig,
   CraftBaseType,
+  DietaryTag,
   MealRole,
   MenuAddon,
   MenuImages,
@@ -18,7 +20,10 @@ import type {
   StaffUser,
   TaxonomyKind
 } from '../../shared/types';
+import { SocketStatusPill } from '../staff/SocketStatusPill';
 import { StaffLayout } from '../staff/StaffLayout';
+
+const ALL_DIETARY_TAGS: DietaryTag[] = ['vegetarian', 'vegan', 'gluten_free', 'spicy', 'halal', 'contains_nuts', 'contains_dairy'];
 import type { AdminTab } from '../../main';
 
 function TableQrCard({
@@ -760,6 +765,10 @@ function AdminConsole({
   const [newStock, setNewStock] = useState('30');
   const [newImageUrl, setNewImageUrl] = useState('');
   const [newPinTop, setNewPinTop] = useState(false);
+  const [newDietaryTags, setNewDietaryTags] = useState<DietaryTag[]>([]);
+  const [newNameTr, setNewNameTr] = useState('');
+  const [newDescTr, setNewDescTr] = useState('');
+  const [socketConnected, setSocketConnected] = useState(false);
 
   // Craft section forms (separate Craft tab)
   const [craftSectionTab, setCraftSectionTab] = useState<'bases' | 'ingredients'>('bases');
@@ -841,11 +850,13 @@ function AdminConsole({
     void loadOverview();
     const socket = io();
     socket.on('connect', () => {
+      setSocketConnected(true);
       socket.emit('subscribe:staff', { token, role: 'admin' }, (ack: { ok: boolean; error?: string }) => {
         if (!ack?.ok) setError(ack?.error ?? 'Socket authorization failed.');
       });
       void loadOverview();
     });
+    socket.on('disconnect', () => setSocketConnected(false));
     socket.on('admin:changed', () => {
       void loadOverview();
     });
@@ -877,7 +888,10 @@ function AdminConsole({
           capacity: Number(newCapacity),
           stock: Number(newStock),
           imageUrl: newImageUrl.trim() || undefined,
-          pinToTopDishes: newPinTop
+          pinToTopDishes: newPinTop,
+          dietaryTags: newDietaryTags,
+          nameTr: newNameTr.trim(),
+          descriptionTr: newDescTr.trim()
         }
       });
       setNotice(`Added "${newName.trim()}" (${newSize.trim()}) to menu.`);
@@ -885,6 +899,9 @@ function AdminConsole({
       setNewDesc('');
       setNewImageUrl('');
       setNewPinTop(false);
+      setNewDietaryTags([]);
+      setNewNameTr('');
+      setNewDescTr('');
       await loadOverview();
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Could not add menu item.');
@@ -917,7 +934,10 @@ function AdminConsole({
           minutes: editing.minutes,
           capacity: editing.capacity,
           active: editing.active ?? true,
-          imageUrl: editing.imageUrl?.trim() || undefined
+          imageUrl: editing.imageUrl?.trim() || undefined,
+          dietaryTags: editing.dietary_tags ?? [],
+          nameTr: editing.name_tr ?? '',
+          descriptionTr: editing.description_tr ?? ''
         }
       });
       setNotice(`Saved changes to "${editing.name}" (${editing.size}).`);
@@ -1576,7 +1596,37 @@ function AdminConsole({
         <button type="button" aria-pressed={tab === 'staff'} onClick={() => openAdminPage('staff')}>
           Staff Accounts
         </button>
+        <div style={{ marginLeft: 'auto', display: 'flex', alignItems: 'center' }}>
+          <SocketStatusPill connected={socketConnected} />
+        </div>
       </div>
+
+      {data && (
+        <div className="kpi-row" style={{ marginBottom: 16 }}>
+          <article className="kpi-card">
+            <p className="eyebrow">MAIN DISHES</p>
+            <strong>{regularMenu.length}</strong>
+          </article>
+          <article className="kpi-card">
+            <p className="eyebrow">CRAFT BASES</p>
+            <strong>{craftBases.length}</strong>
+          </article>
+          <article className="kpi-card">
+            <p className="eyebrow">OUT OF STOCK</p>
+            <strong style={data.menu.some(m => m.stock <= 0) ? { color: '#ff8a80' } : undefined}>
+              {data.menu.filter(m => m.stock <= 0).length}
+            </strong>
+          </article>
+          <article className="kpi-card">
+            <p className="eyebrow">ACTIVE TABLES</p>
+            <strong>{data.tables.filter(t => t.active).length}</strong>
+          </article>
+          <article className="kpi-card">
+            <p className="eyebrow">ACTIVE STAFF</p>
+            <strong>{data.staff.filter(s => s.active).length}</strong>
+          </article>
+        </div>
+      )}
 
       {!data ? (
         <article className="status-card">
@@ -1708,6 +1758,36 @@ function AdminConsole({
                     Fiber (g)
                     <input type="number" min="0" max="200" value={newFiber} required onChange={e => setNewFiber(e.target.value)} />
                   </label>
+                  <label>
+                    Turkish name (TR, optional)
+                    <input maxLength={80} placeholder="e.g. Trüflü Mantarlı Pizza" value={newNameTr} onChange={e => setNewNameTr(e.target.value)} />
+                  </label>
+                  <label className="span-2">
+                    Turkish description (TR, optional)
+                    <input maxLength={240} placeholder="Türkçe kısa açıklama..." value={newDescTr} onChange={e => setNewDescTr(e.target.value)} />
+                  </label>
+                </div>
+                <div style={{ marginTop: 10 }}>
+                  <p className="muted small" style={{ marginBottom: 6 }}>Dietary &amp; Allergen tags</p>
+                  <div style={{ display: 'flex', flexWrap: 'wrap', gap: 8 }}>
+                    {ALL_DIETARY_TAGS.map(tag => {
+                      const checked = newDietaryTags.includes(tag);
+                      return (
+                        <label key={tag} className="check-pill">
+                          <input
+                            type="checkbox"
+                            checked={checked}
+                            onChange={() =>
+                              setNewDietaryTags(prev =>
+                                checked ? prev.filter(t => t !== tag) : [...prev, tag]
+                              )
+                            }
+                          />
+                          <span>{DIETARY_LABELS[tag].en}</span>
+                        </label>
+                      );
+                    })}
+                  </div>
                 </div>
               </div>
 
@@ -1859,6 +1939,48 @@ function AdminConsole({
                         onChange={e => setEditing({ ...editing, fiber_g: Number(e.target.value) })}
                       />
                     </label>
+                    <label>
+                      Turkish name (TR)
+                      <input
+                        maxLength={80}
+                        placeholder="Türkçe ürün adı..."
+                        value={editing.name_tr ?? ''}
+                        onChange={e => setEditing({ ...editing, name_tr: e.target.value })}
+                      />
+                    </label>
+                    <label className="span-2">
+                      Turkish description (TR)
+                      <input
+                        maxLength={240}
+                        placeholder="Türkçe açıklama..."
+                        value={editing.description_tr ?? ''}
+                        onChange={e => setEditing({ ...editing, description_tr: e.target.value })}
+                      />
+                    </label>
+                  </div>
+                  <div style={{ marginTop: 10 }}>
+                    <p className="muted small" style={{ marginBottom: 6 }}>Dietary &amp; Allergen tags</p>
+                    <div style={{ display: 'flex', flexWrap: 'wrap', gap: 8 }}>
+                      {ALL_DIETARY_TAGS.map(tag => {
+                        const cur = editing.dietary_tags ?? [];
+                        const checked = cur.includes(tag);
+                        return (
+                          <label key={tag} className="check-pill">
+                            <input
+                              type="checkbox"
+                              checked={checked}
+                              onChange={() =>
+                                setEditing({
+                                  ...editing,
+                                  dietary_tags: checked ? cur.filter(t => t !== tag) : [...cur, tag]
+                                })
+                              }
+                            />
+                            <span>{DIETARY_LABELS[tag].en}</span>
+                          </label>
+                        );
+                      })}
+                    </div>
                   </div>
                 </div>
 
@@ -2048,7 +2170,18 @@ function AdminConsole({
                                         className="admin-thumb"
                                         style={backgroundStyle(resolveItemImage(data.images ?? {}, item))}
                                       />
-                                      <span>{item.name}</span>
+                                      <div>
+                                        <span>{item.name}</span>
+                                        {(item.dietary_tags?.length ?? 0) > 0 && (
+                                          <div style={{ display: 'flex', flexWrap: 'wrap', gap: 4, marginTop: 3 }}>
+                                            {(item.dietary_tags ?? []).slice(0, 3).map(tag => (
+                                              <span key={tag} className="badge gray" style={{ fontSize: 10, padding: '1px 6px' }}>
+                                                {DIETARY_LABELS[tag]?.short ?? tag}
+                                              </span>
+                                            ))}
+                                          </div>
+                                        )}
+                                      </div>
                                     </div>
                                   </td>
                                   <td>{item.size}</td>
@@ -3746,6 +3879,26 @@ function AdminConsole({
                               }}
                             >
                               Reset passcode
+                            </button>
+                            <button
+                              type="button"
+                              className="ghost-btn"
+                              disabled={busy}
+                              title="Immediately sign out this user on all active devices"
+                              onClick={() => {
+                                setError('');
+                                setNotice('');
+                                void apiFetch<void>(`/api/admin/staff/${acc.id}/revoke`, {
+                                  method: 'POST',
+                                  token
+                                })
+                                  .then(() => {
+                                    setNotice(`Revoked active sessions for @${acc.username}.`);
+                                  })
+                                  .catch(err => setError(err instanceof Error ? err.message : 'Revoke failed.'));
+                              }}
+                            >
+                              Revoke session
                             </button>
                             {confirmDeleteId === acc.id ? (
                               <>

@@ -26,6 +26,11 @@ export function StaffLayout({ requiredRole, title, subtitle, onNavigate, childre
   const [passcode, setPasscode] = useState('');
   const [loginError, setLoginError] = useState('');
   const [busy, setBusy] = useState(false);
+  const [showChangePw, setShowChangePw] = useState(false);
+  const [currPw, setCurrPw] = useState('');
+  const [nextPw, setNextPw] = useState('');
+  const [pwMsg, setPwMsg] = useState('');
+  const [pwErr, setPwErr] = useState('');
 
   useEffect(() => {
     if (!token) {
@@ -79,6 +84,31 @@ export function StaffLayout({ requiredRole, title, subtitle, onNavigate, childre
     setToken('');
     setUser(null);
     setLoginError('');
+    setShowChangePw(false);
+  }
+
+  async function handleChangePasscode(event: FormEvent) {
+    event.preventDefault();
+    setBusy(true);
+    setPwErr('');
+    setPwMsg('');
+    try {
+      const res = await apiFetch<{ token: string; user: StaffUser }>('/api/staff/change-passcode', {
+        method: 'POST',
+        token,
+        body: { currentPasscode: currPw, newPasscode: nextPw }
+      });
+      setStoredStaffToken(res.token);
+      setToken(res.token);
+      setUser(res.user);
+      setCurrPw('');
+      setNextPw('');
+      setPwMsg('Passcode updated. Older sessions were signed out.');
+    } catch (err) {
+      setPwErr(err instanceof Error ? err.message : 'Could not change passcode.');
+    } finally {
+      setBusy(false);
+    }
   }
 
   const authorized = Boolean(user && user.role === requiredRole);
@@ -101,6 +131,17 @@ export function StaffLayout({ requiredRole, title, subtitle, onNavigate, childre
           {user && (
             <>
               <span>· {user.name}</span>
+              <button
+                type="button"
+                className="ghost-light-btn"
+                onClick={() => {
+                  setPwErr('');
+                  setPwMsg('');
+                  setShowChangePw(prev => !prev);
+                }}
+              >
+                Passcode
+              </button>
               <button type="button" className="ghost-light-btn" onClick={signOut}>
                 Sign out
               </button>
@@ -108,6 +149,46 @@ export function StaffLayout({ requiredRole, title, subtitle, onNavigate, childre
           )}
         </div>
       </header>
+
+      {showChangePw && user && (
+        <div style={{ maxWidth: 1180, margin: '12px auto 0', padding: '0 20px' }}>
+          <article className="panel-card" style={{ padding: 16 }}>
+            <div className="catalog-head">
+              <div>
+                <p className="eyebrow">ACCOUNT SECURITY</p>
+                <h3>Change my passcode ({user.username})</h3>
+              </div>
+              <button type="button" className="ghost-btn" onClick={() => setShowChangePw(false)}>
+                Close
+              </button>
+            </div>
+            {pwErr && <div className="error-banner" role="alert"><span>{pwErr}</span></div>}
+            {pwMsg && <div className="notice-banner" role="status"><span>{pwMsg}</span></div>}
+            <form className="form-inline" style={{ marginTop: 10, flexWrap: 'wrap', gap: 10 }} onSubmit={e => void handleChangePasscode(e)}>
+              <input
+                type="password"
+                placeholder="Current passcode"
+                autoComplete="current-password"
+                value={currPw}
+                required
+                onChange={e => setCurrPw(e.target.value)}
+              />
+              <input
+                type="password"
+                placeholder="New passcode (6+ chars)"
+                autoComplete="new-password"
+                minLength={6}
+                value={nextPw}
+                required
+                onChange={e => setNextPw(e.target.value)}
+              />
+              <button type="submit" disabled={busy}>
+                {busy ? 'Saving...' : 'Update passcode'}
+              </button>
+            </form>
+          </article>
+        </div>
+      )}
 
       <main className="staff-main">
         <section className="hero staff-hero">

@@ -2,7 +2,9 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { io } from 'socket.io-client';
 import { apiFetch } from '../../shared/api';
 import { formatDateTime, timing } from '../../shared/format';
+import { printKitchenTicket } from '../../shared/print';
 import type { AvailabilityOverview, KitchenOrder, KitchenSuppliesOverview, KitchenSupply } from '../../shared/types';
+import { SocketStatusPill } from '../staff/SocketStatusPill';
 import { StaffLayout } from '../staff/StaffLayout';
 
 type StationFilter = 'all' | 'oven' | 'grill' | 'cold' | 'bar';
@@ -60,6 +62,7 @@ function KitchenConsole({ token }: { token: string }) {
   const [error, setError] = useState('');
   const [notice, setNotice] = useState('');
   const [busyId, setBusyId] = useState<string | null>(null);
+  const [socketConnected, setSocketConnected] = useState(false);
 
   const loadOrders = useCallback(async () => {
     setError('');
@@ -87,11 +90,13 @@ function KitchenConsole({ token }: { token: string }) {
     void loadOrders();
     const socket = io();
     socket.on('connect', () => {
+      setSocketConnected(true);
       socket.emit('subscribe:staff', { token, role: 'kitchen' }, (ack: { ok: boolean; error?: string }) => {
         if (!ack?.ok) setError(ack?.error ?? 'Socket authorization failed.');
       });
       void loadOrders();
     });
+    socket.on('disconnect', () => setSocketConnected(false));
     socket.on('kitchen:changed', () => {
       void loadOrders();
     });
@@ -123,6 +128,20 @@ function KitchenConsole({ token }: { token: string }) {
       await loadOrders();
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Kitchen action failed.');
+    } finally {
+      setBusyId(null);
+    }
+  }
+
+  async function fireOrder(orderId: string) {
+    setBusyId(orderId);
+    setError('');
+    try {
+      await apiFetch<void>(`/api/staff/orders/${orderId}/fire`, { method: 'POST', token });
+      setNotice(`Fired order #${orderId} for immediate prep.`);
+      await loadOrders();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Could not fire course.');
     } finally {
       setBusyId(null);
     }
@@ -315,18 +334,20 @@ function KitchenConsole({ token }: { token: string }) {
         <button type="button" aria-pressed={tab === 'storage'} onClick={() => setTab('storage')}>
           Take from Storage ({suppliesData?.supplies.length ?? 0})
         </button>
-        <button
-          type="button"
-          className="ghost-btn"
-          style={{ marginLeft: 'auto' }}
-          onClick={() => {
-            const next = !soundEnabled;
-            setSoundEnabled(next);
-            if (next) playNewOrderChime();
-          }}
-        >
-          {soundEnabled ? 'Sound On' : 'Sound Muted'}
-        </button>
+        <div style={{ marginLeft: 'auto', display: 'flex', alignItems: 'center', gap: 8 }}>
+          <SocketStatusPill connected={socketConnected} />
+          <button
+            type="button"
+            className="ghost-btn"
+            onClick={() => {
+              const next = !soundEnabled;
+              setSoundEnabled(next);
+              if (next) playNewOrderChime();
+            }}
+          >
+            {soundEnabled ? 'Sound On' : 'Sound Muted'}
+          </button>
+        </div>
       </div>
 
       {tab === 'queue' ? (
@@ -395,6 +416,9 @@ function KitchenConsole({ token }: { token: string }) {
 
                     <div className="ticket">
                       <span className={`badge ${state.tone}`}>{state.label}</span>
+                      {order.held_until_fired && !order.ready_at && (
+                        <span className="badge yellow">HELD · {(order.course ?? 'course').toUpperCase()}</span>
+                      )}
                       <strong>{state.clock}</strong>
                     </div>
 
@@ -419,11 +443,19 @@ function KitchenConsole({ token }: { token: string }) {
                       const batches = item.capacity && item.capacity > 0 ? Math.ceil(item.quantity / item.capacity) : 1;
                       const itemDuration = item.durationMinutes != null ? batches * item.durationMinutes : null;
                       return (
-                        <li key={idx}>
+                        <li key={idx} style={item.voidedAt ? { textDecoration: 'line-through', opacity: 0.55 } : undefined}>
                           <strong>
                             {item.quantity} × {item.name}
                           </strong>{' '}
                           ({item.size})
+                          {item.voidedAt && (
+                            <>
+                              {' '}
+                              <span className="badge red">
+                                {item.voidType === 'comp' ? 'COMPED' : 'VOIDED'}
+                              </span>
+                            </>
+                          )}
                           {item.craftBase ? ' · Craft' : ''}
                           {item.mealGroup ? ` · ${item.mealGroup}` : ''}
                           {itemDuration != null && (
@@ -440,21 +472,31 @@ function KitchenConsole({ token }: { token: string }) {
                     })}
                   </ul>
 
-                  <div className="ticket-footer">
+                  <div className="ticket-footer" style={{ flexWrap: 'wrap', gap: 8 }}>
                     <span className="muted small">Total duration: {order.estimate_minutes} min</span>
-                    {!order.ready_at ? (
-                      <button
-                        type="button"
-                        disabled={busyId === order.id}
-                        onClick={() => void trigger(order.id, order.started_at ? 'ready' : 'start')}
-                      >
-                        {order.started_at ? 'Mark ready' : 'Start preparation'}
+                    <div className="inline-actions">
+                      <button type="button" className="ghost-btn" onClick={() => printKitchenTicket(order)}>
+                        Print ticket
                       </button>
-                    ) : (
-                      <span className="muted small">
-                        Completed ({order.completion_status?.replace('_', ' ') ?? 'done'})
-                      </span>
-                    )}
+                      {order.held_until_fired && !order.ready_at && (
+                        <button type="button" className="ghost-btn" disabled={busyId === order.id} onClick={() => void fireOrder(order.id)}>
+                          Fire course
+                        </button>
+                      )}
+                      {!order.ready_at ? (
+                        <button
+                          type="button"
+                          disabled={busyId === order.id}
+                          onClick={() => void trigger(order.id, order.started_at ? 'ready' : 'start')}
+                        >
+                          {order.started_at ? 'Mark ready' : 'Start preparation'}
+                        </button>
+                      ) : (
+                        <span className="muted small">
+                          Completed ({order.completion_status?.replace('_', ' ') ?? 'done'})
+                        </span>
+                      )}
+                    </div>
                   </div>
                 </article>
               );
