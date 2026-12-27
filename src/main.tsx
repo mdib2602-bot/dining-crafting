@@ -8,12 +8,13 @@ import { CashierPage } from './features/cashier/CashierPage';
 import { CustomerPage } from './features/customer/CustomerPage';
 import { TableIpadPage } from './features/customer/TableIpadPage';
 import { KitchenPage } from './features/kitchen/KitchenPage';
+import { AttendanceQrPage } from './features/staff/AttendanceQrPage';
 
 export type CustomerSubView =
   | { kind: 'home' }
   | { kind: 'menu'; category?: string }
   | { kind: 'dish'; itemKey: string }
-  | { kind: 'craft' }
+  | { kind: 'craft'; style?: string }
   | { kind: 'cart' }
   | { kind: 'orders' };
 
@@ -26,7 +27,8 @@ function matchCustomer(clean: string) {
   let subView: CustomerSubView = { kind: 'home' };
   if (a === 'menu') subView = { kind: 'menu', category: b ? decodeURIComponent(b) : undefined };
   else if (a === 'dish' && b) subView = { kind: 'dish', itemKey: decodeURIComponent(b) };
-  else if (a === 'craft' || (a === 'section' && b === 'meal-builder')) subView = { kind: 'craft' };
+  else if (a === 'craft') subView = { kind: 'craft', style: b ? decodeURIComponent(b) : undefined };
+  else if (a === 'section' && b === 'meal-builder') subView = { kind: 'craft' };
   else if (a === 'section' && b) subView = { kind: 'menu', category: b };
   else if (a === 'cart') subView = { kind: 'cart' };
   else if (a === 'orders' || a === 'confirmation') subView = { kind: 'orders' };
@@ -45,6 +47,10 @@ function matchRoute(pathname: string) {
   const ipadMatch = /^\/ipad\/([a-zA-Z0-9_-]+)$/.exec(clean);
   if (ipadMatch) {
     return { kind: 'ipad' as const, tableSlug: ipadMatch[1] };
+  }
+  const attMatch = /^\/attendance\/([a-zA-Z0-9_-]+)$/.exec(clean);
+  if (attMatch) {
+    return { kind: 'attendance' as const, token: attMatch[1] };
   }
   if (clean === '/kitchen') return { kind: 'kitchen' as const };
   if (clean === '/cashier') return { kind: 'cashier' as const };
@@ -88,6 +94,9 @@ function RouterApp() {
   }
   if (route.kind === 'ipad') {
     return <TableIpadPage key={route.tableSlug} tableSlug={route.tableSlug} onNavigate={navigate} />;
+  }
+  if (route.kind === 'attendance') {
+    return <AttendanceQrPage key={route.token} token={route.token} />;
   }
   if (route.kind === 'kitchen') {
     return <KitchenPage onNavigate={navigate} />;

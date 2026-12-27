@@ -1,11 +1,12 @@
 import { backgroundStyle, money, resolveItemImage } from '../../shared/format';
-import type { CartLine, MenuImages, MenuVariant } from '../../shared/types';
+import type { CartLine, MenuImages, MenuVariant, SessionBilling } from '../../shared/types';
 import { Icon } from './CxIcons';
 
 type Props = {
   cart: CartLine[];
   menu: MenuVariant[];
   images: MenuImages;
+  billing?: SessionBilling;
   busy: boolean;
   locked: boolean;
   onBack: () => void;
@@ -14,10 +15,25 @@ type Props = {
   onBrowse: () => void;
 };
 
-export function CartView({ cart, menu, images, busy, locked, onBack, onChangeQty, onPlace, onBrowse }: Props) {
+export function CartView({ cart, menu, images, billing, busy, locked, onBack, onChangeQty, onPlace, onBrowse }: Props) {
   const subtotal = cart.reduce((s, l) => s + l.unitPrice * l.quantity, 0);
   const kcal = cart.reduce((s, l) => s + l.calories * l.quantity, 0);
   const count = cart.reduce((s, l) => s + l.quantity, 0);
+
+  const taxMode = billing?.taxMode ?? 'tax_free';
+  const taxRatePct = billing?.taxRatePct ?? 0;
+  const taxLabel = billing?.taxLabel ?? 'KDV';
+  const svcPct = billing?.serviceChargePct ?? 0;
+  const svcLabel = billing?.serviceLabel ?? 'Service charge';
+  const estTax =
+    subtotal > 0 && taxMode !== 'tax_free' && taxRatePct > 0
+      ? taxMode === 'exclusive'
+        ? Math.round((subtotal * taxRatePct) / 100)
+        : Math.round(subtotal - subtotal / (1 + taxRatePct / 100))
+      : 0;
+  const addedTax = taxMode === 'exclusive' ? estTax : 0;
+  const estService = subtotal > 0 && svcPct > 0 ? Math.round((subtotal * svcPct) / 100) : 0;
+  const estTotal = subtotal + addedTax + estService;
 
   return (
     <>
@@ -78,9 +94,35 @@ export function CartView({ cart, menu, images, busy, locked, onBack, onChangeQty
       <div className="cx-bar">
         <div className="cx-bar-inner column">
           <div className="cx-subtotal">
-            <span>Subtotal ({count} items · {kcal} kcal)</span>
+            <span>Items subtotal ({count} items · {kcal} kcal)</span>
             <strong>{money(subtotal)}</strong>
           </div>
+          {subtotal > 0 && billing && (
+            <div className="cx-muted small" style={{ display: 'flex', flexDirection: 'column', gap: 3, marginBottom: 4 }}>
+              <div style={{ display: 'flex', justifyContent: 'space-between' }}>
+                <span>
+                  {taxMode === 'tax_free' || taxRatePct <= 0
+                    ? `${taxLabel} (Tax-Free · 0%)`
+                    : taxMode === 'exclusive'
+                      ? `+ ${taxLabel} (${taxRatePct}%)`
+                      : `Includes ${taxLabel} (${taxRatePct}%)`}
+                </span>
+                <span>{money(estTax)}</span>
+              </div>
+              {estService > 0 && (
+                <div style={{ display: 'flex', justifyContent: 'space-between' }}>
+                  <span>
+                    + {svcLabel} ({svcPct}%)
+                  </span>
+                  <span>{money(estService)}</span>
+                </div>
+              )}
+              <div style={{ display: 'flex', justifyContent: 'space-between', color: 'var(--cx-ink)', fontWeight: 700 }}>
+                <span>Estimated total</span>
+                <span>{money(estTotal)}</span>
+              </div>
+            </div>
+          )}
           <button type="button" className="cx-cta full" disabled={busy || locked || cart.length === 0} onClick={onPlace}>
             {locked ? 'Ordering closed' : busy ? 'Sending...' : 'Place order'}
           </button>

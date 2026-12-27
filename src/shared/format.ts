@@ -98,7 +98,108 @@ export function formatTime(iso: string | null): string {
   return Number.isNaN(date.getTime()) ? '—' : date.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
 }
 
-export type DateFilterPreset = 'all' | 'today' | '7d' | '30d' | 'custom';
+export type DateFilterPreset = 'all' | 'today' | 'yesterday' | 'week' | 'month' | 'day' | '7d' | '30d' | 'custom';
+
+export function toLocalYmd(date: Date = new Date()): string {
+  const y = date.getFullYear();
+  const m = String(date.getMonth() + 1).padStart(2, '0');
+  const d = String(date.getDate()).padStart(2, '0');
+  return `${y}-${m}-${d}`;
+}
+
+export function shiftLocalYmd(ymd: string, deltaDays: number): string {
+  const match = /^(\d{4})-(\d{2})-(\d{2})$/.exec(ymd.trim());
+  const base = match
+    ? new Date(Number(match[1]), Number(match[2]) - 1, Number(match[3]))
+    : new Date();
+  base.setDate(base.getDate() + deltaDays);
+  return toLocalYmd(base);
+}
+
+export function formatShiftDuration(clockIn: string, clockOut: string | null): string {
+  if (!clockOut) return 'On shift';
+  const start = Date.parse(clockIn);
+  const end = Date.parse(clockOut);
+  if (Number.isNaN(start) || Number.isNaN(end) || end < start) return '—';
+  const mins = Math.round((end - start) / 60_000);
+  const hrs = Math.floor(mins / 60);
+  const rem = mins % 60;
+  return hrs > 0 ? `${hrs}h ${rem}m` : `${rem}m`;
+}
+
+export function resolveDateFilterBounds(
+  preset: DateFilterPreset,
+  selectedDay = '',
+  fromDate = '',
+  toDate = '',
+  nowMs = Date.now()
+): { fromIso: string | null; toIso: string | null; label: string } {
+  const now = new Date(nowMs);
+  const startToday = new Date(now.getFullYear(), now.getMonth(), now.getDate(), 0, 0, 0, 0);
+  const endToday = new Date(now.getFullYear(), now.getMonth(), now.getDate(), 23, 59, 59, 999);
+
+  if (preset === 'all') {
+    return { fromIso: null, toIso: null, label: 'All Time' };
+  }
+  if (preset === 'today') {
+    return {
+      fromIso: startToday.toISOString(),
+      toIso: endToday.toISOString(),
+      label: `Today (${formatDate(toLocalYmd(now))})`
+    };
+  }
+  if (preset === 'yesterday') {
+    const ys = new Date(now.getFullYear(), now.getMonth(), now.getDate() - 1, 0, 0, 0, 0);
+    const ye = new Date(now.getFullYear(), now.getMonth(), now.getDate() - 1, 23, 59, 59, 999);
+    return {
+      fromIso: ys.toISOString(),
+      toIso: ye.toISOString(),
+      label: `Yesterday (${formatDate(toLocalYmd(ys))})`
+    };
+  }
+  if (preset === 'week') {
+    const dayOfWeek = (now.getDay() + 6) % 7; // Monday = 0
+    const startWeek = new Date(now.getFullYear(), now.getMonth(), now.getDate() - dayOfWeek, 0, 0, 0, 0);
+    return {
+      fromIso: startWeek.toISOString(),
+      toIso: endToday.toISOString(),
+      label: `This Week (${formatDate(toLocalYmd(startWeek))} – ${formatDate(toLocalYmd(now))})`
+    };
+  }
+  if (preset === 'month') {
+    const startMonth = new Date(now.getFullYear(), now.getMonth(), 1, 0, 0, 0, 0);
+    return {
+      fromIso: startMonth.toISOString(),
+      toIso: endToday.toISOString(),
+      label: now.toLocaleDateString(undefined, { month: 'long', year: 'numeric' })
+    };
+  }
+  if (preset === '7d') {
+    const from = new Date(startToday.getTime() - 6 * 86_400_000);
+    return { fromIso: from.toISOString(), toIso: endToday.toISOString(), label: 'Last 7 days' };
+  }
+  if (preset === '30d') {
+    const from = new Date(startToday.getTime() - 29 * 86_400_000);
+    return { fromIso: from.toISOString(), toIso: endToday.toISOString(), label: 'Last 30 days' };
+  }
+  if (preset === 'day') {
+    const match = /^(\d{4})-(\d{2})-(\d{2})$/.exec(selectedDay.trim());
+    if (!match) return { fromIso: null, toIso: null, label: 'All Time' };
+    const ds = new Date(Number(match[1]), Number(match[2]) - 1, Number(match[3]), 0, 0, 0, 0);
+    const de = new Date(Number(match[1]), Number(match[2]) - 1, Number(match[3]), 23, 59, 59, 999);
+    return { fromIso: ds.toISOString(), toIso: de.toISOString(), label: formatDate(selectedDay) };
+  }
+
+  let fromIso: string | null = null;
+  let toIso: string | null = null;
+  const fm = /^(\d{4})-(\d{2})-(\d{2})$/.exec(fromDate.trim());
+  if (fm) fromIso = new Date(Number(fm[1]), Number(fm[2]) - 1, Number(fm[3]), 0, 0, 0, 0).toISOString();
+  const tm = /^(\d{4})-(\d{2})-(\d{2})$/.exec(toDate.trim());
+  if (tm) toIso = new Date(Number(tm[1]), Number(tm[2]) - 1, Number(tm[3]), 23, 59, 59, 999).toISOString();
+  if (!fromIso && !toIso) return { fromIso: null, toIso: null, label: 'All Time' };
+  const label = `${fromDate ? formatDate(fromDate) : 'Start'} – ${toDate ? formatDate(toDate) : 'Today'}`;
+  return { fromIso, toIso, label };
+}
 
 const DATE_ONLY_RE = /^(\d{4})-(\d{2})-(\d{2})(?:$|T00:00:00(?:\.000)?Z?$)/;
 
@@ -141,7 +242,8 @@ export function matchesDateFilter(
   preset: DateFilterPreset,
   fromDate = '',
   toDate = '',
-  nowMs = Date.now()
+  nowMs = Date.now(),
+  selectedDay = ''
 ): boolean {
   if (preset === 'all') return true;
   const date = parseDateValue(iso);
@@ -156,6 +258,30 @@ export function matchesDateFilter(
       date.getFullYear() === now.getFullYear() &&
       date.getMonth() === now.getMonth() &&
       date.getDate() === now.getDate()
+    );
+  }
+  if (preset === 'yesterday') {
+    const yest = new Date(now.getFullYear(), now.getMonth(), now.getDate() - 1);
+    return (
+      date.getFullYear() === yest.getFullYear() &&
+      date.getMonth() === yest.getMonth() &&
+      date.getDate() === yest.getDate()
+    );
+  }
+  if (preset === 'week') {
+    const dayOfWeek = (now.getDay() + 6) % 7;
+    return time >= startOfToday - dayOfWeek * 86_400_000;
+  }
+  if (preset === 'month') {
+    return date.getFullYear() === now.getFullYear() && date.getMonth() === now.getMonth();
+  }
+  if (preset === 'day') {
+    const match = /^(\d{4})-(\d{2})-(\d{2})$/.exec((selectedDay || fromDate).trim());
+    if (!match) return true;
+    return (
+      date.getFullYear() === Number(match[1]) &&
+      date.getMonth() === Number(match[2]) - 1 &&
+      date.getDate() === Number(match[3])
     );
   }
   if (preset === '7d') {

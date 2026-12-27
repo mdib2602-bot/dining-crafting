@@ -14,7 +14,7 @@ type Props = {
   orderingLocked: boolean;
   allOrdersReady: boolean;
   onDelete: (orderId: string) => void;
-  onRequestBill: (note: string) => void;
+  onRequestBill: (note: string, scope?: 'shared' | 'individual', cancel?: boolean) => void;
   onApplePay: () => void;
   onSubmitReview: (review: Review) => Promise<boolean>;
   go: (path: string) => void;
@@ -99,6 +99,34 @@ export function OrdersView({
 
   const mine = table.orders.filter(o => o.device_id === deviceId);
   const others = table.orders.filter(o => o.device_id !== deviceId);
+  const myOrdersReady = mine.length > 0 && mine.every(o => Boolean(o.ready_at));
+  const mySubtotal = mine.reduce(
+    (sum, o) => sum + o.items.reduce((s, item) => s + item.quantity * item.unitPrice, 0),
+    0
+  );
+  const taxMode = table.billing?.taxMode ?? 'tax_free';
+  const taxRatePct = table.billing?.taxRatePct ?? 0;
+  const taxLabel = table.billing?.taxLabel ?? 'KDV';
+  const svcPct = table.billing?.serviceChargePct ?? 0;
+  const myTaxMinor =
+    mySubtotal > 0 && taxMode !== 'tax_free' && taxRatePct > 0
+      ? taxMode === 'exclusive'
+        ? Math.round((mySubtotal * taxRatePct) / 100)
+        : Math.round(mySubtotal - mySubtotal / (1 + taxRatePct / 100))
+      : 0;
+  const myAddedTax = taxMode === 'exclusive' ? myTaxMinor : 0;
+  const mySvcMinor = mySubtotal > 0 && svcPct > 0 ? Math.round((mySubtotal * svcPct) / 100) : 0;
+  const myTotalMinor = mySubtotal + myAddedTax + mySvcMinor;
+
+  const approval = table.billApproval;
+  const requiredDevices = approval?.requiredDevices ?? [];
+  const sharedApprovals = approval?.sharedApprovals ?? [];
+  const deviceLabels = approval?.deviceLabels ?? {};
+  const iApprovedShared = sharedApprovals.includes(deviceId);
+  const isMultiDevice = requiredDevices.length > 1;
+  const sharedApprovedCount = requiredDevices.filter(d => sharedApprovals.includes(d)).length;
+  const myIndividualReq = (approval?.individualRequests ?? []).find(r => r.deviceId === deviceId);
+  const [indNote, setIndNote] = useState('');
 
   return (
     <>
@@ -249,18 +277,119 @@ export function OrdersView({
                 </div>
               ) : table.billRequestedAt ? (
                 <div className="cx-banner ok">
-                  Bill requested on {formatDateTime(table.billRequestedAt)}. A waiter is on the way.
+                  Shared bill requested on {formatDateTime(table.billRequestedAt)}. A waiter is on the way.
                 </div>
               ) : (
                 <div className="cx-bill-request">
+                  {!allOrdersReady && (
+                    <p className="cx-muted small" style={{ marginBottom: 8 }}>
+                      Shared bill unlocks once the kitchen finishes every order at the table.
+                    </p>
+                  )}
+
+                  {isMultiDevice && (
+                    <div className="cx-approval-box">
+                      <p className="cx-muted small" style={{ fontWeight: 700, marginBottom: 6 }}>
+                        All {requiredDevices.length} phones must confirm to bring the shared bill ({sharedApprovedCount}/{requiredDevices.length} approved)
+                      </p>
+                      <div className="cx-approval-pills">
+                        {requiredDevices.map(dev => {
+                          const ok = sharedApprovals.includes(dev);
+                          const label = dev === deviceId ? 'Your phone' : (deviceLabels[dev] ?? 'Guest phone');
+                          return (
+                            <span key={dev} className={`cx-tag ${ok ? 'hot' : ''}`}>
+                              {label} {ok ? '✓' : '…'}
+                            </span>
+                          );
+                        })}
+                      </div>
+                    </div>
+                  )}
+
                   <input
                     placeholder="Optional note (e.g. split card and cash)"
                     value={note}
                     onChange={e => setNote(e.target.value)}
                   />
-                  <button type="button" className="cx-cta" disabled={busy} onClick={() => onRequestBill(note)}>
-                    Bring the bill
-                  </button>
+                  {iApprovedShared ? (
+                    <div className="cx-banner ok" style={{ marginTop: 8 }}>
+                      <div>
+                        Your phone approved the shared bill. Waiting for the other phones ({sharedApprovedCount}/{requiredDevices.length}).
+                      </div>
+                      <button
+                        type="button"
+                        className="cx-ghost"
+                        style={{ marginTop: 8 }}
+                        disabled={busy}
+                        onClick={() => onRequestBill('', 'shared', true)}
+                      >
+                        Cancel my approval
+                      </button>
+                    </div>
+                  ) : (
+                    <button
+                      type="button"
+                      className="cx-cta"
+                      disabled={busy || !allOrdersReady}
+                      onClick={() => onRequestBill(note, 'shared', false)}
+                    >
+                      {!allOrdersReady
+                        ? 'Waiting for kitchen to finish all orders'
+                        : isMultiDevice
+                          ? `Approve shared bill (${sharedApprovedCount}/${requiredDevices.length})`
+                          : 'Bring the shared bill'}
+                    </button>
+                  )}
+                </div>
+              )}
+
+              {mine.length > 0 && !table.paymentConfirmedAt && (
+                <div className="cx-individual-bill">
+                  <div className="cx-card-head" style={{ marginBottom: 6 }}>
+                    <h3>Pay my orders only</h3>
+                    <strong>{money(myTotalMinor)}</strong>
+                  </div>
+                  <p className="cx-muted small" style={{ marginBottom: 8 }}>
+                    Subtotal {money(mySubtotal)}
+                    {myTaxMinor > 0 ? ` · ${taxMode === 'inclusive' ? 'incl.' : '+'} ${taxLabel} ${money(myTaxMinor)}` : ''}
+                    {mySvcMinor > 0 ? ` · + Service ${money(mySvcMinor)}` : ''}
+                  </p>
+                  {myIndividualReq ? (
+                    <div className="cx-banner ok">
+                      <div>
+                        Your individual bill ({money(myIndividualReq.amountMinor)}) was sent to the cashier on{' '}
+                        {formatDateTime(myIndividualReq.createdAt)}.
+                      </div>
+                      <button
+                        type="button"
+                        className="cx-ghost"
+                        style={{ marginTop: 8 }}
+                        disabled={busy}
+                        onClick={() => onRequestBill('', 'individual', true)}
+                      >
+                        Cancel my bill request
+                      </button>
+                    </div>
+                  ) : (
+                    <>
+                      <input
+                        placeholder="Optional note for your check"
+                        value={indNote}
+                        onChange={e => setIndNote(e.target.value)}
+                      />
+                      <button
+                        type="button"
+                        className="cx-ghost"
+                        style={{ width: '100%', marginTop: 8 }}
+                        disabled={busy || !myOrdersReady}
+                        onClick={() => onRequestBill(indNote, 'individual', false)}
+                      >
+                        {!myOrdersReady
+                          ? 'Waiting for kitchen to finish your orders'
+                          : `Request bill for my orders only · ${money(myTotalMinor)}`}
+                      </button>
+                    </>
+                  )}
                 </div>
               )}
 

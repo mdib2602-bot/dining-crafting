@@ -88,11 +88,16 @@ function TableQrCard({
 }
 
 const DEFAULT_MENU_CATEGORIES: CategoryConfig[] = [
-  { id: -1, kind: 'menu_category', key: 'Pizza', label: 'Pizza', slug: 'pizza', blurb: 'Wood-fired sourdough', default_role: 'main', default_category: 'Pizza', sort_order: 1, active: true },
-  { id: -2, kind: 'menu_category', key: 'Sandwiches', label: 'Sandwiches', slug: 'sandwiches', blurb: 'Grilled and toasted', default_role: 'main', default_category: 'Sandwiches', sort_order: 2, active: true },
-  { id: -3, kind: 'menu_category', key: 'Appetizers', label: 'Appetizers', slug: 'appetizers', blurb: 'Shareable starters', default_role: 'extra', default_category: 'Appetizers', sort_order: 3, active: true },
-  { id: -4, kind: 'menu_category', key: 'Sides', label: 'Sides', slug: 'sides', blurb: 'Crisp and fresh', default_role: 'side', default_category: 'Sides', sort_order: 4, active: true },
-  { id: -5, kind: 'menu_category', key: 'Drinks', label: 'Drinks', slug: 'drinks', blurb: 'Chilled and crafted', default_role: 'drink', default_category: 'Drinks', sort_order: 5, active: true }
+  { id: -1, kind: 'menu_category', key: 'Pizza', label: 'Pizza', slug: 'pizza', blurb: 'Wood-fired sourdough pizzas', default_role: 'main', default_category: 'Pizza', sort_order: 1, active: true },
+  { id: -2, kind: 'menu_category', key: 'Sandwiches', label: 'Sandwiches', slug: 'sandwiches', blurb: 'Artisan toasted sandwiches', default_role: 'main', default_category: 'Sandwiches', sort_order: 2, active: true },
+  { id: -3, kind: 'menu_category', key: 'Burgers', label: 'Burgers', slug: 'burgers', blurb: 'Dry-aged gourmet burgers', default_role: 'main', default_category: 'Burgers', sort_order: 3, active: true },
+  { id: -4, kind: 'menu_category', key: 'Grills & Plates', label: 'Grills & Plates', slug: 'grills-plates', blurb: 'Charcoal grills & Anatolian mains', default_role: 'main', default_category: 'Grills & Plates', sort_order: 4, active: true },
+  { id: -5, kind: 'menu_category', key: 'Pasta & Risotto', label: 'Pasta & Risotto', slug: 'pasta-risotto', blurb: 'Handmade pasta & truffle risotto', default_role: 'main', default_category: 'Pasta & Risotto', sort_order: 5, active: true },
+  { id: -6, kind: 'menu_category', key: 'Appetizers', label: 'Appetizers', slug: 'appetizers', blurb: 'Aegean mezze & cold starters', default_role: 'extra', default_category: 'Appetizers', sort_order: 6, active: true },
+  { id: -7, kind: 'menu_category', key: 'Salads', label: 'Salads', slug: 'salads', blurb: 'Seasonal Aegean & chef salads', default_role: 'side', default_category: 'Salads', sort_order: 7, active: true },
+  { id: -8, kind: 'menu_category', key: 'Sides', label: 'Sides', slug: 'sides', blurb: 'Signature accompaniments', default_role: 'side', default_category: 'Sides', sort_order: 8, active: true },
+  { id: -9, kind: 'menu_category', key: 'Patisserie', label: 'Patisserie', slug: 'patisserie', blurb: 'Istanbul sweets & fine desserts', default_role: 'extra', default_category: 'Patisserie', sort_order: 9, active: true },
+  { id: -10, kind: 'menu_category', key: 'Drinks', label: 'Drinks', slug: 'drinks', blurb: 'Soft drinks & artisan mocktails', default_role: 'drink', default_category: 'Drinks', sort_order: 10, active: true }
 ];
 
 const SECTION_ORDER: { role: MealRole; label: string }[] = [
@@ -104,11 +109,15 @@ const SECTION_ORDER: { role: MealRole; label: string }[] = [
 
 const DEFAULT_CRAFT_STYLE_ITEMS: CategoryConfig[] = [
   { id: -11, kind: 'craft_base', key: 'wrap-sandwich', label: 'Wrap & Sandwich', slug: 'wrap-sandwich', blurb: '', default_role: 'main', default_category: 'Sandwiches', sort_order: 1, active: true },
-  { id: -12, kind: 'craft_base', key: 'burger', label: 'Burger', slug: 'burger', blurb: '', default_role: 'main', default_category: 'Sandwiches', sort_order: 2, active: true },
+  { id: -12, kind: 'craft_base', key: 'burger', label: 'Burger', slug: 'burger', blurb: '', default_role: 'main', default_category: 'Burgers', sort_order: 2, active: true },
   { id: -13, kind: 'craft_base', key: 'shawarma', label: 'Shawarma', slug: 'shawarma', blurb: '', default_role: 'main', default_category: 'Sandwiches', sort_order: 3, active: true },
-  { id: -14, kind: 'craft_base', key: 'noodles-pasta', label: 'Noodles & Pasta', slug: 'noodles-pasta', blurb: '', default_role: 'main', default_category: 'Sandwiches', sort_order: 4, active: true },
+  { id: -14, kind: 'craft_base', key: 'noodles-pasta', label: 'Noodles & Pasta', slug: 'noodles-pasta', blurb: '', default_role: 'main', default_category: 'Pasta & Risotto', sort_order: 4, active: true },
   { id: -15, kind: 'craft_base', key: 'pizza', label: 'Pizza', slug: 'pizza', blurb: '', default_role: 'main', default_category: 'Pizza', sort_order: 5, active: true },
-  { id: -16, kind: 'craft_base', key: 'plate', label: 'Plate', slug: 'plate', blurb: '', default_role: 'main', default_category: 'Sandwiches', sort_order: 6, active: true }
+  { id: -16, kind: 'craft_base', key: 'plate', label: 'Plate', slug: 'plate', blurb: '', default_role: 'main', default_category: 'Grills & Plates', sort_order: 6, active: true },
+  { id: -17, kind: 'craft_base', key: 'bowl', label: 'Grain Bowl', slug: 'bowl', blurb: '', default_role: 'main', default_category: 'Grills & Plates', sort_order: 7, active: true },
+  { id: -18, kind: 'craft_base', key: 'pide-flatbread', label: 'Pide & Flatbread', slug: 'pide-flatbread', blurb: '', default_role: 'main', default_category: 'Pizza', sort_order: 8, active: true },
+  { id: -19, kind: 'craft_base', key: 'salad-bowl', label: 'Salad Bowl', slug: 'salad-bowl', blurb: '', default_role: 'side', default_category: 'Salads', sort_order: 9, active: true },
+  { id: -20, kind: 'craft_base', key: 'panino', label: 'Panino & Toast', slug: 'panino', blurb: '', default_role: 'main', default_category: 'Sandwiches', sort_order: 10, active: true }
 ];
 
 const DEFAULT_ADDON_SECTION_ITEMS: CategoryConfig[] = [

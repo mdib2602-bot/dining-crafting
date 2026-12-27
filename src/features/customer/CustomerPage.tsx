@@ -397,20 +397,20 @@ export function CustomerPage({ tableCode, subView, onNavigate }: Props) {
     }
   }
 
-  async function requestBill(note: string) {
+  async function requestBill(note: string, scope: 'shared' | 'individual' = 'shared', cancel = false) {
     if (!joinedSession) return;
     setBusy(true);
     setError('');
     try {
-      await apiFetch<void>(`/api/table/${encodeURIComponent(tableCode)}/bill-request`, {
+      await apiFetch<unknown>(`/api/table/${encodeURIComponent(tableCode)}/bill-request`, {
         method: 'POST',
-        body: { sessionId: joinedSession, note }
+        body: { sessionId: joinedSession, note, deviceId, scope, cancel }
       });
       await loadData();
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Could not send bill request.');
       retryFnRef.current = () => {
-        void requestBill(note);
+        void requestBill(note, scope, cancel);
       };
     } finally {
       setBusy(false);
@@ -545,6 +545,8 @@ export function CustomerPage({ tableCode, subView, onNavigate }: Props) {
             addonSections={addonSectionsCfg}
             images={images}
             busy={busy || orderingLocked}
+            styleKey={subView.style}
+            go={go}
             onAddMeal={addMealToCart}
           />
         );
@@ -554,6 +556,7 @@ export function CustomerPage({ tableCode, subView, onNavigate }: Props) {
             cart={cart}
             menu={menu}
             images={images}
+            billing={table?.billing}
             busy={busy}
             locked={orderingLocked}
             onBack={() => go('/menu')}
@@ -574,7 +577,7 @@ export function CustomerPage({ tableCode, subView, onNavigate }: Props) {
             orderingLocked={orderingLocked}
             allOrdersReady={allOrdersReady}
             onDelete={id => void deleteMyOrder(id)}
-            onRequestBill={note => void requestBill(note)}
+            onRequestBill={(note, scope, cancel) => void requestBill(note, scope, cancel)}
             onApplePay={() => void payWithApplePayDemo()}
             onSubmitReview={submitReview}
             go={go}

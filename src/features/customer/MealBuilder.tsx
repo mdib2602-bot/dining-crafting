@@ -11,6 +11,8 @@ type Props = {
   addonSections?: CategoryConfig[];
   images: MenuImages;
   busy: boolean;
+  styleKey?: string;
+  go?: (path: string) => void;
   onAddMeal: (selectedVariants: MenuVariant[], selectedAddons: { addon: MenuAddon; grams: number }[], mealLabel: string) => void;
 };
 
@@ -123,30 +125,54 @@ const DEFAULT_BASE_TABS: { key: BaseFilter; label: string }[] = [
   { key: 'shawarma', label: 'Shawarma' },
   { key: 'noodles-pasta', label: 'Noodles & Pasta' },
   { key: 'pizza', label: 'Pizza' },
-  { key: 'plate', label: 'Plate' }
+  { key: 'plate', label: 'Plate' },
+  { key: 'bowl', label: 'Grain Bowl' },
+  { key: 'pide-flatbread', label: 'Pide & Flatbread' },
+  { key: 'salad-bowl', label: 'Salad Bowl' },
+  { key: 'panino', label: 'Panino & Toast' }
 ];
 
-export function MealBuilder({ menu, addons, craftStyles, addonSections, images, busy, onAddMeal }: Props) {
+export function MealBuilder({ menu, addons, craftStyles, addonSections, images, busy, styleKey, go, onAddMeal }: Props) {
   const mains = useMemo(() => menu.filter(m => Boolean(m.craft_base)), [menu]);
   const sides = useMemo(() => menu.filter(m => m.meal_role === 'side'), [menu]);
   const drinks = useMemo(() => menu.filter(m => m.meal_role === 'drink'), [menu]);
   const extras = useMemo(() => menu.filter(m => m.meal_role === 'extra'), [menu]);
 
+  const styleDefs = useMemo(
+    () =>
+      craftStyles && craftStyles.length > 0
+        ? craftStyles.map(s => ({ key: s.key, label: s.label, blurb: s.blurb || '' }))
+        : DEFAULT_BASE_TABS.map(s => ({ ...s, blurb: '' })),
+    [craftStyles]
+  );
+
   const baseTabs = useMemo(() => {
     const items: { key: BaseFilter; label: string; match: (m: MenuVariant) => boolean }[] = [
       { key: 'all', label: 'All Bases', match: () => true }
     ];
-    const styles =
-      craftStyles && craftStyles.length > 0
-        ? craftStyles.map(s => ({ key: s.key, label: s.label }))
-        : DEFAULT_BASE_TABS;
-    for (const st of styles) {
+    for (const st of styleDefs) {
       items.push({ key: st.key, label: st.label, match: m => m.craft_base === st.key });
     }
     return items;
-  }, [craftStyles]);
+  }, [styleDefs]);
 
-  const [baseFilter, setBaseFilter] = useState<BaseFilter>('all');
+  const [baseFilter, setBaseFilter] = useState<BaseFilter>(() => styleKey || 'all');
+
+  useEffect(() => {
+    if (styleKey) {
+      setBaseFilter(styleKey);
+      const nextMains = mains.filter(m => m.craft_base === styleKey);
+      if (nextMains.length > 0) {
+        setMainId(prev =>
+          nextMains.some(m => m.id === prev && m.stock > 0)
+            ? prev
+            : (nextMains.find(m => m.stock > 0) ?? nextMains[0])?.id ?? null
+        );
+      }
+    } else {
+      setBaseFilter('all');
+    }
+  }, [styleKey, mains]);
   const filteredMains = useMemo(() => {
     const tab = baseTabs.find(t => t.key === baseFilter) ?? baseTabs[0];
     return mains.filter(tab.match);
@@ -280,14 +306,87 @@ export function MealBuilder({ menu, addons, craftStyles, addonSections, images, 
 
   if (!menu.length) return null;
 
+  // Dedicated Craft Style Hub (/craft): pick a style card to open its own builder page (/craft/:styleKey)
+  if (!styleKey && go) {
+    return (
+      <>
+        <div className="cx-page-title">
+          <h1>Craft Your Plate</h1>
+        </div>
+        <p className="cx-muted cx-lead">
+          Choose one of our {styleDefs.length} signature craft styles. Each style opens its own dedicated builder with curated bases and ingredients.
+        </p>
+
+        <div className="cx-hub-grid">
+          {styleDefs.map(st => {
+            const list = mains.filter(m => m.craft_base === st.key);
+            if (!list.length) return null;
+            const minPrice = Math.min(...list.map(v => v.price));
+            const img = resolveItemImage(images, list[0]) ?? images.hero ?? '/hero-craft.jpg';
+            return (
+              <button
+                key={st.key}
+                type="button"
+                className="cx-hub-card"
+                onClick={() => go(`/craft/${encodeURIComponent(st.key)}`)}
+              >
+                <span className="cx-hub-img" style={backgroundStyle(img)} />
+                <span className="cx-hub-body">
+                  <strong>{st.label}</strong>
+                  {st.blurb && <small>{st.blurb}</small>}
+                  <span className="cx-hub-meta">
+                    <span>{list.length} {list.length === 1 ? 'base' : 'bases'}</span>
+                    <span>From {money(minPrice)}</span>
+                  </span>
+                </span>
+              </button>
+            );
+          })}
+        </div>
+      </>
+    );
+  }
+
+  const activeStyleDef = styleKey ? styleDefs.find(s => s.key === styleKey) : null;
+
   return (
     <>
-      <div className="cx-page-title">
-        <h1>Craft Your Plate</h1>
-      </div>
+      {activeStyleDef && go ? (
+        <div className="cx-subhead">
+          <button type="button" className="cx-back static" aria-label="All craft styles" onClick={() => go('/craft')}>
+            <Icon.Back />
+          </button>
+          <h1>{activeStyleDef.label}</h1>
+          <span className="cx-optional">{filteredMains.length} bases</span>
+        </div>
+      ) : (
+        <div className="cx-page-title">
+          <h1>Craft Your Plate</h1>
+        </div>
+      )}
       <p className="cx-muted cx-lead">
-        Pick a Wrap, Sandwich, Burger, Shawarma, Noodles &amp; Pasta, Pizza, or Plate — then freely add proteins and ingredients.
+        {activeStyleDef?.blurb || 'Choose your base, then add exact proteins, cheeses, veggies, and sauces with live nutrition.'}
       </p>
+
+      {go && (
+        <div className="cx-tabs" role="tablist" aria-label="Craft styles">
+          <button type="button" className="cx-tab" onClick={() => go('/craft')}>
+            ALL STYLES
+          </button>
+          {styleDefs.map(st => (
+            <button
+              key={st.key}
+              type="button"
+              role="tab"
+              aria-selected={styleKey === st.key}
+              className={`cx-tab ${styleKey === st.key ? 'active' : ''}`}
+              onClick={() => go(`/craft/${encodeURIComponent(st.key)}`)}
+            >
+              {st.label.toUpperCase()}
+            </button>
+          ))}
+        </div>
+      )}
 
       <div className="cx-card cx-summary-top">
         <div className="cx-card-head">

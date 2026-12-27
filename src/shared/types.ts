@@ -117,6 +117,27 @@ export type SessionBilling = {
   billingOverride: boolean;
 };
 
+export type IndividualBillRequest = {
+  deviceId: string;
+  label: string;
+  amountMinor: number;
+  note: string;
+  createdAt: string;
+};
+
+export type BillApprovalState = {
+  requiredDevices: string[];
+  deviceLabels: Record<string, string>;
+  sharedApprovals: string[];
+  individualRequests: IndividualBillRequest[];
+};
+
+export type AttendanceQrConfig = {
+  token: string;
+  rotatedAt: string;
+  shiftStartTime: string;
+};
+
 export type TableState = {
   label: string;
   qrSlug: string;
@@ -125,6 +146,7 @@ export type TableState = {
   openedAt: string | null;
   billRequestedAt: string | null;
   billRequestNote: string;
+  billApproval?: BillApprovalState;
   paymentConfirmedAt: string | null;
   applePay?: { enabled: boolean; demoSimulation: boolean };
   totalMinor: number;
@@ -200,6 +222,7 @@ export type CashierTable = {
   openedAt: string | null;
   billRequestedAt: string | null;
   billRequestNote: string;
+  billApproval?: BillApprovalState;
   paymentConfirmedAt: string | null;
   totalMinor: number;
   paidMinor: number;
@@ -444,18 +467,27 @@ export type AdministrationOverview = {
     openedAt: string;
     closedAt: string;
     orderCount: number;
+    subtotalMinor?: number;
+    taxMinor?: number;
+    serviceMinor?: number;
+    taxMode?: TaxMode;
+    taxLabel?: string;
+    taxRatePct?: number;
     totalMinor: number;
     paidMinor: number;
   }[];
   profitAndLoss: {
     revenueMinor: number;
+    billedMinor?: number;
     taxCollectedMinor?: number;
+    serviceCollectedMinor?: number;
     netRevenueMinor?: number;
     cogsMinor: number;
     wasteCostMinor: number;
     grossProfitMinor: number;
     grossMarginPct: number;
   };
+  attendanceQr?: AttendanceQrConfig;
   billingSettings?: BillingSettings;
   openSessions?: {
     sessionId: string;

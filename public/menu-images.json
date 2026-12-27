@@ -4,8 +4,13 @@
   "categories": {
     "Pizza": "/section-pizza.jpg",
     "Sandwiches": "/section-sandwiches.jpg",
+    "Burgers": "/dish-brisket.jpg",
+    "Grills & Plates": "/dinecraft-food.png",
+    "Pasta & Risotto": "/hero-craft.jpg",
     "Appetizers": "/section-appetizers.jpg",
+    "Salads": "/dish-salad.jpg",
     "Sides": "/section-sides.jpg",
+    "Patisserie": "/dish-focaccia.jpg",
     "Drinks": "/section-drinks.jpg"
   },
   "items": {

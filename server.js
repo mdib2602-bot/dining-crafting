@@ -8,6 +8,7 @@ import { fileURLToPath } from 'node:url';
 import { PGlite } from '@electric-sql/pglite';
 import pg from 'pg';
 import { Server } from 'socket.io';
+import { ensureIstanbulCatalogSeeded } from './catalog-seed.js';
 
 const { DATABASE_URL, STAFF_KEY } = process.env;
 if (!DATABASE_URL || !STAFF_KEY) {
@@ -20,7 +21,7 @@ const LOGIN_MAX_FAILURES = 5;
 const LOGIN_CACHE_MAX = 2000;
 const STAFF_ROLES = new Set(['kitchen', 'cashier', 'admin', 'administration']);
 const RESERVED_USERNAMES = new Set(['system', 'root', 'guest', 'customer', 'table', 'staff', 'null', 'undefined', 'all']);
-const RESERVED_TABLE_SLUGS = new Set(['admin', 'administration', 'cashier', 'kitchen', 'api', 'ipad', 'table', 'assets']);
+const RESERVED_TABLE_SLUGS = new Set(['admin', 'administration', 'cashier', 'kitchen', 'api', 'ipad', 'table', 'assets', 'attendance']);
 const MEAL_ROLES = new Set(['main', 'side', 'drink', 'extra']);
 const TAXONOMY_KINDS = new Set(['menu_category', 'craft_base', 'addon_section', 'product_type']);
 const DEFAULT_TOP_DISH_KEYS = ['margherita-pizza', 'chicken-sandwich', 'crispy-fries', 'mint-lemonade', 'halloumi-bites'];
@@ -71,6 +72,17 @@ const SCHEMA_COLUMNS_SQL = `
   ALTER TABLE dining_sessions ADD COLUMN IF NOT EXISTS cover_fee_minor integer NOT NULL DEFAULT 0;
   ALTER TABLE dining_sessions ADD COLUMN IF NOT EXISTS discount_minor integer NOT NULL DEFAULT 0;
   ALTER TABLE dining_sessions ADD COLUMN IF NOT EXISTS billing_override boolean NOT NULL DEFAULT false;
+  CREATE TABLE IF NOT EXISTS session_bill_requests (
+    id bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+    session_id bigint NOT NULL REFERENCES dining_sessions(id) ON DELETE CASCADE,
+    device_id text NOT NULL,
+    scope text NOT NULL CHECK (scope IN ('shared', 'individual')),
+    note text NOT NULL DEFAULT '',
+    amount_minor bigint NOT NULL DEFAULT 0,
+    created_at timestamptz NOT NULL DEFAULT now(),
+    UNIQUE (session_id, device_id, scope)
+  );
+  CREATE INDEX IF NOT EXISTS session_bill_requests_by_session ON session_bill_requests (session_id);
   CREATE OR REPLACE VIEW session_bill_totals AS
   SELECT s.id AS session_id,
          (CASE
@@ -312,6 +324,7 @@ function createDatabase(connectionString) {
             "INSERT INTO app_settings(key, value) VALUES ('seeded_raw_inventory_v1', 'true'::jsonb) ON CONFLICT (key) DO NOTHING"
           );
         }
+        await ensureIstanbulCatalogSeeded(pool);
       },
       query: (sql, params) => pool.query(sql, params),
       connect: () => pool.connect()
@@ -447,6 +460,7 @@ function createDatabase(connectionString) {
         ON CONFLICT (name) DO NOTHING;
       `);
     }
+    await ensureIstanbulCatalogSeeded({ query });
   }
 
   return { init, query, connect };
@@ -1156,6 +1170,10 @@ app.get('/api/table/:tableCode', async (req, res) => {
   const totalMinor = Number(table.total_minor ?? 0);
   const paidMinor = Number(table.paid_minor ?? 0);
   const defaultBilling = table.session ? null : await getBillingSettings();
+  const billApprovalMap = table.session ? await loadSessionBillApproval(db, [table.session]) : new Map();
+  const billApproval = table.session
+    ? (billApprovalMap.get(String(table.session)) ?? { requiredDevices: [], deviceLabels: {}, sharedApprovals: [], individualRequests: [] })
+    : { requiredDevices: [], deviceLabels: {}, sharedApprovals: [], individualRequests: [] };
 
   res.json({
     label: table.label,
@@ -1165,6 +1183,7 @@ app.get('/api/table/:tableCode', async (req, res) => {
     openedAt: table.opened_at,
     billRequestedAt: table.bill_requested_at,
     billRequestNote: table.bill_request_note ?? '',
+    billApproval,
     paymentConfirmedAt: table.payment_confirmed_at,
     applePay: { enabled: APPLE_PAY_ENABLED, demoSimulation: APPLE_PAY_DEMO },
     totalMinor,
@@ -1465,29 +1484,240 @@ app.post('/api/table/:tableCode/apple-pay-demo', async (req, res) => {
   res.json({ closed: true });
 });
 
+function computeProportionalBill(subtotalMinor, session) {
+  const sub = Math.max(0, Math.round(Number(subtotalMinor) || 0));
+  const taxMode = session?.tax_mode ?? 'tax_free';
+  const taxRatePct = Number(session?.tax_rate_pct ?? 0);
+  const serviceChargePct = Number(session?.service_charge_pct ?? 0);
+  let taxMinor = 0;
+  let addedTaxMinor = 0;
+  if (sub > 0 && taxMode !== 'tax_free' && taxRatePct > 0) {
+    if (taxMode === 'exclusive') {
+      taxMinor = Math.round(sub * taxRatePct / 100);
+      addedTaxMinor = taxMinor;
+    } else if (taxMode === 'inclusive') {
+      taxMinor = Math.round(sub - sub / (1 + taxRatePct / 100));
+    }
+  }
+  const serviceMinor = sub > 0 && serviceChargePct > 0 ? Math.round(sub * serviceChargePct / 100) : 0;
+  return {
+    subtotalMinor: sub,
+    taxMinor,
+    serviceMinor,
+    totalMinor: sub + addedTaxMinor + serviceMinor
+  };
+}
+
+async function loadSessionBillApproval(clientOrDb, sessionIds) {
+  const result = new Map();
+  if (!sessionIds.length) return result;
+
+  const [devRes, reqRes] = await Promise.all([
+    clientOrDb.query(
+      `SELECT session_id,
+              COALESCE(NULLIF(device_id, ''), 'guest-default') AS dev,
+              MIN(id) AS first_order_id
+       FROM orders
+       WHERE session_id = ANY($1::bigint[])
+       GROUP BY session_id, COALESCE(NULLIF(device_id, ''), 'guest-default')
+       ORDER BY session_id, first_order_id`,
+      [sessionIds]
+    ),
+    clientOrDb.query(
+      `SELECT session_id, device_id, scope, note, amount_minor, created_at
+       FROM session_bill_requests
+       WHERE session_id = ANY($1::bigint[])
+       ORDER BY created_at ASC`,
+      [sessionIds]
+    )
+  ]);
+
+  for (const sid of sessionIds.map(String)) {
+    result.set(sid, { requiredDevices: [], deviceLabels: {}, sharedApprovals: [], individualRequests: [] });
+  }
+  for (const r of devRes.rows) {
+    const sid = String(r.session_id);
+    const entry = result.get(sid);
+    if (!entry) continue;
+    entry.requiredDevices.push(r.dev);
+    entry.deviceLabels[r.dev] = `Phone ${entry.requiredDevices.length}`;
+  }
+  for (const r of reqRes.rows) {
+    const sid = String(r.session_id);
+    const entry = result.get(sid);
+    if (!entry) continue;
+    const label = entry.deviceLabels[r.device_id] ?? 'Guest Phone';
+    if (r.scope === 'shared') {
+      if (!entry.sharedApprovals.includes(r.device_id)) entry.sharedApprovals.push(r.device_id);
+    } else {
+      entry.individualRequests.push({
+        deviceId: r.device_id,
+        label,
+        amountMinor: Number(r.amount_minor ?? 0),
+        note: r.note ?? '',
+        createdAt: r.created_at
+      });
+    }
+  }
+  return result;
+}
+
 app.post('/api/table/:tableCode/bill-request', async (req, res) => {
-  const { sessionId, note } = req.body ?? {};
+  const { sessionId, note, deviceId, scope = 'shared', cancel = false } = req.body ?? {};
   if (typeof sessionId !== 'string' || !/^\d+$/.test(sessionId)) {
     fail(400, 'Invalid session.');
   }
+  if (scope !== 'shared' && scope !== 'individual') {
+    fail(400, 'Bill request scope must be "shared" or "individual".');
+  }
   const cleanNote = typeof note === 'string' ? note.trim().slice(0, 140) : '';
-  const qrToken = await transaction(async client => {
+  const cleanDeviceId = typeof deviceId === 'string' && deviceId.trim() ? deviceId.trim().slice(0, 80) : 'guest-default';
+
+  const outcome = await transaction(async client => {
     const { table, session } = await lockTableByQr(client, req.params.tableCode);
     if (!session || String(session.id) !== sessionId) {
       fail(409, 'This dining session has ended.');
     }
-    await client.query(
-      `UPDATE dining_sessions
-       SET bill_requested_at = COALESCE(bill_requested_at, now()),
-           bill_request_note = CASE WHEN $2 <> '' THEN $2 ELSE bill_request_note END
-       WHERE id = $1`,
-      [session.id, cleanNote]
+    if (session.payment_confirmed_at) {
+      fail(409, 'Payment has already been confirmed for this session.');
+    }
+
+    const { rows: allOrders } = await client.query(
+      `SELECT id, COALESCE(NULLIF(device_id, ''), 'guest-default') AS dev, ready_at
+       FROM orders
+       WHERE session_id = $1
+       ORDER BY id`,
+      [session.id]
     );
-    return table.current_qr_token;
+    if (allOrders.length === 0) {
+      fail(409, 'Place at least one order before requesting the bill.');
+    }
+
+    if (scope === 'shared') {
+      const unreadyCount = allOrders.filter(o => !o.ready_at).length;
+      if (unreadyCount > 0 && !cancel) {
+        fail(409, `Please wait until the kitchen finishes all orders (${unreadyCount} remaining) before requesting the bill.`);
+      }
+
+      const requiredDevices = [];
+      for (const o of allOrders) {
+        if (!requiredDevices.includes(o.dev)) requiredDevices.push(o.dev);
+      }
+
+      if (cancel) {
+        if (session.bill_requested_at) {
+          fail(409, 'Shared bill has already been sent to the cashier.');
+        }
+        await client.query(
+          `DELETE FROM session_bill_requests WHERE session_id = $1 AND device_id = $2 AND scope = 'shared'`,
+          [session.id, cleanDeviceId]
+        );
+      } else {
+        await client.query(
+          `INSERT INTO session_bill_requests(session_id, device_id, scope, note, amount_minor)
+           VALUES ($1, $2, 'shared', $3, 0)
+           ON CONFLICT (session_id, device_id, scope)
+           DO UPDATE SET note = CASE WHEN EXCLUDED.note <> '' THEN EXCLUDED.note ELSE session_bill_requests.note END,
+                         created_at = now()`,
+          [session.id, cleanDeviceId, cleanNote]
+        );
+      }
+
+      const { rows: approvalRows } = await client.query(
+        `SELECT device_id, note FROM session_bill_requests WHERE session_id = $1 AND scope = 'shared'`,
+        [session.id]
+      );
+      const approvedSet = new Set(approvalRows.map(r => r.device_id));
+      const approvedCount = requiredDevices.filter(d => approvedSet.has(d)).length;
+      const consensusReached = requiredDevices.length > 0 && approvedCount >= requiredDevices.length;
+
+      let billRequestedAt = session.bill_requested_at;
+      if (consensusReached) {
+        const combinedNotes = approvalRows.map(r => r.note).filter(Boolean).join(' · ').slice(0, 140) || cleanNote;
+        const { rows: [updated] } = await client.query(
+          `UPDATE dining_sessions
+           SET bill_requested_at = COALESCE(bill_requested_at, now()),
+               bill_request_note = CASE WHEN $2 <> '' THEN $2 ELSE bill_request_note END
+           WHERE id = $1
+           RETURNING bill_requested_at`,
+          [session.id, combinedNotes]
+        );
+        billRequestedAt = updated?.bill_requested_at ?? billRequestedAt;
+      }
+
+      return {
+        qrToken: table.current_qr_token,
+        payload: {
+          scope: 'shared',
+          consensusReached,
+          approvedDevices: [...approvedSet],
+          requiredDevices,
+          billRequestedAt,
+          individualTotalMinor: null
+        }
+      };
+    }
+
+    // scope === 'individual': request bill only for this device's own orders
+    const myOrders = allOrders.filter(o => o.dev === cleanDeviceId);
+    if (myOrders.length === 0) {
+      fail(409, 'You have not placed any orders from this device yet.');
+    }
+    const myUnready = myOrders.filter(o => !o.ready_at).length;
+    if (myUnready > 0 && !cancel) {
+      fail(409, `Please wait until the kitchen finishes your orders (${myUnready} remaining) before requesting your bill.`);
+    }
+
+    if (cancel) {
+      await client.query(
+        `DELETE FROM session_bill_requests WHERE session_id = $1 AND device_id = $2 AND scope = 'individual'`,
+        [session.id, cleanDeviceId]
+      );
+      return {
+        qrToken: table.current_qr_token,
+        payload: {
+          scope: 'individual',
+          cancelled: true,
+          consensusReached: false,
+          billRequestedAt: session.bill_requested_at,
+          individualTotalMinor: 0
+        }
+      };
+    }
+
+    const { rows: [subRow] } = await client.query(
+      `SELECT COALESCE(SUM(oi.quantity::bigint * oi.unit_price_minor), 0)::bigint AS sub_minor
+       FROM orders o
+       JOIN order_items oi ON oi.order_id = o.id
+       WHERE o.session_id = $1 AND COALESCE(NULLIF(o.device_id, ''), 'guest-default') = $2`,
+      [session.id, cleanDeviceId]
+    );
+    const calc = computeProportionalBill(Number(subRow?.sub_minor ?? 0), session);
+    await client.query(
+      `INSERT INTO session_bill_requests(session_id, device_id, scope, note, amount_minor)
+       VALUES ($1, $2, 'individual', $3, $4)
+       ON CONFLICT (session_id, device_id, scope)
+       DO UPDATE SET note = CASE WHEN EXCLUDED.note <> '' THEN EXCLUDED.note ELSE session_bill_requests.note END,
+                     amount_minor = EXCLUDED.amount_minor,
+                     created_at = now()`,
+      [session.id, cleanDeviceId, cleanNote, calc.totalMinor]
+    );
+
+    return {
+      qrToken: table.current_qr_token,
+      payload: {
+        scope: 'individual',
+        consensusReached: false,
+        billRequestedAt: session.bill_requested_at,
+        individualTotalMinor: calc.totalMinor,
+        individualBilling: calc
+      }
+    };
   });
-  emitTable(qrToken);
+
+  emitTable(outcome.qrToken);
   emitStaff('cashier');
-  res.sendStatus(204);
+  res.json(outcome.payload);
 });
 
 app.post('/api/table/:tableCode/review', async (req, res) => {
@@ -1866,6 +2096,8 @@ app.get('/api/cashier/tables', requireRole('cashier'), async (_, res) => {
     }
   }
 
+  const approvalBySession = await loadSessionBillApproval(db, openSessionIds);
+
   res.json(tables.map(t => {
     const sid = t.session ? String(t.session) : null;
     const totalMinor = Number(t.total_minor ?? 0);
@@ -1882,6 +2114,7 @@ app.get('/api/cashier/tables', requireRole('cashier'), async (_, res) => {
       openedAt: t.opened_at,
       billRequestedAt: t.bill_requested_at,
       billRequestNote: t.bill_request_note ?? '',
+      billApproval: sid ? (approvalBySession.get(sid) ?? { requiredDevices: [], deviceLabels: {}, sharedApprovals: [], individualRequests: [] }) : { requiredDevices: [], deviceLabels: {}, sharedApprovals: [], individualRequests: [] },
       paymentConfirmedAt: t.payment_confirmed_at,
       totalMinor,
       paidMinor,
@@ -3196,8 +3429,157 @@ app.get('/api/administration/consumption', requireRole('administration'), async 
   res.json({ ...report, from: fromIso, to: toIso });
 });
 
+async function loadPnlReport(fromIso = null, toIso = null) {
+  const [pnlRes, histRes] = await Promise.all([
+    db.query(
+      `SELECT
+         COALESCE((SELECT SUM(p.amount_minor) FROM payments p
+                   WHERE ($1::timestamptz IS NULL OR p.created_at >= $1)
+                     AND ($2::timestamptz IS NULL OR p.created_at <= $2)), 0)::bigint AS revenue_minor,
+         COALESCE((SELECT SUM(b.total_minor) FROM session_bill_totals b
+                   JOIN dining_sessions s ON s.id = b.session_id
+                   WHERE ($1::timestamptz IS NULL OR COALESCE(s.closed_at, s.opened_at) >= $1)
+                     AND ($2::timestamptz IS NULL OR COALESCE(s.closed_at, s.opened_at) <= $2)), 0)::bigint AS billed_minor,
+         COALESCE((SELECT SUM(
+                     CASE
+                       WHEN b.total_minor <= 0 THEN 0
+                       ELSE ROUND(b.tax_minor * LEAST(1.0, b.paid_minor::numeric / b.total_minor))
+                     END
+                   )
+                   FROM session_bill_totals b
+                   JOIN dining_sessions s ON s.id = b.session_id
+                   WHERE b.paid_minor > 0
+                     AND ($1::timestamptz IS NULL OR EXISTS (SELECT 1 FROM payments p2 WHERE p2.session_id = s.id AND p2.created_at >= $1))
+                     AND ($2::timestamptz IS NULL OR EXISTS (SELECT 1 FROM payments p2 WHERE p2.session_id = s.id AND p2.created_at <= $2))), 0)::bigint AS tax_collected_minor,
+         COALESCE((SELECT SUM(
+                     CASE
+                       WHEN b.total_minor <= 0 THEN 0
+                       ELSE ROUND(b.service_minor * LEAST(1.0, b.paid_minor::numeric / b.total_minor))
+                     END
+                   )
+                   FROM session_bill_totals b
+                   JOIN dining_sessions s ON s.id = b.session_id
+                   WHERE b.paid_minor > 0
+                     AND ($1::timestamptz IS NULL OR EXISTS (SELECT 1 FROM payments p2 WHERE p2.session_id = s.id AND p2.created_at >= $1))
+                     AND ($2::timestamptz IS NULL OR EXISTS (SELECT 1 FROM payments p2 WHERE p2.session_id = s.id AND p2.created_at <= $2))), 0)::bigint AS service_collected_minor,
+         COALESCE((SELECT SUM(oi.quantity::bigint * COALESCE(mv.unit_cost_minor, ROUND(oi.unit_price_minor * 0.34)))
+                   FROM order_items oi
+                   JOIN orders o ON o.id = oi.order_id
+                   LEFT JOIN menu_variants mv ON mv.id = oi.variant_id
+                   WHERE ($1::timestamptz IS NULL OR o.placed_at >= $1)
+                     AND ($2::timestamptz IS NULL OR o.placed_at <= $2)), 0)::bigint AS cogs_minor,
+         COALESCE((SELECT SUM(ABS(m.storage_delta + m.kitchen_delta)::bigint * COALESCE(mv.unit_cost_minor, 0))
+                   FROM stock_movements m
+                   LEFT JOIN menu_variants mv ON mv.id = m.variant_id
+                   WHERE m.movement_type = 'waste'
+                     AND ($1::timestamptz IS NULL OR m.created_at >= $1)
+                     AND ($2::timestamptz IS NULL OR m.created_at <= $2)), 0)::bigint AS waste_cost_minor`,
+      [fromIso, toIso]
+    ),
+    db.query(
+      `SELECT s.id AS session_id, t.label AS table_label, s.opened_at, s.closed_at,
+              s.tax_mode, s.tax_label, s.tax_rate_pct,
+              COUNT(DISTINCT o.id)::int AS order_count,
+              COALESCE(b.subtotal_minor, 0)::bigint AS subtotal_minor,
+              COALESCE(b.tax_minor, 0)::bigint AS tax_minor,
+              COALESCE(b.service_minor, 0)::bigint AS service_minor,
+              COALESCE(b.total_minor, 0)::bigint AS total_minor,
+              COALESCE(b.paid_minor, 0)::bigint AS paid_minor
+       FROM dining_sessions s
+       JOIN dining_tables t ON t.id = s.table_id
+       LEFT JOIN orders o ON o.session_id = s.id
+       LEFT JOIN session_bill_totals b ON b.session_id = s.id
+       WHERE s.closed_at IS NOT NULL
+         AND ($1::timestamptz IS NULL OR s.closed_at >= $1)
+         AND ($2::timestamptz IS NULL OR s.closed_at <= $2)
+       GROUP BY s.id, t.label, s.tax_mode, s.tax_label, s.tax_rate_pct,
+                b.subtotal_minor, b.tax_minor, b.service_minor, b.total_minor, b.paid_minor
+       ORDER BY s.closed_at DESC
+       LIMIT 100`,
+      [fromIso, toIso]
+    )
+  ]);
+
+  const pnlRow = pnlRes.rows[0] ?? {};
+  const revenueMinor = Number(pnlRow.revenue_minor ?? 0);
+  const billedMinor = Number(pnlRow.billed_minor ?? 0);
+  const taxCollectedMinor = Number(pnlRow.tax_collected_minor ?? 0);
+  const serviceCollectedMinor = Number(pnlRow.service_collected_minor ?? 0);
+  const netRevenueMinor = Math.max(0, revenueMinor - taxCollectedMinor);
+  const cogsMinor = Number(pnlRow.cogs_minor ?? 0);
+  const wasteCostMinor = Number(pnlRow.waste_cost_minor ?? 0);
+  const grossProfitMinor = netRevenueMinor - cogsMinor - wasteCostMinor;
+  const grossMarginPct = netRevenueMinor > 0 ? Math.round((grossProfitMinor / netRevenueMinor) * 1000) / 10 : 0;
+
+  return {
+    profitAndLoss: {
+      revenueMinor,
+      billedMinor,
+      taxCollectedMinor,
+      serviceCollectedMinor,
+      netRevenueMinor,
+      cogsMinor,
+      wasteCostMinor,
+      grossProfitMinor,
+      grossMarginPct
+    },
+    orderHistory: histRes.rows.map(r => ({
+      sessionId: String(r.session_id),
+      tableLabel: r.table_label,
+      openedAt: r.opened_at,
+      closedAt: r.closed_at,
+      orderCount: r.order_count,
+      subtotalMinor: Number(r.subtotal_minor ?? 0),
+      taxMinor: Number(r.tax_minor ?? 0),
+      serviceMinor: Number(r.service_minor ?? 0),
+      taxMode: r.tax_mode ?? 'tax_free',
+      taxLabel: r.tax_label ?? 'KDV',
+      taxRatePct: Number(r.tax_rate_pct ?? 0),
+      totalMinor: Number(r.total_minor),
+      paidMinor: Number(r.paid_minor)
+    }))
+  };
+}
+
+function makeAttendanceToken() {
+  return `att-${randomBytes(6).toString('hex')}`;
+}
+
+async function getOrCreateAttendanceQr() {
+  const { rows: [row] } = await db.query("SELECT value FROM app_settings WHERE key = 'attendance_qr'");
+  if (row?.value?.token) {
+    return {
+      token: String(row.value.token),
+      rotatedAt: String(row.value.rotatedAt ?? new Date().toISOString()),
+      shiftStartTime: /^\d{2}:\d{2}$/.test(String(row.value.shiftStartTime ?? '')) ? String(row.value.shiftStartTime) : '09:00'
+    };
+  }
+  const initial = { token: makeAttendanceToken(), rotatedAt: new Date().toISOString(), shiftStartTime: '09:00' };
+  await db.query(
+    `INSERT INTO app_settings(key, value, updated_at)
+     VALUES ('attendance_qr', $1::jsonb, now())
+     ON CONFLICT (key) DO NOTHING`,
+    [JSON.stringify(initial)]
+  );
+  const { rows: [saved] } = await db.query("SELECT value FROM app_settings WHERE key = 'attendance_qr'");
+  return saved?.value ?? initial;
+}
+
+app.get('/api/administration/pnl', requireRole('administration'), async (req, res) => {
+  const parseTs = raw => {
+    if (typeof raw !== 'string' || !raw.trim()) return null;
+    const d = new Date(raw.trim());
+    if (Number.isNaN(d.getTime())) fail(400, 'Invalid date/time filter.');
+    return d.toISOString();
+  };
+  const fromIso = parseTs(req.query.from);
+  const toIso = parseTs(req.query.to);
+  const report = await loadPnlReport(fromIso, toIso);
+  res.json({ ...report, from: fromIso, to: toIso });
+});
+
 app.get('/api/administration/overview', requireRole('administration'), async (_, res) => {
-  const [invRes, archivedInvRes, allTaxonomies, movRes, consumptionReport, attRes, staffRes, revRes, histRes, pnlRes, billingSettings, openSesRes] = await Promise.all([
+  const [invRes, archivedInvRes, allTaxonomies, movRes, consumptionReport, attRes, staffRes, revRes, pnlReport, billingSettings, openSesRes, attendanceQr] = await Promise.all([
     db.query(
       `SELECT i.id, i.name, i.sku, i.product_type, i.unit, i.storage_quantity, i.reorder_level, i.variant_id, i.updated_at,
               NULL::int AS kitchen_stock, NULL::text AS category, NULL::text AS size
@@ -3241,33 +3623,7 @@ app.get('/api/administration/overview', requireRole('administration'), async (_,
        ORDER BY r.id DESC
        LIMIT 60`
     ),
-    db.query(
-      `SELECT s.id AS session_id, t.label AS table_label, s.opened_at, s.closed_at,
-              COUNT(DISTINCT o.id)::int AS order_count,
-              COALESCE(b.total_minor, 0)::bigint AS total_minor,
-              COALESCE(b.paid_minor, 0)::bigint AS paid_minor
-       FROM dining_sessions s
-       JOIN dining_tables t ON t.id = s.table_id
-       LEFT JOIN orders o ON o.session_id = s.id
-       LEFT JOIN session_bill_totals b ON b.session_id = s.id
-       WHERE s.closed_at IS NOT NULL
-       GROUP BY s.id, t.label, b.total_minor, b.paid_minor
-       ORDER BY s.closed_at DESC
-       LIMIT 50`
-    ),
-    db.query(
-      `SELECT
-         COALESCE((SELECT SUM(amount_minor) FROM payments), 0)::bigint AS revenue_minor,
-         COALESCE((SELECT SUM(b.tax_minor)
-                   FROM session_bill_totals b
-                   JOIN dining_sessions s ON s.id = b.session_id
-                   WHERE s.closed_at IS NOT NULL OR s.payment_confirmed_at IS NOT NULL), 0)::bigint AS tax_collected_minor,
-         COALESCE((SELECT SUM(oi.quantity::bigint * COALESCE(mv.unit_cost_minor, 0))
-                   FROM order_items oi LEFT JOIN menu_variants mv ON mv.id = oi.variant_id), 0)::bigint AS cogs_minor,
-         COALESCE((SELECT SUM(ABS(m.storage_delta + m.kitchen_delta)::bigint * COALESCE(mv.unit_cost_minor, 0))
-                   FROM stock_movements m LEFT JOIN menu_variants mv ON mv.id = m.variant_id
-                   WHERE m.movement_type = 'waste'), 0)::bigint AS waste_cost_minor`
-    ),
+    loadPnlReport(null, null),
     getBillingSettings(),
     db.query(
       `SELECT s.id AS session_id, t.label AS table_label, s.opened_at, s.payment_confirmed_at,
@@ -3284,16 +3640,9 @@ app.get('/api/administration/overview', requireRole('administration'), async (_,
        LEFT JOIN session_bill_totals b ON b.session_id = s.id
        WHERE s.closed_at IS NULL
        ORDER BY s.id DESC`
-    )
+    ),
+    getOrCreateAttendanceQr()
   ]);
-
-  const pnlRow = pnlRes.rows[0] ?? {};
-  const revenueMinor = Number(pnlRow.revenue_minor ?? 0);
-  const taxCollectedMinor = Number(pnlRow.tax_collected_minor ?? 0);
-  const cogsMinor = Number(pnlRow.cogs_minor ?? 0);
-  const wasteCostMinor = Number(pnlRow.waste_cost_minor ?? 0);
-  const grossProfitMinor = revenueMinor - cogsMinor - wasteCostMinor;
-  const grossMarginPct = revenueMinor > 0 ? Math.round((grossProfitMinor / revenueMinor) * 1000) / 10 : 0;
 
   res.json({
     inventory: invRes.rows.map(r => ({
@@ -3335,24 +3684,9 @@ app.get('/api/administration/overview', requireRole('administration'), async (_,
     consumption: consumptionReport.consumption,
     summary: consumptionReport.summary,
     consumptionLog: consumptionReport.consumptionLog,
-    orderHistory: histRes.rows.map(r => ({
-      sessionId: String(r.session_id),
-      tableLabel: r.table_label,
-      openedAt: r.opened_at,
-      closedAt: r.closed_at,
-      orderCount: r.order_count,
-      totalMinor: Number(r.total_minor),
-      paidMinor: Number(r.paid_minor)
-    })),
-    profitAndLoss: {
-      revenueMinor,
-      taxCollectedMinor,
-      netRevenueMinor: Math.max(0, revenueMinor - taxCollectedMinor),
-      cogsMinor,
-      wasteCostMinor,
-      grossProfitMinor,
-      grossMarginPct
-    },
+    orderHistory: pnlReport.orderHistory,
+    profitAndLoss: pnlReport.profitAndLoss,
+    attendanceQr,
     billingSettings,
     openSessions: openSesRes.rows.map(r => ({
       sessionId: String(r.session_id),
@@ -3764,6 +4098,133 @@ app.post('/api/administration/attendance', requireRole('administration'), async 
   );
   emitStaff('administration');
   res.status(201).json({ ok: true });
+});
+
+/* ---------------- Staff Attendance QR Code Endpoints ---------------- */
+
+app.get('/api/administration/attendance-qr', requireRole('administration'), async (_, res) => {
+  res.json(await getOrCreateAttendanceQr());
+});
+
+app.post('/api/administration/attendance-qr/rotate', requireRole('administration'), async (_, res) => {
+  const current = await getOrCreateAttendanceQr();
+  const next = { token: makeAttendanceToken(), rotatedAt: new Date().toISOString(), shiftStartTime: current.shiftStartTime };
+  await db.query(
+    `INSERT INTO app_settings(key, value, updated_at)
+     VALUES ('attendance_qr', $1::jsonb, now())
+     ON CONFLICT (key) DO UPDATE SET value = $1::jsonb, updated_at = now()`,
+    [JSON.stringify(next)]
+  );
+  emitStaff('administration');
+  res.json(next);
+});
+
+app.patch('/api/administration/attendance-qr/settings', requireRole('administration'), async (req, res) => {
+  const { shiftStartTime } = req.body ?? {};
+  if (typeof shiftStartTime !== 'string' || !/^([01]\d|2[0-3]):[0-5]\d$/.test(shiftStartTime.trim())) {
+    fail(400, 'Enter a valid cutoff time in HH:MM format (e.g. 09:00).');
+  }
+  const current = await getOrCreateAttendanceQr();
+  const next = { ...current, shiftStartTime: shiftStartTime.trim() };
+  await db.query(
+    `INSERT INTO app_settings(key, value, updated_at)
+     VALUES ('attendance_qr', $1::jsonb, now())
+     ON CONFLICT (key) DO UPDATE SET value = $1::jsonb, updated_at = now()`,
+    [JSON.stringify(next)]
+  );
+  emitStaff('administration');
+  res.json(next);
+});
+
+app.get('/api/attendance-qr/:token', async (req, res) => {
+  res.set('Cache-Control', 'no-store');
+  const current = await getOrCreateAttendanceQr();
+  if (req.params.token !== current.token) {
+    return res.status(410).json({ error: 'This attendance QR code has expired. Please scan the current QR code at the restaurant.' });
+  }
+  res.json({ valid: true, rotatedAt: current.rotatedAt, shiftStartTime: current.shiftStartTime });
+});
+
+app.post('/api/attendance-qr/:token/scan', async (req, res) => {
+  const current = await getOrCreateAttendanceQr();
+  if (req.params.token !== current.token) {
+    return res.status(410).json({ error: 'This attendance QR code has expired. Please scan the current QR code at the restaurant.' });
+  }
+
+  let account = null;
+  const authHeader = req.get('Authorization') ?? '';
+  const bearer = authHeader.startsWith('Bearer ') ? authHeader.slice(7).trim() : null;
+  if (bearer) {
+    account = await authenticateToken(bearer);
+  }
+  if (!account) {
+    const { username, passcode } = req.body ?? {};
+    if (typeof username !== 'string' || typeof passcode !== 'string' || !username.trim() || !passcode) {
+      fail(400, 'Enter your staff username and passcode.');
+    }
+    const cleanUsername = username.trim().toLowerCase();
+    const throttleKey = getLoginThrottleKey(req, `att:${cleanUsername}`);
+    checkLoginThrottle(throttleKey);
+    const { rows: [found] } = await db.query(
+      'SELECT id, name, username, role, passcode_hash, active, deleted_at FROM staff_accounts WHERE LOWER(username) = LOWER($1)',
+      [cleanUsername]
+    );
+    if (!found || found.deleted_at || !found.active || !verifyPasscode(passcode, found.passcode_hash)) {
+      recordLoginFailure(throttleKey);
+      fail(401, 'Invalid username or passcode.');
+    }
+    loginFailures.delete(throttleKey);
+    account = found;
+  }
+
+  const cleanNote = typeof req.body?.notes === 'string' ? req.body.notes.trim().slice(0, 120) : '';
+  const { rows: [openShift] } = await db.query(
+    `SELECT id, clock_in, notes FROM staff_attendance
+     WHERE staff_id = $1 AND clock_out IS NULL
+     ORDER BY id DESC LIMIT 1`,
+    [account.id]
+  );
+
+  if (openShift) {
+    const mergedNote = cleanNote
+      ? (openShift.notes ? `${openShift.notes} | Out: ${cleanNote}` : `QR clock-out: ${cleanNote}`).slice(0, 140)
+      : openShift.notes;
+    const { rows: [updated] } = await db.query(
+      `UPDATE staff_attendance
+       SET clock_out = now(), status = 'off_duty', notes = $2
+       WHERE id = $1
+       RETURNING id, clock_in, clock_out`,
+      [openShift.id, mergedNote]
+    );
+    const durationMinutes = Math.max(0, Math.round((new Date(updated.clock_out).getTime() - new Date(updated.clock_in).getTime()) / 60_000));
+    emitStaff('administration');
+    return res.json({
+      action: 'clock_out',
+      staffName: account.name,
+      role: account.role,
+      clockIn: updated.clock_in,
+      clockOut: updated.clock_out,
+      durationMinutes
+    });
+  }
+
+  const now = new Date();
+  const hhmm = `${String(now.getHours()).padStart(2, '0')}:${String(now.getMinutes()).padStart(2, '0')}`;
+  const shiftStatus = hhmm > current.shiftStartTime ? 'late' : 'present';
+  const { rows: [created] } = await db.query(
+    `INSERT INTO staff_attendance(staff_id, shift_date, clock_in, status, notes)
+     VALUES ($1, CURRENT_DATE, now(), $2, $3)
+     RETURNING id, clock_in, status`,
+    [account.id, shiftStatus, cleanNote || 'QR check-in']
+  );
+  emitStaff('administration');
+  res.status(201).json({
+    action: 'clock_in',
+    staffName: account.name,
+    role: account.role,
+    status: created.status,
+    clockIn: created.clock_in
+  });
 });
 
 app.patch('/api/administration/reviews/:id', requireRole('administration'), async (req, res) => {

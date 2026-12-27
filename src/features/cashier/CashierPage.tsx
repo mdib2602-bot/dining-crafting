@@ -202,7 +202,14 @@ function CashierConsole({ token }: { token: string }) {
     }
   }
 
-  const billRequests = tables.filter(t => t.session && t.billRequestedAt);
+  const billRequests = tables.filter(
+    t => t.session && (t.billRequestedAt || (t.billApproval?.individualRequests.length ?? 0) > 0)
+  );
+  const individualAlertCount = tables.reduce(
+    (sum, t) => sum + (t.session ? (t.billApproval?.individualRequests.length ?? 0) : 0),
+    0
+  );
+  const sharedAlertCount = tables.filter(t => t.session && t.billRequestedAt).length;
 
   return (
     <>
@@ -218,16 +225,32 @@ function CashierConsole({ token }: { token: string }) {
       {billRequests.length > 0 && (
         <section className="panel-card alert-panel" aria-label="Bill requests">
           <p className="eyebrow">INCOMING BILL REQUESTS</p>
-          <h2>Tables requesting checkout ({billRequests.length})</h2>
+          <h2>Tables requesting checkout ({sharedAlertCount + individualAlertCount})</h2>
           <div className="bill-req-list">
-            {billRequests.map(t => (
-              <div key={t.id} className="bill-req-chip">
-                <strong>{t.label}</strong>
-                <span>Requested {formatDateTime(t.billRequestedAt)}</span>
-                <span>Balance: {money(t.balanceMinor)}</span>
-                {t.billRequestNote && <em>“{t.billRequestNote}”</em>}
-              </div>
-            ))}
+            {tables
+              .filter(t => t.session && t.billRequestedAt)
+              .map(t => (
+                <div key={`shared-${t.id}`} className="bill-req-chip">
+                  <strong>{t.label} · Shared Bill</strong>
+                  <span>Requested {formatDateTime(t.billRequestedAt)}</span>
+                  <span>Balance: {money(t.balanceMinor)}</span>
+                  {t.billRequestNote && <em>“{t.billRequestNote}”</em>}
+                </div>
+              ))}
+            {tables.flatMap(t =>
+              t.session
+                ? (t.billApproval?.individualRequests ?? []).map(ind => (
+                    <div key={`ind-${t.id}-${ind.deviceId}`} className="bill-req-chip">
+                      <strong>
+                        {t.label} · {ind.label} (My Orders Only)
+                      </strong>
+                      <span>Requested {formatDateTime(ind.createdAt)}</span>
+                      <span>Amount: {money(ind.amountMinor)}</span>
+                      {ind.note && <em>“{ind.note}”</em>}
+                    </div>
+                  ))
+                : []
+            )}
           </div>
         </section>
       )}
@@ -258,6 +281,24 @@ function CashierConsole({ token }: { token: string }) {
             </p>
             {lastReplacementQr[table.qrSlug] && !table.session && (
               <p className="badge green">New QR active on iPad: {lastReplacementQr[table.qrSlug]}</p>
+            )}
+
+            {table.session &&
+              !table.billRequestedAt &&
+              (table.billApproval?.requiredDevices.length ?? 0) > 1 &&
+              (table.billApproval?.sharedApprovals.length ?? 0) > 0 && (
+                <p className="badge yellow">
+                  Shared bill: {table.billApproval!.sharedApprovals.length}/{table.billApproval!.requiredDevices.length} phones approved
+                </p>
+              )}
+            {table.session && (table.billApproval?.individualRequests.length ?? 0) > 0 && (
+              <div className="inline-actions" style={{ flexWrap: 'wrap' }}>
+                {table.billApproval!.individualRequests.map(ind => (
+                  <span key={ind.deviceId} className="badge green">
+                    {ind.label} bill: {money(ind.amountMinor)}
+                  </span>
+                ))}
+              </div>
             )}
 
             {table.session ? (

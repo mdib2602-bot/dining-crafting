@@ -101,72 +101,78 @@ function DishRow({
 export function MenuView({ dishes, images, categoryMeta = CATEGORY_META, topDishKeys, categorySlug, cart, locked, go, onQuickAdd, onChangeLine }: Props) {
   const popularSet = topDishKeys && topDishKeys.length > 0 ? new Set(topDishKeys) : POPULAR_KEYS;
   const activeMeta = categoryMeta.length > 0 ? categoryMeta : CATEGORY_META;
-  const initialCat = categoryFromSlug(categorySlug, activeMeta);
-  const [activeSlug, setActiveSlug] = useState<string>(initialCat?.slug ?? activeMeta[0].slug);
-  const sectionRefs = useRef<Record<string, HTMLDivElement | null>>({});
+  const activeCat = categoryFromSlug(categorySlug, activeMeta);
   const tabRefs = useRef<Record<string, HTMLButtonElement | null>>({});
-  const manualScrollUntilRef = useRef(0);
-
-  const filtered = dishes;
-
-  const jumpToCategory = (slug: string, behavior: ScrollBehavior = 'smooth') => {
-    setActiveSlug(slug);
-    manualScrollUntilRef.current = Date.now() + 700;
-    const el = sectionRefs.current[slug];
-    if (el) {
-      el.scrollIntoView({ behavior, block: 'start' });
-    }
-    tabRefs.current[slug]?.scrollIntoView({ behavior: 'smooth', inline: 'center', block: 'nearest' });
-  };
 
   useEffect(() => {
-    const matched = categoryFromSlug(categorySlug, activeMeta);
-    if (matched) {
-      const timer = window.setTimeout(() => jumpToCategory(matched.slug, 'smooth'), 60);
-      return () => window.clearTimeout(timer);
+    if (activeCat) {
+      tabRefs.current[activeCat.slug]?.scrollIntoView({ behavior: 'smooth', inline: 'center', block: 'nearest' });
     }
-  }, [categorySlug, activeMeta]);
+  }, [activeCat]);
 
-  useEffect(() => {
-    let rafId = 0;
-    const onScroll = () => {
-      if (Date.now() < manualScrollUntilRef.current) return;
-      if (rafId) return;
-      rafId = window.requestAnimationFrame(() => {
-        rafId = 0;
-        const offset = 165;
-        let current = activeMeta[0].slug;
-        for (const cat of activeMeta) {
-          const el = sectionRefs.current[cat.slug];
-          if (!el) continue;
-          if (el.getBoundingClientRect().top <= offset) {
-            current = cat.slug;
-          }
-        }
-        setActiveSlug(prev => {
-          if (prev !== current) {
-            tabRefs.current[current]?.scrollIntoView({ behavior: 'smooth', inline: 'center', block: 'nearest' });
-          }
-          return current;
-        });
-      });
-    };
-    window.addEventListener('scroll', onScroll, { passive: true });
-    return () => {
-      window.removeEventListener('scroll', onScroll);
-      if (rafId) window.cancelAnimationFrame(rafId);
-    };
-  }, [activeMeta]);
+  // Dedicated Category Hub (/menu): click any category card to open its own page (/menu/:slug)
+  if (!activeCat) {
+    return (
+      <>
+        <div className="cx-page-title">
+          <h1>Menu Categories</h1>
+        </div>
+        <p className="cx-muted cx-lead">
+          Explore our 10 curated Istanbul dining collections. Select any category to view its full plate list.
+        </p>
 
-  const sections = activeMeta;
+        <div className="cx-hub-grid">
+          {activeMeta.map(cat => {
+            const list = dishes.filter(d => d.category === cat.category);
+            if (!list.length) return null;
+            const minPrice = Math.min(...list.flatMap(d => d.variants.map(v => v.price)));
+            const img = images.categories?.[cat.category] ?? resolveItemImage(images, list[0].variants[0]) ?? images.hero ?? '/hero-craft.jpg';
+            return (
+              <button
+                key={cat.slug}
+                type="button"
+                className="cx-hub-card"
+                onClick={() => go(`/menu/${cat.slug}`)}
+              >
+                <span className="cx-hub-img" style={backgroundStyle(img)} />
+                <span className="cx-hub-body">
+                  <strong>{cat.label}</strong>
+                  {cat.blurb && <small>{cat.blurb}</small>}
+                  <span className="cx-hub-meta">
+                    <span>{list.length} {list.length === 1 ? 'plate' : 'plates'}</span>
+                    <span>From {money(minPrice)}</span>
+                  </span>
+                </span>
+              </button>
+            );
+          })}
+        </div>
+      </>
+    );
+  }
+
+  // Dedicated Category Page (/menu/:slug)
+  const list = dishes.filter(d => d.category === activeCat.category);
+  const heroImg =
+    images.categories?.[activeCat.category] ??
+    (list[0] ? resolveItemImage(images, list[0].variants[0]) : undefined) ??
+    images.hero ??
+    '/hero-craft.jpg';
 
   return (
     <>
-      <div className="cx-page-title">
-        <h1>Menu</h1>
+      <div className="cx-subhead">
+        <button type="button" className="cx-back static" aria-label="All categories" onClick={() => go('/menu')}>
+          <Icon.Back />
+        </button>
+        <h1>{activeCat.label}</h1>
+        <span className="cx-optional">{list.length}</span>
       </div>
 
-      <div className="cx-tabs" role="tablist" aria-label="Menu sections">
+      <div className="cx-tabs" role="tablist" aria-label="Menu categories">
+        <button type="button" className="cx-tab" onClick={() => go('/menu')}>
+          ALL
+        </button>
         {activeMeta.map(cat => (
           <button
             key={cat.slug}
@@ -175,50 +181,41 @@ export function MenuView({ dishes, images, categoryMeta = CATEGORY_META, topDish
             }}
             type="button"
             role="tab"
-            aria-selected={activeSlug === cat.slug}
-            className={`cx-tab ${activeSlug === cat.slug ? 'active' : ''}`}
-            onClick={() => jumpToCategory(cat.slug)}
+            aria-selected={activeCat.slug === cat.slug}
+            className={`cx-tab ${activeCat.slug === cat.slug ? 'active' : ''}`}
+            onClick={() => go(`/menu/${cat.slug}`)}
           >
             {cat.label.toUpperCase()}
           </button>
         ))}
       </div>
 
-      {filtered.length === 0 && <div className="cx-empty">No dishes match your search.</div>}
+      <div className="cx-cat-banner" style={backgroundStyle(heroImg)}>
+        <div>
+          <h2>{activeCat.label}</h2>
+          {activeCat.blurb && <p>{activeCat.blurb}</p>}
+        </div>
+      </div>
 
-      {sections.map(section => {
-        const list = filtered.filter(d => d.category === section.category);
-        if (!list.length) return null;
-        return (
-          <div
-            className="cx-menu-section"
-            key={section.slug}
-            ref={el => {
-              sectionRefs.current[section.slug] = el;
-            }}
-          >
-            <div className="cx-menu-section-head">
-              <h2>{section.label}</h2>
-              <span>{section.blurb}</span>
-            </div>
-            <div className="cx-dish-grid">
-              {list.map(dish => (
-                <DishRow
-                  key={dish.itemKey}
-                  dish={dish}
-                  images={images}
-                  popularSet={popularSet}
-                  cart={cart}
-                  locked={locked}
-                  go={go}
-                  onQuickAdd={onQuickAdd}
-                  onChangeLine={onChangeLine}
-                />
-              ))}
-            </div>
-          </div>
-        );
-      })}
+      {list.length === 0 ? (
+        <div className="cx-empty">No dishes available in this category yet.</div>
+      ) : (
+        <div className="cx-dish-grid">
+          {list.map(dish => (
+            <DishRow
+              key={dish.itemKey}
+              dish={dish}
+              images={images}
+              popularSet={popularSet}
+              cart={cart}
+              locked={locked}
+              go={go}
+              onQuickAdd={onQuickAdd}
+              onChangeLine={onChangeLine}
+            />
+          ))}
+        </div>
+      )}
     </>
   );
 }

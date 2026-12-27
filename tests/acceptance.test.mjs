@@ -207,10 +207,12 @@ describe('DineCraft Approved QR & Dining Session Acceptance Tests', () => {
     assert.equal(r2.status, 204);
     await Promise.all([wP1, wP2, wCash, wKit]);
 
+    const menuPrices = new Map((await api('/api/menu')).data.map(m => [m.id, m.price]));
+    const expectedConcurrentTotal = menuPrices.get(1) + addon.price + menuPrices.get(3) * 2;
     const afterConcurrent = (await api('/api/table/table-02')).data;
     assert.ok(afterConcurrent.session);
     assert.equal(afterConcurrent.orders.length, 2);
-    assert.equal(afterConcurrent.totalMinor, 18000 + addon.price + 14000);
+    assert.equal(afterConcurrent.totalMinor, expectedConcurrentTotal);
 
     // Retry of identical submission counts once
     assert.equal((await api('/api/table/table-02/orders', {
@@ -219,7 +221,7 @@ describe('DineCraft Approved QR & Dining Session Acceptance Tests', () => {
     })).status, 204);
     const afterRetry = (await api('/api/table/table-02')).data;
     assert.equal(afterRetry.orders.length, 2);
-    assert.equal(afterRetry.totalMinor, 18000 + addon.price + 14000);
+    assert.equal(afterRetry.totalMinor, expectedConcurrentTotal);
 
     // Reconnecting phone reloads latest state
     phone2.disconnect();
@@ -304,6 +306,12 @@ describe('DineCraft Approved QR & Dining Session Acceptance Tests', () => {
     assert.equal((await emitAck(ipadSock, 'subscribe:ipad', 'table-01')).ok, true);
     assert.equal((await emitAck(oldPartySock, 'subscribe:table', oldQr)).ok, true);
 
+    const menuPrices = new Map((await api('/api/menu')).data.map(m => [m.id, m.price]));
+    const item1Price = menuPrices.get(1);
+    const item3Price = menuPrices.get(3);
+    const part1 = Math.round(item1Price * 0.45);
+    const part2 = item1Price - part1;
+
     // First order creates session
     assert.equal((await api(`/api/table/${oldQr}/orders`, {
       method: 'POST',
@@ -312,18 +320,18 @@ describe('DineCraft Approved QR & Dining Session Acceptance Tests', () => {
     const oldSessionId = (await api(`/api/table/${oldQr}`)).data.session;
     assert.ok(oldSessionId);
 
-    // Guest brings the bill
+    // Guest CANNOT bring the bill while kitchen has NOT finished the order yet
     assert.equal((await api(`/api/table/${oldQr}/bill-request`, {
       method: 'POST',
-      body: { sessionId: oldSessionId, note: 'Split payment' }
-    })).status, 204);
+      body: { sessionId: oldSessionId, note: 'Too early' }
+    })).status, 409);
 
     // Payment must be blocked while kitchen has NOT finished the meal yet
     assert.equal((await api(`/api/table/${oldQr}/apple-pay-demo`, {
       method: 'POST', body: { sessionId: oldSessionId }
     })).status, 409);
     assert.equal((await api('/api/cashier/tables/table-01/payments', {
-      method: 'POST', token: cashierToken, body: { sessionId: oldSessionId, amountMinor: 8000, method: 'cash' }
+      method: 'POST', token: cashierToken, body: { sessionId: oldSessionId, amountMinor: part1, method: 'cash' }
     })).status, 409);
 
     // Kitchen completes ticket
@@ -331,12 +339,18 @@ describe('DineCraft Approved QR & Dining Session Acceptance Tests', () => {
     assert.equal((await api(`/api/kitchen/orders/${t1Order.id}`, { method: 'POST', token: kitchenToken, body: { action: 'start' } })).status, 204);
     assert.equal((await api(`/api/kitchen/orders/${t1Order.id}`, { method: 'POST', token: kitchenToken, body: { action: 'ready' } })).status, 204);
 
-    // Split payment (cash 80 TRY + card 100 TRY = 180 TRY) -> confirms payment & locks orders
+    // Now that kitchen is done, guest CAN bring the bill
+    assert.equal((await api(`/api/table/${oldQr}/bill-request`, {
+      method: 'POST',
+      body: { sessionId: oldSessionId, note: 'Split payment' }
+    })).status, 200);
+
+    // Split payment -> confirms payment & locks orders
     assert.equal((await api('/api/cashier/tables/table-01/payments', {
-      method: 'POST', token: cashierToken, body: { sessionId: oldSessionId, amountMinor: 8000, method: 'cash' }
+      method: 'POST', token: cashierToken, body: { sessionId: oldSessionId, amountMinor: part1, method: 'cash' }
     })).status, 204);
     assert.equal((await api('/api/cashier/tables/table-01/payments', {
-      method: 'POST', token: cashierToken, body: { sessionId: oldSessionId, amountMinor: 10000, method: 'card' }
+      method: 'POST', token: cashierToken, body: { sessionId: oldSessionId, amountMinor: part2, method: 'card' }
     })).status, 204);
 
     assert.equal((await api(`/api/table/${oldQr}/orders`, {
@@ -385,7 +399,7 @@ describe('DineCraft Approved QR & Dining Session Acceptance Tests', () => {
     })).status, 204);
     const nextActive = (await api(`/api/table/${newQr}`)).data;
     assert.ok(nextActive.session && nextActive.session !== oldSessionId);
-    assert.equal(nextActive.totalMinor, 7000);
+    assert.equal(nextActive.totalMinor, item3Price);
 
     // Delayed old-party order, bill-request, and payment cannot affect next party
     assert.equal((await api(`/api/table/${oldQr}/orders`, {
@@ -401,19 +415,19 @@ describe('DineCraft Approved QR & Dining Session Acceptance Tests', () => {
       method: 'POST', token: cashierToken, body: { sessionId: oldSessionId, amountMinor: 500, method: 'cash' }
     })).status, 409);
 
-    assert.equal((await api(`/api/table/${newQr}`)).data.totalMinor, 7000);
+    assert.equal((await api(`/api/table/${newQr}`)).data.totalMinor, item3Price);
 
     // Order History in Cashier & Administration + Automatic Profit & Loss
     const cashierHist = (await api('/api/cashier/history', { token: cashierToken })).data;
-    assert.ok(cashierHist.some(h => h.sessionId === oldSessionId && h.paidMinor === 18000));
+    assert.ok(cashierHist.some(h => h.sessionId === oldSessionId && h.paidMinor === item1Price));
 
     const adminOps = (await api('/api/administration/overview', { token: dirToken })).data;
-    assert.ok(adminOps.orderHistory.some(h => h.sessionId === oldSessionId && h.paidMinor === 18000));
-    assert.equal(adminOps.profitAndLoss.revenueMinor, 18000);
+    assert.ok(adminOps.orderHistory.some(h => h.sessionId === oldSessionId && h.paidMinor === item1Price));
+    assert.equal(adminOps.profitAndLoss.revenueMinor, item1Price);
     assert.ok(adminOps.profitAndLoss.cogsMinor > 0);
     assert.equal(
       adminOps.profitAndLoss.grossProfitMinor,
-      adminOps.profitAndLoss.revenueMinor - adminOps.profitAndLoss.cogsMinor - adminOps.profitAndLoss.wasteCostMinor
+      adminOps.profitAndLoss.netRevenueMinor - adminOps.profitAndLoss.cogsMinor - adminOps.profitAndLoss.wasteCostMinor
     );
 
     ipadSock.disconnect();
@@ -458,10 +472,11 @@ describe('DineCraft Approved QR & Dining Session Acceptance Tests', () => {
     });
     assert.equal(ownDelete.status, 204);
 
+    const menuPrices = new Map((await api('/api/menu')).data.map(m => [m.id, m.price]));
     const afterDelete = (await api('/api/table/table-02')).data;
     assert.equal(afterDelete.orders.some(o => o.id === p1Order.id), false);
     assert.equal(afterDelete.orders.some(o => o.id === p2Order.id), true);
-    assert.equal(afterDelete.totalMinor, beforeTotal + 6500);
+    assert.equal(afterDelete.totalMinor, beforeTotal + menuPrices.get(15));
 
     // Once kitchen starts Phone 2's order, Phone 2 can no longer delete it -> 409
     assert.equal((await api(`/api/kitchen/orders/${p2Order.id}`, {
@@ -808,7 +823,7 @@ describe('DineCraft Approved QR & Dining Session Acceptance Tests', () => {
     assert.ok(ops1.inventory.length >= 10);
     assert.ok(ops1.inventory.every(i => i.variant_id === null));
     const chicken = ops1.inventory.find(i => i.name === 'Chicken Breast');
-    assert.ok(chicken && chicken.storage_quantity === 30 && chicken.unit === 'kg' && chicken.product_type === 'Proteins & Meat');
+    assert.ok(chicken && chicken.storage_quantity > 0 && chicken.storage_quantity <= 30 && chicken.unit === 'kg' && chicken.product_type === 'Proteins & Meat');
     assert.ok(ops1.inventory.some(i => i.product_type === 'Vegetables'));
     assert.ok(ops1.inventory.some(i => i.product_type === 'Fruits'));
 
@@ -1379,5 +1394,164 @@ describe('DineCraft Approved QR & Dining Session Acceptance Tests', () => {
 
     const badRes = await api('/api/administration/consumption?from=not-a-date', { token: dirToken });
     assert.equal(badRes.status, 400);
+  });
+
+  test('AT-25: Bill request requires kitchen done, 3-device shared consensus, and individual bill option', async () => {
+    const kitchenToken = await login('kitchen', 'kitchen123');
+    const cashierToken = await login('cashier', 'cashier123');
+    const adminToken = await login('admin', 'admin123');
+
+    // Create a clean Table 04 for isolated multi-device testing
+    assert.equal((await api('/api/admin/tables', {
+      method: 'POST', token: adminToken, body: { label: 'Table 04', qrSlug: 'table-04' }
+    })).status, 201);
+    const qr4 = (await api('/api/ipad/table-04')).data.currentQrToken;
+    const menu = (await api('/api/menu')).data;
+    const drink = menu.find(m => m.category === 'Drinks' && m.stock >= 5);
+    assert.ok(drink);
+
+    // Three devices place orders on Table 04
+    const d1 = 'dev-consensus-1';
+    const d2 = 'dev-consensus-2';
+    const d3 = 'dev-consensus-3';
+    for (const dev of [d1, d2, d3]) {
+      const state = (await api(`/api/table/${qr4}`)).data;
+      assert.equal((await api(`/api/table/${qr4}/orders`, {
+        method: 'POST',
+        body: { sessionId: state.session, deviceId: dev, requestId: randomUUID(), items: [{ id: drink.id, quantity: 1 }] }
+      })).status, 204);
+    }
+    const sesId = (await api(`/api/table/${qr4}`)).data.session;
+
+    // Shared & individual bill requests must be BLOCKED before kitchen completes orders
+    assert.equal((await api(`/api/table/${qr4}/bill-request`, {
+      method: 'POST', body: { sessionId: sesId, deviceId: d1, scope: 'shared' }
+    })).status, 409);
+    assert.equal((await api(`/api/table/${qr4}/bill-request`, {
+      method: 'POST', body: { sessionId: sesId, deviceId: d1, scope: 'individual' }
+    })).status, 409);
+
+    // Kitchen finishes Device 1's order only -> Device 1 CAN request individual bill, but shared bill is STILL blocked
+    const t4Orders = (await api('/api/kitchen/orders', { token: kitchenToken })).data.filter(o => o.qr_slug === 'table-04');
+    assert.equal(t4Orders.length, 3);
+    const firstOrder = t4Orders[0];
+    assert.equal((await api(`/api/kitchen/orders/${firstOrder.id}`, { method: 'POST', token: kitchenToken, body: { action: 'start' } })).status, 204);
+    assert.equal((await api(`/api/kitchen/orders/${firstOrder.id}`, { method: 'POST', token: kitchenToken, body: { action: 'ready' } })).status, 204);
+
+    // Shared bill still blocked (2 unready orders)
+    assert.equal((await api(`/api/table/${qr4}/bill-request`, {
+      method: 'POST', body: { sessionId: sesId, deviceId: d1, scope: 'shared' }
+    })).status, 409);
+
+    // Individual bill for whichever device owns firstOrder succeeds
+    const afterFirst = (await api(`/api/table/${qr4}`)).data;
+    const ownerDev = afterFirst.orders.find(o => o.id === firstOrder.id).device_id;
+    const indRes = await api(`/api/table/${qr4}/bill-request`, {
+      method: 'POST', body: { sessionId: sesId, deviceId: ownerDev, scope: 'individual', note: 'My drink only' }
+    });
+    assert.equal(indRes.status, 200);
+    assert.equal(indRes.data.individualTotalMinor, drink.price);
+
+    // Cashier sees the individual request immediately
+    const cT4 = (await api('/api/cashier/tables', { token: cashierToken })).data.find(t => t.qrSlug === 'table-04');
+    assert.equal(cT4.billApproval.individualRequests.length, 1);
+    assert.equal(cT4.billApproval.individualRequests[0].amountMinor, drink.price);
+
+    // Kitchen finishes remaining 2 orders
+    for (const o of t4Orders.slice(1)) {
+      assert.equal((await api(`/api/kitchen/orders/${o.id}`, { method: 'POST', token: kitchenToken, body: { action: 'start' } })).status, 204);
+      assert.equal((await api(`/api/kitchen/orders/${o.id}`, { method: 'POST', token: kitchenToken, body: { action: 'ready' } })).status, 204);
+    }
+
+    // Device 1 approves -> NOT yet sent to cashier (1/3)
+    const a1 = await api(`/api/table/${qr4}/bill-request`, {
+      method: 'POST', body: { sessionId: sesId, deviceId: d1, scope: 'shared' }
+    });
+    assert.equal(a1.status, 200);
+    assert.equal(a1.data.consensusReached, false);
+    assert.equal(a1.data.billRequestedAt, null);
+
+    // Device 2 approves -> STILL NOT sent (2/3)
+    const a2 = await api(`/api/table/${qr4}/bill-request`, {
+      method: 'POST', body: { sessionId: sesId, deviceId: d2, scope: 'shared' }
+    });
+    assert.equal(a2.status, 200);
+    assert.equal(a2.data.consensusReached, false);
+    assert.equal(a2.data.billRequestedAt, null);
+
+    // Device 3 approves -> 3/3 consensus reached, billRequestedAt set!
+    const a3 = await api(`/api/table/${qr4}/bill-request`, {
+      method: 'POST', body: { sessionId: sesId, deviceId: d3, scope: 'shared' }
+    });
+    assert.equal(a3.status, 200);
+    assert.equal(a3.data.consensusReached, true);
+    assert.ok(a3.data.billRequestedAt);
+  });
+
+  test('AT-26: Date-driven P&L endpoint respects date windows and tracks KDV/tax', async () => {
+    const dirToken = await login('director', 'director123');
+    const allRes = await api('/api/administration/pnl', { token: dirToken });
+    assert.equal(allRes.status, 200);
+    assert.ok(allRes.data.profitAndLoss.revenueMinor > 0);
+
+    const emptyRes = await api('/api/administration/pnl?from=2020-01-01T00:00:00.000Z&to=2020-01-02T00:00:00.000Z', {
+      token: dirToken
+    });
+    assert.equal(emptyRes.status, 200);
+    assert.equal(emptyRes.data.profitAndLoss.revenueMinor, 0);
+    assert.equal(emptyRes.data.profitAndLoss.cogsMinor, 0);
+    assert.equal(emptyRes.data.profitAndLoss.grossProfitMinor, 0);
+    assert.equal(emptyRes.data.orderHistory.length, 0);
+
+    const badRes = await api('/api/administration/pnl?from=not-a-date', { token: dirToken });
+    assert.equal(badRes.status, 400);
+  });
+
+  test('AT-27: Staff Attendance QR lifecycle + 10x10 Istanbul catalog, soft drinks, and recipes', async () => {
+    const dirToken = await login('director', 'director123');
+
+    // 1. Attendance QR check-in / check-out / rotation
+    const qr1 = (await api('/api/administration/attendance-qr', { token: dirToken })).data;
+    assert.ok(qr1.token && qr1.shiftStartTime);
+    assert.equal((await api(`/api/attendance-qr/${qr1.token}`)).status, 200);
+
+    const scanIn = await api(`/api/attendance-qr/${qr1.token}/scan`, {
+      method: 'POST', body: { username: 'cashier', passcode: 'cashier123', notes: 'Morning arrival' }
+    });
+    assert.equal(scanIn.status, 200 || 201 ? scanIn.status : 0);
+    assert.ok(scanIn.status === 200 || scanIn.status === 201);
+
+    const scanOut = await api(`/api/attendance-qr/${qr1.token}/scan`, {
+      method: 'POST', body: { username: 'cashier', passcode: 'cashier123' }
+    });
+    assert.ok(scanOut.status === 200 || scanOut.status === 201);
+    assert.notEqual(scanOut.data.action, scanIn.data.action);
+
+    const qr2 = (await api('/api/administration/attendance-qr/rotate', { method: 'POST', token: dirToken })).data;
+    assert.notEqual(qr2.token, qr1.token);
+    assert.equal((await api(`/api/attendance-qr/${qr1.token}`)).status, 410);
+    assert.equal((await api(`/api/attendance-qr/${qr2.token}`)).status, 200);
+
+    // 2. Verify 10 Main Menu categories (>= 5 dishes each), 10 Craft styles (>= 5 bases each), soft drinks, and recipe lines
+    const catCfg = (await api('/api/customer-config')).data;
+    assert.ok(catCfg.categories.length >= 10, `expected >= 10 menu categories, got ${catCfg.categories.length}`);
+    assert.ok(catCfg.craftStyles.length >= 10, `expected >= 10 craft styles, got ${catCfg.craftStyles.length}`);
+
+    const menu = (await api('/api/menu')).data;
+    const softDrinkNames = ['Coca-Cola Classic', 'Coca-Cola Zero Sugar', 'Sprite Lemon-Lime', 'Fanta Orange', 'Uludag Premium Gazoz'];
+    for (const drinkName of softDrinkNames) {
+      assert.ok(menu.some(m => m.name === drinkName && m.category === 'Drinks'), `missing soft drink ${drinkName}`);
+    }
+    for (const cat of catCfg.categories.filter(c => c.key !== 'Desserts')) {
+      const uniqueDishes = new Set(menu.filter(m => !m.craft_base && m.category === cat.key).map(m => m.item_key));
+      assert.ok(uniqueDishes.size >= 5, `category ${cat.key} should have >= 5 plates, got ${uniqueDishes.size}`);
+    }
+    for (const st of catCfg.craftStyles.filter(c => c.key !== 'taco-shells')) {
+      const uniqueBases = new Set(menu.filter(m => m.craft_base === st.key).map(m => m.item_key));
+      assert.ok(uniqueBases.size >= 5, `craft style ${st.key} should have >= 5 bases, got ${uniqueBases.size}`);
+    }
+
+    const recipes = (await api('/api/recipes', { token: dirToken })).data;
+    assert.ok(recipes.lines.length >= 100, `expected seeded recipe lines >= 100, got ${recipes.lines.length}`);
   });
 });

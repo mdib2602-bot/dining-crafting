@@ -3,11 +3,16 @@ import type { Category, CategoryConfig, MenuVariant } from '../../shared/types';
 export type CategoryMeta = { slug: string; category: Category; label: string; blurb: string };
 
 export const CATEGORY_META: CategoryMeta[] = [
-  { slug: 'pizza', category: 'Pizza', label: 'Pizza', blurb: 'Wood-fired sourdough' },
-  { slug: 'sandwiches', category: 'Sandwiches', label: 'Sandwiches', blurb: 'Grilled and toasted' },
-  { slug: 'appetizers', category: 'Appetizers', label: 'Appetizers', blurb: 'Shareable starters' },
-  { slug: 'sides', category: 'Sides', label: 'Sides', blurb: 'Crisp and fresh' },
-  { slug: 'drinks', category: 'Drinks', label: 'Drinks', blurb: 'Chilled and crafted' }
+  { slug: 'pizza', category: 'Pizza', label: 'Pizza', blurb: 'Wood-fired sourdough pizzas' },
+  { slug: 'sandwiches', category: 'Sandwiches', label: 'Sandwiches', blurb: 'Artisan toasted sandwiches' },
+  { slug: 'burgers', category: 'Burgers', label: 'Burgers', blurb: 'Dry-aged gourmet burgers' },
+  { slug: 'grills-plates', category: 'Grills & Plates', label: 'Grills & Plates', blurb: 'Charcoal grills & Anatolian mains' },
+  { slug: 'pasta-risotto', category: 'Pasta & Risotto', label: 'Pasta & Risotto', blurb: 'Handmade pasta & truffle risotto' },
+  { slug: 'appetizers', category: 'Appetizers', label: 'Appetizers', blurb: 'Aegean mezze & cold starters' },
+  { slug: 'salads', category: 'Salads', label: 'Salads', blurb: 'Seasonal Aegean & chef salads' },
+  { slug: 'sides', category: 'Sides', label: 'Sides', blurb: 'Signature accompaniments' },
+  { slug: 'patisserie', category: 'Patisserie', label: 'Patisserie', blurb: 'Istanbul sweets & fine desserts' },
+  { slug: 'drinks', category: 'Drinks', label: 'Drinks', blurb: 'Soft drinks & artisan mocktails' }
 ];
 
 export function buildCategoryMeta(categories?: CategoryConfig[], dishes?: Dish[]): CategoryMeta[] {

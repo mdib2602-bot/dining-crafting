@@ -2189,3 +2189,149 @@
   background: #181310;
   color: var(--cx-gold-light);
 }
+
+/* ---------- Category & Craft Hub Pages ---------- */
+.cx-hub-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(min(100%, 240px), 1fr));
+  gap: 16px;
+  margin-top: 12px;
+}
+
+.cx .cx-hub-card {
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+  border-radius: 22px;
+  background: var(--cx-card);
+  color: var(--cx-ink);
+  border: 1px solid var(--cx-line);
+  box-shadow: var(--cx-shadow);
+  text-align: left;
+  contain: layout style;
+  transition: transform 0.16s ease, border-color 0.16s ease, box-shadow 0.18s ease;
+}
+
+.cx .cx-hub-card:hover {
+  transform: translateY(-2px);
+  border-color: var(--cx-gold);
+}
+
+.cx-hub-img {
+  display: block;
+  width: 100%;
+  height: 146px;
+  background-color: #1c1612;
+  background-position: center;
+  background-size: cover;
+}
+
+.cx-hub-body {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  padding: 14px 16px 16px;
+}
+
+.cx-hub-body strong {
+  font-family: var(--cx-display);
+  font-size: 24px;
+  font-weight: 700;
+  line-height: 1.05;
+  color: var(--cx-ink);
+}
+
+.cx-hub-body small {
+  font-size: 13px;
+  color: var(--cx-muted);
+}
+
+.cx-hub-meta {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  margin-top: 8px;
+  padding-top: 8px;
+  border-top: 1px solid var(--cx-line);
+  font-size: 12.5px;
+  font-weight: 700;
+  color: var(--cx-accent-text);
+}
+
+.cx-cat-banner {
+  position: relative;
+  border-radius: 22px;
+  overflow: hidden;
+  min-height: 124px;
+  padding: 20px 22px;
+  margin-bottom: 18px;
+  display: flex;
+  align-items: flex-end;
+  background-color: #1c1612;
+  background-position: center;
+  background-size: cover;
+  border: 1px solid rgba(201, 164, 92, 0.4);
+}
+
+.cx-cat-banner::before {
+  content: "";
+  position: absolute;
+  inset: 0;
+  background: linear-gradient(180deg, rgba(15, 12, 10, 0.25) 0%, rgba(15, 12, 10, 0.88) 100%);
+}
+
+.cx-cat-banner > div {
+  position: relative;
+  z-index: 1;
+  color: #fbf8f3;
+}
+
+.cx-cat-banner h2 {
+  font-family: var(--cx-display);
+  font-size: 32px;
+  line-height: 1;
+  margin: 0 0 4px;
+  color: #fbf8f3;
+}
+
+.cx-cat-banner p {
+  margin: 0;
+  font-size: 13.5px;
+  color: rgba(251, 248, 243, 0.86);
+}
+
+/* ---------- Bill Approval & Individual Check ---------- */
+.cx-approval-box {
+  padding: 12px 14px;
+  border-radius: 14px;
+  background: #f5eee1;
+  border: 1px solid rgba(201, 164, 92, 0.35);
+  margin-bottom: 10px;
+}
+
+.cx-approval-pills {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.cx-individual-bill {
+  margin-top: 16px;
+  padding-top: 16px;
+  border-top: 1px solid var(--cx-line);
+}
+
+.cx-individual-bill h3 {
+  margin: 0;
+  font-size: 16px;
+}
+
+.cx-individual-bill input {
+  width: 100%;
+  padding: 11px 14px;
+  border-radius: 12px;
+  border: 1px solid var(--cx-line);
+  background: #ffffff;
+  color: var(--cx-ink);
+  font: inherit;
+}

@@ -1,11 +1,21 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import type { FormEvent } from 'react';
+import QRCode from 'qrcode';
 import { io } from 'socket.io-client';
 import { apiFetch } from '../../shared/api';
-import { formatDate, formatDateTime, matchesDateFilter, money } from '../../shared/format';
+import {
+  formatDate,
+  formatDateTime,
+  formatShiftDuration,
+  matchesDateFilter,
+  money,
+  resolveDateFilterBounds,
+  toLocalYmd
+} from '../../shared/format';
 import type { DateFilterPreset } from '../../shared/format';
 import type {
   AdministrationOverview,
+  AttendanceQrConfig,
   CategoryConfig,
   ConsumptionLogRow,
   ConsumptionRow,
@@ -67,21 +77,34 @@ function AdministrationConsole({ token }: { token: string }) {
   const [movToDate, setMovToDate] = useState('');
 
   const [historyDatePreset, setHistoryDatePreset] = useState<DateFilterPreset>('all');
+  const [historySelectedDay, setHistorySelectedDay] = useState(() => toLocalYmd());
   const [historyFromDate, setHistoryFromDate] = useState('');
   const [historyToDate, setHistoryToDate] = useState('');
+  const [pnlReport, setPnlReport] = useState<{
+    profitAndLoss: AdministrationOverview['profitAndLoss'];
+    orderHistory: AdministrationOverview['orderHistory'];
+  } | null>(null);
+  const [pnlLoading, setPnlLoading] = useState(false);
+  const [deductKdvFromProfit, setDeductKdvFromProfit] = useState(true);
+  const [includeWasteInProfit, setIncludeWasteInProfit] = useState(true);
+  const [extraExpensesInput, setExtraExpensesInput] = useState('');
 
   const [attDatePreset, setAttDatePreset] = useState<DateFilterPreset>('all');
+  const [attSelectedDay, setAttSelectedDay] = useState(() => toLocalYmd());
   const [attFromDate, setAttFromDate] = useState('');
   const [attToDate, setAttToDate] = useState('');
+  const [attQrSvg, setAttQrSvg] = useState('');
+  const [attCutoffInput, setAttCutoffInput] = useState('');
 
   const [reviewDatePreset, setReviewDatePreset] = useState<DateFilterPreset>('all');
   const [reviewFromDate, setReviewFromDate] = useState('');
   const [reviewToDate, setReviewToDate] = useState('');
 
-  // Consumption report date & time filter (backed by /api/administration/consumption)
+  // Consumption report easy date filter (backed by /api/administration/consumption)
   const [consPreset, setConsPreset] = useState<DateFilterPreset>('all');
-  const [consFromDt, setConsFromDt] = useState('');
-  const [consToDt, setConsToDt] = useState('');
+  const [consSelectedDay, setConsSelectedDay] = useState(() => toLocalYmd());
+  const [consFromDate, setConsFromDate] = useState('');
+  const [consToDate, setConsToDate] = useState('');
   const [consReport, setConsReport] = useState<{
     consumption: ConsumptionRow[];
     summary: AdministrationOverview['summary'];
@@ -402,32 +425,12 @@ function AdministrationConsole({ token }: { token: string }) {
     [data?.movements, movDatePreset, movFromDate, movToDate]
   );
 
-  const filteredOrderHistory = useMemo(
-    () =>
-      (data?.orderHistory ?? []).filter(row =>
-        matchesDateFilter(row.closedAt || row.openedAt, historyDatePreset, historyFromDate, historyToDate)
-      ),
-    [data?.orderHistory, historyDatePreset, historyFromDate, historyToDate]
-  );
-
-  const filteredOrderTotals = useMemo(
-    () =>
-      filteredOrderHistory.reduce(
-        (acc, row) => ({
-          billedMinor: acc.billedMinor + row.totalMinor,
-          paidMinor: acc.paidMinor + row.paidMinor
-        }),
-        { billedMinor: 0, paidMinor: 0 }
-      ),
-    [filteredOrderHistory]
-  );
-
   const filteredAttendance = useMemo(
     () =>
       (data?.attendance ?? []).filter(row =>
-        matchesDateFilter(row.clock_in || row.shift_date, attDatePreset, attFromDate, attToDate)
+        matchesDateFilter(row.clock_in || row.shift_date, attDatePreset, attFromDate, attToDate, Date.now(), attSelectedDay)
       ),
-    [data?.attendance, attDatePreset, attFromDate, attToDate]
+    [data?.attendance, attDatePreset, attFromDate, attToDate, attSelectedDay]
   );
 
   const filteredReviews = useMemo(
@@ -443,28 +446,105 @@ function AdministrationConsole({ token }: { token: string }) {
   const selectedTypeRow = productTypes.find(pt => pt.key === invType);
   const kitchenAlerts = data?.kitchenAlerts ?? [];
 
-  const consRange = useMemo(() => {
-    if (consPreset === 'all') return { fromIso: null as string | null, toIso: null as string | null };
-    const now = new Date();
-    const startOfToday = new Date(now.getFullYear(), now.getMonth(), now.getDate(), 0, 0, 0, 0);
-    const endOfToday = new Date(now.getFullYear(), now.getMonth(), now.getDate(), 23, 59, 59, 999);
-    if (consPreset === 'today') {
-      return { fromIso: startOfToday.toISOString(), toIso: endOfToday.toISOString() };
+  const consRange = useMemo(
+    () => resolveDateFilterBounds(consPreset, consSelectedDay, consFromDate, consToDate),
+    [consPreset, consSelectedDay, consFromDate, consToDate]
+  );
+
+  const pnlRange = useMemo(
+    () => resolveDateFilterBounds(historyDatePreset, historySelectedDay, historyFromDate, historyToDate),
+    [historyDatePreset, historySelectedDay, historyFromDate, historyToDate]
+  );
+
+  useEffect(() => {
+    if (tab !== 'pnl') return;
+    if (!pnlRange.fromIso && !pnlRange.toIso) {
+      setPnlReport(null);
+      setPnlLoading(false);
+      return;
     }
-    if (consPreset === '7d') {
-      const from = new Date(startOfToday.getTime() - 6 * 86_400_000);
-      return { fromIso: from.toISOString(), toIso: endOfToday.toISOString() };
+    let cancelled = false;
+    setPnlLoading(true);
+    const params = new URLSearchParams();
+    if (pnlRange.fromIso) params.set('from', pnlRange.fromIso);
+    if (pnlRange.toIso) params.set('to', pnlRange.toIso);
+    apiFetch<{
+      profitAndLoss: AdministrationOverview['profitAndLoss'];
+      orderHistory: AdministrationOverview['orderHistory'];
+    }>(`/api/administration/pnl?${params.toString()}`, { token })
+      .then(report => {
+        if (!cancelled) setPnlReport(report);
+      })
+      .catch(err => {
+        if (!cancelled) setError(err instanceof Error ? err.message : 'Failed to load P&L for selected date.');
+      })
+      .finally(() => {
+        if (!cancelled) setPnlLoading(false);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [tab, pnlRange.fromIso, pnlRange.toIso, token, data]);
+
+  useEffect(() => {
+    const attToken = data?.attendanceQr?.token;
+    if (!attToken) return;
+    const url = `${window.location.origin}/attendance/${encodeURIComponent(attToken)}`;
+    let active = true;
+    QRCode.toString(url, { type: 'svg', margin: 1, width: 190 })
+      .then(svg => {
+        if (active) setAttQrSvg(svg);
+      })
+      .catch(() => {
+        if (active) setAttQrSvg('');
+      });
+    return () => {
+      active = false;
+    };
+  }, [data?.attendanceQr?.token]);
+
+  useEffect(() => {
+    if (data?.attendanceQr?.shiftStartTime && !attCutoffInput) {
+      setAttCutoffInput(data.attendanceQr.shiftStartTime);
     }
-    if (consPreset === '30d') {
-      const from = new Date(startOfToday.getTime() - 29 * 86_400_000);
-      return { fromIso: from.toISOString(), toIso: endOfToday.toISOString() };
+  }, [data?.attendanceQr?.shiftStartTime, attCutoffInput]);
+
+  async function rotateAttendanceQr() {
+    setBusy(true);
+    setError('');
+    setNotice('');
+    try {
+      await apiFetch<AttendanceQrConfig>('/api/administration/attendance-qr/rotate', {
+        method: 'POST',
+        token
+      });
+      setNotice('Rotated staff attendance QR code. Previous QR code is now expired.');
+      await loadOverview();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Could not rotate attendance QR.');
+    } finally {
+      setBusy(false);
     }
-    const parsedFrom = consFromDt ? new Date(consFromDt) : null;
-    const parsedTo = consToDt ? new Date(consToDt) : null;
-    const fromIso = parsedFrom && !Number.isNaN(parsedFrom.getTime()) ? parsedFrom.toISOString() : null;
-    const toIso = parsedTo && !Number.isNaN(parsedTo.getTime()) ? parsedTo.toISOString() : null;
-    return { fromIso, toIso };
-  }, [consPreset, consFromDt, consToDt]);
+  }
+
+  async function saveAttendanceCutoff() {
+    setBusy(true);
+    setError('');
+    setNotice('');
+    try {
+      await apiFetch<AttendanceQrConfig>('/api/administration/attendance-qr/settings', {
+        method: 'PATCH',
+        token,
+        body: { shiftStartTime: attCutoffInput.trim() }
+      });
+      setNotice(`Updated on-time shift cutoff to ${attCutoffInput.trim()}.`);
+      await loadOverview();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Could not update shift cutoff.');
+    } finally {
+      setBusy(false);
+    }
+  }
 
   useEffect(() => {
     if (tab !== 'consumption') return;
@@ -1169,71 +1249,21 @@ function AdministrationConsole({ token }: { token: string }) {
           const effectiveSummary = hasConsFilter && consReport ? consReport.summary : data.summary;
           const effectiveConsumption = hasConsFilter && consReport ? consReport.consumption : data.consumption;
           const effectiveLog = hasConsFilter && consReport ? consReport.consumptionLog : (data.consumptionLog ?? []);
-          const periodLabel = !hasConsFilter
-            ? 'Showing All time'
-            : `Period: ${consRange.fromIso ? formatDateTime(consRange.fromIso) : 'Any start'} → ${consRange.toIso ? formatDateTime(consRange.toIso) : 'Now'}`;
+          const periodLabel = `Period: ${consRange.label}${consLoading ? ' · Updating...' : ''}`;
 
           return (
             <div className="stack">
-              <div className="date-filter-bar" style={{ marginTop: 0, marginBottom: 0 }}>
-                <div className="date-filter-controls">
-                  <div className="filters-scroll" role="group" aria-label="Filter consumption report by date and time" style={{ marginBottom: 0 }}>
-                    {(
-                      [
-                        { value: 'all', label: 'All time' },
-                        { value: 'today', label: 'Today' },
-                        { value: '7d', label: 'Last 7 days' },
-                        { value: '30d', label: 'Last 30 days' },
-                        { value: 'custom', label: 'Custom date & time' }
-                      ] as const
-                    ).map(opt => (
-                      <button
-                        key={opt.value}
-                        type="button"
-                        aria-pressed={consPreset === opt.value}
-                        onClick={() => setConsPreset(opt.value)}
-                      >
-                        {opt.label}
-                      </button>
-                    ))}
-                  </div>
-
-                  {consPreset === 'custom' && (
-                    <div className="date-filter-range">
-                      <input
-                        type="datetime-local"
-                        aria-label="From date and time"
-                        value={consFromDt}
-                        onChange={e => setConsFromDt(e.target.value)}
-                      />
-                      <span className="muted small">to</span>
-                      <input
-                        type="datetime-local"
-                        aria-label="To date and time"
-                        value={consToDt}
-                        onChange={e => setConsToDt(e.target.value)}
-                      />
-                      {(consFromDt || consToDt) && (
-                        <button
-                          type="button"
-                          className="ghost-btn"
-                          onClick={() => {
-                            setConsFromDt('');
-                            setConsToDt('');
-                          }}
-                        >
-                          Reset
-                        </button>
-                      )}
-                    </div>
-                  )}
-                </div>
-
-                <p className="date-filter-meta muted small">
-                  {periodLabel}
-                  {consLoading ? ' · Updating...' : ''}
-                </p>
-              </div>
+              <DateRangeFilterBar
+                preset={consPreset}
+                selectedDay={consSelectedDay}
+                fromDate={consFromDate}
+                toDate={consToDate}
+                onPresetChange={setConsPreset}
+                onSelectedDayChange={setConsSelectedDay}
+                onFromChange={setConsFromDate}
+                onToChange={setConsToDate}
+                summary={periodLabel}
+              />
 
               <div className="kpi-row">
                 <article className="kpi-card">
@@ -1372,104 +1402,234 @@ function AdministrationConsole({ token }: { token: string }) {
           onError={msg => setError(msg)}
         />
       ) : tab === 'pnl' ? (
-        <div className="stack">
-          <div className="kpi-row">
-            <article className="kpi-card">
-              <p className="eyebrow">REVENUE (COLLECTED)</p>
-              <strong>{money(data.profitAndLoss.revenueMinor)}</strong>
-              {(data.profitAndLoss.taxCollectedMinor ?? 0) > 0 && (
-                <div className="muted small">
-                  Tax collected: {money(data.profitAndLoss.taxCollectedMinor ?? 0)} · Net:{' '}
-                  {money(data.profitAndLoss.netRevenueMinor ?? data.profitAndLoss.revenueMinor)}
-                </div>
-              )}
-            </article>
-            <article className="kpi-card">
-              <p className="eyebrow">COST OF GOODS (COGS)</p>
-              <strong>{money(data.profitAndLoss.cogsMinor)}</strong>
-            </article>
-            <article className="kpi-card">
-              <p className="eyebrow">WASTE COST</p>
-              <strong>{money(data.profitAndLoss.wasteCostMinor)}</strong>
-            </article>
-            <article className="kpi-card">
-              <p className="eyebrow">AUTOMATIC PROFIT / LOSS</p>
-              <strong>
-                {money(data.profitAndLoss.grossProfitMinor)} ({data.profitAndLoss.grossMarginPct}%)
-              </strong>
-            </article>
-          </div>
+        (() => {
+          const hasPnlFilter = Boolean(pnlRange.fromIso || pnlRange.toIso);
+          const effectivePnl = hasPnlFilter && pnlReport ? pnlReport.profitAndLoss : data.profitAndLoss;
+          const effectiveHistory = hasPnlFilter && pnlReport ? pnlReport.orderHistory : data.orderHistory;
+          const taxMinor = effectivePnl.taxCollectedMinor ?? 0;
+          const baseRevenue = deductKdvFromProfit
+            ? (effectivePnl.netRevenueMinor ?? Math.max(0, effectivePnl.revenueMinor - taxMinor))
+            : effectivePnl.revenueMinor;
+          const wasteApplied = includeWasteInProfit ? effectivePnl.wasteCostMinor : 0;
+          const extraParsed = Number(extraExpensesInput);
+          const extraMinor = Number.isFinite(extraParsed) && extraParsed > 0 ? Math.round(extraParsed * 100) : 0;
+          const adjustedProfitMinor = baseRevenue - effectivePnl.cogsMinor - wasteApplied - extraMinor;
+          const adjustedMarginPct = baseRevenue > 0 ? Math.round((adjustedProfitMinor / baseRevenue) * 1000) / 10 : 0;
+          const histTotals = effectiveHistory.reduce(
+            (acc, r) => ({
+              billed: acc.billed + r.totalMinor,
+              tax: acc.tax + (r.taxMinor ?? 0),
+              paid: acc.paid + r.paidMinor
+            }),
+            { billed: 0, tax: 0, paid: 0 }
+          );
 
-          <article className="panel-card">
-            <div className="catalog-head">
-              <div>
-                <p className="eyebrow">ORDER HISTORY</p>
-                <h2>Completed & paid dining sessions</h2>
+          return (
+            <div className="stack">
+              <DateRangeFilterBar
+                preset={historyDatePreset}
+                selectedDay={historySelectedDay}
+                fromDate={historyFromDate}
+                toDate={historyToDate}
+                onPresetChange={setHistoryDatePreset}
+                onSelectedDayChange={setHistorySelectedDay}
+                onFromChange={setHistoryFromDate}
+                onToChange={setHistoryToDate}
+                totalCount={effectiveHistory.length}
+                filteredCount={effectiveHistory.length}
+                itemLabel="sessions"
+                summary={`Period: ${pnlRange.label}${pnlLoading ? ' · Updating...' : ''} · Billed: ${money(histTotals.billed)} · KDV: ${money(histTotals.tax)} · Paid: ${money(histTotals.paid)}`}
+              />
+
+              <div className="kpi-row">
+                <article className="kpi-card">
+                  <p className="eyebrow">REVENUE (COLLECTED)</p>
+                  <strong>{money(effectivePnl.revenueMinor)}</strong>
+                  <div className="muted small">
+                    Billed in period: {money(effectivePnl.billedMinor ?? histTotals.billed)}
+                  </div>
+                </article>
+                <article className="kpi-card">
+                  <p className="eyebrow">KDV / TAX COLLECTED</p>
+                  <strong>{money(taxMinor)}</strong>
+                  <div className="muted small">
+                    Net revenue: {money(effectivePnl.netRevenueMinor ?? Math.max(0, effectivePnl.revenueMinor - taxMinor))}
+                  </div>
+                </article>
+                <article className="kpi-card">
+                  <p className="eyebrow">COST OF GOODS (COGS)</p>
+                  <strong>{money(effectivePnl.cogsMinor)}</strong>
+                </article>
+                <article className="kpi-card">
+                  <p className="eyebrow">WASTE COST</p>
+                  <strong>{money(effectivePnl.wasteCostMinor)}</strong>
+                </article>
+                <article className="kpi-card">
+                  <p className="eyebrow">FLEXIBLE PROFIT / LOSS</p>
+                  <strong>
+                    {money(adjustedProfitMinor)} ({adjustedMarginPct}%)
+                  </strong>
+                  <div className="muted small">
+                    {deductKdvFromProfit ? 'Excl. KDV' : 'Incl. KDV'}
+                    {includeWasteInProfit ? ' · Incl. waste' : ' · Excl. waste'}
+                    {extraMinor > 0 ? ` · -${money(extraMinor)} exp.` : ''}
+                  </div>
+                </article>
               </div>
-              <button type="button" className="ghost-btn" onClick={() => setTab('tax')}>
-                Tax &amp; Billing: {formatBillingSummaryBadge(data.billingSettings)}
-              </button>
-            </div>
-            <DateRangeFilterBar
-              preset={historyDatePreset}
-              fromDate={historyFromDate}
-              toDate={historyToDate}
-              onPresetChange={setHistoryDatePreset}
-              onFromChange={setHistoryFromDate}
-              onToChange={setHistoryToDate}
-              totalCount={data.orderHistory.length}
-              filteredCount={filteredOrderHistory.length}
-              itemLabel="sessions"
-              summary={`Billed: ${money(filteredOrderTotals.billedMinor)} · Paid: ${money(filteredOrderTotals.paidMinor)}`}
-            />
-            <div className="table-wrap">
-              <table>
-                <thead>
-                  <tr>
-                    <th>Session</th>
-                    <th>Table</th>
-                    <th>Opened</th>
-                    <th>Closed</th>
-                    <th>Orders</th>
-                    <th>Total Billed</th>
-                    <th>Total Paid</th>
-                    <th>Details</th>
-                  </tr>
-                </thead>
-                <tbody>
-                  {filteredOrderHistory.length === 0 ? (
-                    <tr>
-                      <td colSpan={8} className="muted small">
-                        No completed sessions match the selected date range.
-                      </td>
-                    </tr>
-                  ) : (
-                    filteredOrderHistory.map(row => (
-                      <tr key={row.sessionId}>
-                        <td>#{row.sessionId}</td>
-                        <td>{row.tableLabel}</td>
-                        <td style={{ whiteSpace: 'nowrap' }}>{formatDateTime(row.openedAt)}</td>
-                        <td style={{ whiteSpace: 'nowrap' }}>{formatDateTime(row.closedAt)}</td>
-                        <td>{row.orderCount}</td>
-                        <td>{money(row.totalMinor)}</td>
-                        <td>{money(row.paidMinor)}</td>
-                        <td>
-                          <button type="button" className="ghost-btn" onClick={() => void billModal.openBill(row.sessionId)}>
-                            View bill
-                          </button>
-                        </td>
+
+              <article className="panel-card">
+                <div className="catalog-head">
+                  <div>
+                    <p className="eyebrow">FLEXIBLE P&amp;L CONTROLS</p>
+                    <h2>Adjust profit calculation</h2>
+                  </div>
+                  <button type="button" className="ghost-btn" onClick={() => setTab('tax')}>
+                    Tax &amp; Billing: {formatBillingSummaryBadge(data.billingSettings)}
+                  </button>
+                </div>
+                <div className="form-inline" style={{ marginTop: 10, flexWrap: 'wrap', gap: 14 }}>
+                  <label className="check-pill">
+                    <input
+                      type="checkbox"
+                      checked={deductKdvFromProfit}
+                      onChange={e => setDeductKdvFromProfit(e.target.checked)}
+                    />
+                    <span>Deduct KDV (tax) from profit</span>
+                  </label>
+                  <label className="check-pill">
+                    <input
+                      type="checkbox"
+                      checked={includeWasteInProfit}
+                      onChange={e => setIncludeWasteInProfit(e.target.checked)}
+                    />
+                    <span>Include waste cost</span>
+                  </label>
+                  <label className="range-field">
+                    <span className="muted small">Extra expenses (TRY)</span>
+                    <input
+                      type="number"
+                      min="0"
+                      step="any"
+                      placeholder="0.00"
+                      style={{ width: 130 }}
+                      value={extraExpensesInput}
+                      onChange={e => setExtraExpensesInput(e.target.value)}
+                    />
+                  </label>
+                </div>
+              </article>
+
+              <article className="panel-card">
+                <div className="catalog-head">
+                  <div>
+                    <p className="eyebrow">ORDER HISTORY</p>
+                    <h2>Completed &amp; paid dining sessions</h2>
+                  </div>
+                </div>
+                <div className="table-wrap">
+                  <table>
+                    <thead>
+                      <tr>
+                        <th>Session</th>
+                        <th>Table</th>
+                        <th>Opened</th>
+                        <th>Closed</th>
+                        <th>Orders</th>
+                        <th>KDV / Tax</th>
+                        <th>Total Billed</th>
+                        <th>Total Paid</th>
+                        <th>Details</th>
                       </tr>
-                    ))
-                  )}
-                </tbody>
-              </table>
+                    </thead>
+                    <tbody>
+                      {effectiveHistory.length === 0 ? (
+                        <tr>
+                          <td colSpan={9} className="muted small">
+                            No completed sessions match the selected date.
+                          </td>
+                        </tr>
+                      ) : (
+                        effectiveHistory.map(row => (
+                          <tr key={row.sessionId}>
+                            <td>#{row.sessionId}</td>
+                            <td>{row.tableLabel}</td>
+                            <td style={{ whiteSpace: 'nowrap' }}>{formatDateTime(row.openedAt)}</td>
+                            <td style={{ whiteSpace: 'nowrap' }}>{formatDateTime(row.closedAt)}</td>
+                            <td>{row.orderCount}</td>
+                            <td>
+                              {money(row.taxMinor ?? 0)}
+                              {(row.taxRatePct ?? 0) > 0 && (
+                                <span className="muted small"> ({row.taxRatePct}%)</span>
+                              )}
+                            </td>
+                            <td>{money(row.totalMinor)}</td>
+                            <td>{money(row.paidMinor)}</td>
+                            <td>
+                              <button type="button" className="ghost-btn" onClick={() => void billModal.openBill(row.sessionId)}>
+                                View bill
+                              </button>
+                            </td>
+                          </tr>
+                        ))
+                      )}
+                    </tbody>
+                  </table>
+                </div>
+              </article>
             </div>
-          </article>
-        </div>
+          );
+        })()
       ) : tab === 'attendance' ? (
         <div className="stack">
+          {data.attendanceQr && (
+            <article className="panel-card">
+              <div className="catalog-head">
+                <div>
+                  <p className="eyebrow">STAFF ATTENDANCE QR CODE</p>
+                  <h2>Scan to Clock In / Clock Out</h2>
+                  <p className="muted small">
+                    Active link:{' '}
+                    <a href={`/attendance/${encodeURIComponent(data.attendanceQr.token)}`} target="_blank" rel="noreferrer">
+                      /attendance/{data.attendanceQr.token}
+                    </a>{' '}
+                    · Updated {formatDateTime(data.attendanceQr.rotatedAt)}
+                  </p>
+                </div>
+                <div className="inline-actions">
+                  <button type="button" className="ghost-btn" onClick={() => window.print()}>
+                    Print QR
+                  </button>
+                  <button type="button" className="ghost-btn" disabled={busy} onClick={() => void rotateAttendanceQr()}>
+                    Rotate QR
+                  </button>
+                </div>
+              </div>
+              <div style={{ display: 'flex', gap: 22, alignItems: 'center', flexWrap: 'wrap', marginTop: 14 }}>
+                {attQrSvg && <div className="qr-svg-wrap" dangerouslySetInnerHTML={{ __html: attQrSvg }} />}
+                <div className="stack" style={{ minWidth: 240 }}>
+                  <p className="muted small">
+                    Post this QR at the staff entrance. Employees scan it with their phone camera and enter their username &amp; passcode to clock in or out automatically.
+                  </p>
+                  <div className="form-inline">
+                    <label className="range-field">
+                      <span className="muted small">On-time cutoff</span>
+                      <input
+                        type="time"
+                        value={attCutoffInput || data.attendanceQr.shiftStartTime}
+                        onChange={e => setAttCutoffInput(e.target.value)}
+                      />
+                    </label>
+                    <button type="button" disabled={busy} onClick={() => void saveAttendanceCutoff()}>
+                      Save cutoff
+                    </button>
+                  </div>
+                </div>
+              </div>
+            </article>
+          )}
+
           <article className="panel-card">
-            <p className="eyebrow">SHIFT CHECK-IN</p>
+            <p className="eyebrow">MANUAL SHIFT CHECK-IN</p>
             <h2>Log staff attendance</h2>
             <form className="form-inline" onSubmit={e => void clockInStaff(e)}>
               <select value={attStaffId} onChange={e => setAttStaffId(e.target.value)}>
@@ -1495,9 +1655,11 @@ function AdministrationConsole({ token }: { token: string }) {
             <h2>Recent shifts</h2>
             <DateRangeFilterBar
               preset={attDatePreset}
+              selectedDay={attSelectedDay}
               fromDate={attFromDate}
               toDate={attToDate}
               onPresetChange={setAttDatePreset}
+              onSelectedDayChange={setAttSelectedDay}
               onFromChange={setAttFromDate}
               onToChange={setAttToDate}
               totalCount={data.attendance.length}
@@ -1513,6 +1675,7 @@ function AdministrationConsole({ token }: { token: string }) {
                     <th>Date</th>
                     <th>Clock in</th>
                     <th>Clock out</th>
+                    <th>Duration</th>
                     <th>Status</th>
                     <th>Notes</th>
                     <th></th>
@@ -1521,8 +1684,8 @@ function AdministrationConsole({ token }: { token: string }) {
                 <tbody>
                   {filteredAttendance.length === 0 ? (
                     <tr>
-                      <td colSpan={8} className="muted small">
-                        No attendance records match the selected date range.
+                      <td colSpan={9} className="muted small">
+                        No attendance records match the selected date.
                       </td>
                     </tr>
                   ) : (
@@ -1533,6 +1696,7 @@ function AdministrationConsole({ token }: { token: string }) {
                         <td style={{ whiteSpace: 'nowrap' }}>{formatDate(row.shift_date)}</td>
                         <td style={{ whiteSpace: 'nowrap' }}>{formatDateTime(row.clock_in)}</td>
                         <td style={{ whiteSpace: 'nowrap' }}>{formatDateTime(row.clock_out)}</td>
+                        <td style={{ whiteSpace: 'nowrap' }}>{formatShiftDuration(row.clock_in, row.clock_out)}</td>
                         <td>
                           <span className={`badge ${row.status === 'present' ? 'green' : row.status === 'late' ? 'yellow' : 'gray'}`}>
                             {row.status}
