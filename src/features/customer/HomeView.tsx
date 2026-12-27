@@ -1,6 +1,6 @@
 import { useRef, useState } from 'react';
 import { backgroundStyle, money, resolveItemImage } from '../../shared/format';
-import { localizeVariantDesc, localizeVariantName, useLang } from '../../shared/i18n';
+import { localizeCategoryLabel, localizeVariantDesc, localizeVariantName, useLang } from '../../shared/i18n';
 import type { MenuImages } from '../../shared/types';
 import { Icon } from './CxIcons';
 import { CATEGORY_META, POPULAR_KEYS, type CategoryMeta, type Dish } from './dishes';
@@ -116,7 +116,7 @@ export function HomeView({ tableLabel, images, dishes, categoryMeta = CATEGORY_M
             return (
               <button key={cat.slug} type="button" className="cx-cat" onClick={() => go(`/menu/${cat.slug}`)}>
                 <span className="cx-cat-img" style={backgroundStyle(img)} />
-                <span className="cx-cat-label">{cat.label}</span>
+                <span className="cx-cat-label">{localizeCategoryLabel(cat.label, lang)}</span>
               </button>
             );
           })}

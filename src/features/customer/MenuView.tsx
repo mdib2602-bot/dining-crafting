@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 import { backgroundStyle, money, resolveItemImage } from '../../shared/format';
-import { DIETARY_LABELS, localizeVariantName, t, useLang } from '../../shared/i18n';
+import { DIETARY_LABELS, localizeCategoryBlurb, localizeCategoryLabel, localizeVariantName, t, useLang } from '../../shared/i18n';
 import type { CartLine, DietaryTag, MenuImages, MenuVariant } from '../../shared/types';
 import { Icon } from './CxIcons';
 import { CATEGORY_META, POPULAR_KEYS, categoryFromSlug, dishInStock, type CategoryMeta, type Dish } from './dishes';
@@ -153,11 +153,11 @@ export function MenuView({ dishes, images, categoryMeta = CATEGORY_META, topDish
               >
                 <span className="cx-hub-img" style={backgroundStyle(img)} />
                 <span className="cx-hub-body">
-                  <strong>{cat.label}</strong>
-                  {cat.blurb && <small>{cat.blurb}</small>}
+                  <strong>{localizeCategoryLabel(cat.label, lang)}</strong>
+                  {cat.blurb && <small>{localizeCategoryBlurb(cat.blurb, lang)}</small>}
                   <span className="cx-hub-meta">
-                    <span>{list.length} {list.length === 1 ? 'plate' : 'plates'}</span>
-                    <span>From {money(minPrice)}</span>
+                    <span>{list.length} {lang === 'tr' ? 'tabak' : (list.length === 1 ? 'plate' : 'plates')}</span>
+                    <span>{t(lang, 'from')} {money(minPrice)}</span>
                   </span>
                 </span>
               </button>
@@ -185,7 +185,7 @@ export function MenuView({ dishes, images, categoryMeta = CATEGORY_META, topDish
         <button type="button" className="cx-back static" aria-label="All categories" onClick={() => go('/menu')}>
           <Icon.Back />
         </button>
-        <h1>{activeCat.label}</h1>
+        <h1>{localizeCategoryLabel(activeCat.label, lang)}</h1>
         <span className="cx-optional">{list.length}</span>
       </div>
 
@@ -205,15 +205,15 @@ export function MenuView({ dishes, images, categoryMeta = CATEGORY_META, topDish
             className={`cx-tab ${activeCat.slug === cat.slug ? 'active' : ''}`}
             onClick={() => go(`/menu/${cat.slug}`)}
           >
-            {cat.label.toUpperCase()}
+            {localizeCategoryLabel(cat.label, lang).toLocaleUpperCase(lang === 'tr' ? 'tr-TR' : 'en-US')}
           </button>
         ))}
       </div>
 
       <div className="cx-cat-banner" style={backgroundStyle(heroImg)}>
         <div>
-          <h2>{activeCat.label}</h2>
-          {activeCat.blurb && <p>{activeCat.blurb}</p>}
+          <h2>{localizeCategoryLabel(activeCat.label, lang)}</h2>
+          {activeCat.blurb && <p>{localizeCategoryBlurb(activeCat.blurb, lang)}</p>}
         </div>
       </div>
 

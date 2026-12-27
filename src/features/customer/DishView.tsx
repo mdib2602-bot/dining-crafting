@@ -1,6 +1,6 @@
 import { useMemo, useState } from 'react';
 import { backgroundStyle, money, resolveItemImage } from '../../shared/format';
-import { DIETARY_LABELS, localizeVariantDesc, localizeVariantName, useLang } from '../../shared/i18n';
+import { DIETARY_LABELS, localizeAddonName, localizeCategoryLabel, localizeSize, localizeVariantDesc, localizeVariantName, useLang } from '../../shared/i18n';
 import type { MenuAddon, MenuImages, MenuVariant } from '../../shared/types';
 import { Icon } from './CxIcons';
 import type { Dish } from './dishes';
@@ -88,7 +88,7 @@ export function DishView({ dish, addons, images, locked, busy, onBack, onAdd }: 
 
       <div className="cx-sheet">
         <div className="cx-card">
-          <p className="cx-eyebrow">{dish.category}</p>
+          <p className="cx-eyebrow">{localizeCategoryLabel(dish.category, lang)}</p>
           <h1 className="cx-dish-title">{localizeVariantName(variant, lang)}</h1>
           {(variant.dietary_tags?.length ?? 0) > 0 && (
             <div className="cx-tags" style={{ marginBottom: 8 }}>
@@ -121,7 +121,7 @@ export function DishView({ dish, addons, images, locked, busy, onBack, onAdd }: 
                 {v.id === variant.id && <span />}
               </span>
               <span className="cx-opt-label">
-                {v.size}
+                {localizeSize(v.size, lang)}
                 <small>{v.calories} kcal</small>
               </span>
               <span className="cx-opt-price">{money(v.price)}</span>
@@ -148,7 +148,7 @@ export function DishView({ dish, addons, images, locked, busy, onBack, onAdd }: 
                 >
                   <span className={`cx-check ${on ? 'on' : ''}`}>{on && <Icon.Check width={16} height={16} />}</span>
                   <span className="cx-opt-label">
-                    {addon.name}
+                    {localizeAddonName(addon.name, lang)}
                     <small>
                       +{addon.calories} kcal · +{addon.protein_g}g protein · +{addon.fiber_g}g fiber
                     </small>
@@ -163,7 +163,7 @@ export function DishView({ dish, addons, images, locked, busy, onBack, onAdd }: 
         <div className="cx-card">
           <div className="cx-card-head">
             <h2>Your plate nutrition</h2>
-            <span className="cx-optional">{variant.size}</span>
+            <span className="cx-optional">{localizeSize(variant.size, lang)}</span>
           </div>
           <MacroBars calories={totals.calories} protein={totals.protein} fiber={totals.fiber} />
           <p className="cx-muted small">Estimated preparation time: about {variant.minutes} minutes.</p>

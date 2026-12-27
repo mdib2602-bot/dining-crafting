@@ -1,5 +1,15 @@
 import { useEffect, useState } from 'react';
+import {
+  localizeAddonName,
+  localizeCategoryBlurb,
+  localizeCategoryLabel,
+  localizeSize,
+  translateDishDescTr,
+  translateDishNameTr
+} from './culinaryTr';
 import type { DietaryTag, MenuVariant } from './types';
+
+export { localizeAddonName, localizeCategoryBlurb, localizeCategoryLabel, localizeSize };
 
 export type Lang = 'en' | 'tr';
 
@@ -138,12 +148,18 @@ export function t(lang: Lang, key: keyof typeof DICT.en): string {
 }
 
 export function localizeVariantName(v: Pick<MenuVariant, 'name' | 'name_tr'>, lang: Lang): string {
-  if (lang === 'tr' && v.name_tr && v.name_tr.trim()) return v.name_tr;
+  if (lang === 'tr') {
+    if (v.name_tr && v.name_tr.trim()) return v.name_tr;
+    return translateDishNameTr(v.name);
+  }
   return v.name;
 }
 
 export function localizeVariantDesc(v: Pick<MenuVariant, 'description' | 'description_tr'>, lang: Lang): string {
-  if (lang === 'tr' && v.description_tr && v.description_tr.trim()) return v.description_tr;
+  if (lang === 'tr') {
+    if (v.description_tr && v.description_tr.trim()) return v.description_tr;
+    return translateDishDescTr(v.description);
+  }
   return v.description;
 }
 
@@ -184,6 +200,7 @@ export function LanguageBridge() {
     let cancelled = false;
     let observer: MutationObserver | null = null;
     let rafId = 0;
+    let lateTimer = 0;
 
     void import('./trDictionary').then(({ translateTextToTr }) => {
       if (cancelled) return;
@@ -229,6 +246,9 @@ export function LanguageBridge() {
       };
 
       applyTrToSubtree(root);
+      lateTimer = window.setTimeout(() => {
+        if (!cancelled) applyTrToSubtree(root);
+      }, 120);
 
       observer = new MutationObserver(() => {
         if (rafId) return;
@@ -243,6 +263,7 @@ export function LanguageBridge() {
     return () => {
       cancelled = true;
       if (rafId) window.cancelAnimationFrame(rafId);
+      if (lateTimer) window.clearTimeout(lateTimer);
       observer?.disconnect();
     };
   }, [lang]);

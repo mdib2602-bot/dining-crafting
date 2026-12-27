@@ -2038,15 +2038,30 @@ describe('DineCraft Approved QR & Dining Session Acceptance Tests', () => {
     assert.ok(kLogAfter.find(w => w.id === dishWaste.data.id)?.acknowledgedAt);
   });
 
-  test('AT-36: Project-wide EN/TR translation dictionary and seeded Turkish dish names', async () => {
+  test('AT-36: Project-wide EN/TR translation dictionary, culinary helpers, and seeded Turkish dish names/descriptions', async () => {
     const { translateTextToTr } = await import('../src/shared/trDictionary.ts');
+    const { localizeAddonName, localizeCategoryBlurb, localizeCategoryLabel, localizeSize, translateDishNameTr } = await import('../src/shared/culinaryTr.ts');
 
-    // 1. Seeded Turkish dish names exist in GET /api/menu
+    // 1. Seeded Turkish dish names & descriptions exist in GET /api/menu
     const menu = (await api('/api/menu')).data;
     assert.ok(
       menu.some(m => typeof m.name_tr === 'string' && m.name_tr.trim().length > 0 && m.name_tr !== m.name),
       'expected seeded Turkish name_tr values on menu catalog'
     );
+    assert.ok(
+      menu.some(m => typeof m.description_tr === 'string' && m.description_tr.trim().length > 0 && m.description_tr !== m.description),
+      'expected seeded Turkish description_tr values on menu catalog'
+    );
+
+    // 1b. Synchronous Customer culinary localizers work for dishes, sizes, categories, blurbs, and add-ons
+    assert.equal(translateDishNameTr('Wood-fired Margherita'), 'Odun Ateşinde Margherita');
+    assert.equal(translateDishNameTr('Black Truffle & Burrata Pizza'), 'Siyah Trüflü & Burrata Pizza');
+    assert.equal(localizeCategoryLabel('Sandwiches', 'tr'), 'Sandviçler');
+    assert.equal(localizeCategoryLabel('Grills & Plates', 'tr'), 'Izgara & Tabaklar');
+    assert.equal(localizeCategoryBlurb('Wood-fired sourdough pizzas', 'tr'), 'Odun ateşinde ekşi mayalı pizzalar');
+    assert.equal(localizeSize('Medium', 'tr'), 'Orta');
+    assert.equal(localizeSize('Large', 'tr'), 'Büyük');
+    assert.equal(localizeAddonName('Grilled Chicken Breast', 'tr'), 'Izgara Tavuk Göğsü');
 
     // 2. Exact phrase translations across all 5 views
     assert.equal(translateTextToTr('Craft Your Meal'), 'Kendi Tabağını Oluştur');

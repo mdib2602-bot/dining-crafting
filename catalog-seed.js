@@ -749,20 +749,26 @@ function autoTranslateDishNameTr(name) {
 
 export async function ensureTurkishCatalogSeeded(db) {
   const { rowCount } = await db.query(
-    "SELECT 1 FROM app_settings WHERE key = 'seeded_tr_catalog_v1'"
+    "SELECT 1 FROM app_settings WHERE key = 'seeded_tr_catalog_v2'"
   );
   if (rowCount > 0) return;
 
   const { rows } = await db.query(
-    "SELECT id, name FROM menu_variants WHERE deleted_at IS NULL AND COALESCE(name_tr, '') = ''"
+    "SELECT id, name, description, name_tr, description_tr FROM menu_variants WHERE deleted_at IS NULL"
   );
   for (const row of rows) {
-    const tr = autoTranslateDishNameTr(row.name);
-    if (tr && tr !== row.name) {
-      await db.query('UPDATE menu_variants SET name_tr = $2 WHERE id = $1', [row.id, tr]);
+    const nextNameTr = row.name_tr && String(row.name_tr).trim() ? row.name_tr : autoTranslateDishNameTr(row.name);
+    const nextDescTr = row.description_tr && String(row.description_tr).trim()
+      ? row.description_tr
+      : autoTranslateDishNameTr(row.description);
+    if (nextNameTr !== row.name_tr || nextDescTr !== row.description_tr) {
+      await db.query(
+        'UPDATE menu_variants SET name_tr = $2, description_tr = $3 WHERE id = $1',
+        [row.id, nextNameTr === row.name ? (row.name_tr || '') : nextNameTr, nextDescTr === row.description ? (row.description_tr || '') : nextDescTr]
+      );
     }
   }
   await db.query(
-    "INSERT INTO app_settings(key, value) VALUES ('seeded_tr_catalog_v1', 'true'::jsonb) ON CONFLICT (key) DO NOTHING"
+    "INSERT INTO app_settings(key, value) VALUES ('seeded_tr_catalog_v2', 'true'::jsonb) ON CONFLICT (key) DO NOTHING"
   );
 }

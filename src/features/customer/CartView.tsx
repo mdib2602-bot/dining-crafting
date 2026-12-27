@@ -1,6 +1,6 @@
 import { useState } from 'react';
 import { backgroundStyle, money, resolveItemImage } from '../../shared/format';
-import { t, useLang } from '../../shared/i18n';
+import { localizeSize, localizeVariantName, t, useLang } from '../../shared/i18n';
 import type { CartLine, CourseKind, MenuImages, MenuVariant, SessionBilling } from '../../shared/types';
 import { Icon } from './CxIcons';
 
@@ -74,9 +74,9 @@ export function CartView({ cart, menu, images, billing, busy, locked, onBack, on
                   style={backgroundStyle(variant ? resolveItemImage(images, variant) : undefined)}
                 />
                 <div className="cx-line-info">
-                  <h3>{line.name}</h3>
+                  <h3>{variant ? localizeVariantName(variant, lang) : line.name}</h3>
                   <p className="cx-muted small">
-                    {line.size}
+                    {localizeSize(line.size, lang)}
                     {line.mealGroup ? ` · ${line.mealGroup}` : ''}
                   </p>
                   {line.addonsLabel && <p className="cx-addons-label">+ {line.addonsLabel}</p>}

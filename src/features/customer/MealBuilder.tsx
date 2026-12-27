@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useState } from 'react';
 import { addonServingGrams, backgroundStyle, money, resolveItemImage, scaleAddonNutrition } from '../../shared/format';
+import { localizeAddonName, localizeCategoryBlurb, localizeCategoryLabel, localizeSize, localizeVariantName, t, useLang } from '../../shared/i18n';
 import type { CategoryConfig, MenuAddon, MenuImages, MenuVariant } from '../../shared/types';
 import { Icon } from './CxIcons';
 import { MacroBars } from './DishView';
@@ -33,6 +34,7 @@ function OptionStep({
   images: MenuImages;
   onSelect: (id: number | null) => void;
 }) {
+  const [lang] = useLang();
   return (
     <div className="cx-card">
       <div className="cx-card-head">
@@ -71,10 +73,10 @@ function OptionStep({
             <span className="cx-opt-thumb" style={backgroundStyle(resolveItemImage(images, item))} />
             <span className="cx-opt-label">
               <span>
-                {item.name} {out && <span className="cx-tag out">Out of stock</span>}
+                {localizeVariantName(item, lang)} {out && <span className="cx-tag out">{t(lang, 'outOfStock')}</span>}
               </span>
               <small>
-                {item.size} · {item.calories} kcal · {item.protein_g}g protein
+                {localizeSize(item.size, lang)} · {item.calories} kcal · {item.protein_g}g protein
               </small>
             </span>
             <span className="cx-opt-price">{out ? 'Unavailable' : money(item.price)}</span>
@@ -133,6 +135,7 @@ const DEFAULT_BASE_TABS: { key: BaseFilter; label: string }[] = [
 ];
 
 export function MealBuilder({ menu, addons, craftStyles, addonSections, images, busy, styleKey, go, onAddMeal }: Props) {
+  const [lang] = useLang();
   const mains = useMemo(() => menu.filter(m => Boolean(m.craft_base)), [menu]);
   const sides = useMemo(() => menu.filter(m => m.meal_role === 'side'), [menu]);
   const drinks = useMemo(() => menu.filter(m => m.meal_role === 'drink'), [menu]);
@@ -332,11 +335,11 @@ export function MealBuilder({ menu, addons, craftStyles, addonSections, images, 
               >
                 <span className="cx-hub-img" style={backgroundStyle(img)} />
                 <span className="cx-hub-body">
-                  <strong>{st.label}</strong>
-                  {st.blurb && <small>{st.blurb}</small>}
+                  <strong>{localizeCategoryLabel(st.label, lang)}</strong>
+                  {st.blurb && <small>{localizeCategoryBlurb(st.blurb, lang)}</small>}
                   <span className="cx-hub-meta">
-                    <span>{list.length} {list.length === 1 ? 'base' : 'bases'}</span>
-                    <span>From {money(minPrice)}</span>
+                    <span>{list.length} {lang === 'tr' ? 'taban' : (list.length === 1 ? 'base' : 'bases')}</span>
+                    <span>{t(lang, 'from')} {money(minPrice)}</span>
                   </span>
                 </span>
               </button>
@@ -356,8 +359,8 @@ export function MealBuilder({ menu, addons, craftStyles, addonSections, images, 
           <button type="button" className="cx-back static" aria-label="All craft styles" onClick={() => go('/craft')}>
             <Icon.Back />
           </button>
-          <h1>{activeStyleDef.label}</h1>
-          <span className="cx-optional">{filteredMains.length} bases</span>
+          <h1>{localizeCategoryLabel(activeStyleDef.label, lang)}</h1>
+          <span className="cx-optional">{filteredMains.length} {lang === 'tr' ? 'taban' : 'bases'}</span>
         </div>
       ) : (
         <div className="cx-page-title">
@@ -365,13 +368,13 @@ export function MealBuilder({ menu, addons, craftStyles, addonSections, images, 
         </div>
       )}
       <p className="cx-muted cx-lead">
-        {activeStyleDef?.blurb || 'Choose your base, then add exact proteins, cheeses, veggies, and sauces with live nutrition.'}
+        {activeStyleDef?.blurb ? localizeCategoryBlurb(activeStyleDef.blurb, lang) : 'Choose your base, then add exact proteins, cheeses, veggies, and sauces with live nutrition.'}
       </p>
 
       {go && (
         <div className="cx-tabs" role="tablist" aria-label="Craft styles">
           <button type="button" className="cx-tab" onClick={() => go('/craft')}>
-            ALL STYLES
+            {lang === 'tr' ? 'TÜM STİLLER' : 'ALL STYLES'}
           </button>
           {styleDefs.map(st => (
             <button
@@ -382,7 +385,7 @@ export function MealBuilder({ menu, addons, craftStyles, addonSections, images, 
               className={`cx-tab ${styleKey === st.key ? 'active' : ''}`}
               onClick={() => go(`/craft/${encodeURIComponent(st.key)}`)}
             >
-              {st.label.toUpperCase()}
+              {localizeCategoryLabel(st.label, lang).toLocaleUpperCase(lang === 'tr' ? 'tr-TR' : 'en-US')}
             </button>
           ))}
         </div>
@@ -397,7 +400,7 @@ export function MealBuilder({ menu, addons, craftStyles, addonSections, images, 
           <p className="cx-muted small">Choose a sandwich, pizza, side, or drink to start crafting.</p>
         ) : (
           <p className="cx-muted small">
-            {selected.map(v => `${v.name} (${v.size})`).join(' + ')}
+            {selected.map(v => `${localizeVariantName(v, lang)} (${localizeSize(v.size, lang)})`).join(' + ')}
             {chosenAddonSummary ? ` + ${chosenAddonSummary}` : ''}
           </p>
         )}
@@ -424,7 +427,7 @@ export function MealBuilder({ menu, addons, craftStyles, addonSections, images, 
                 className={`cx-base-tab${baseFilter === tab.key ? ' active' : ''}`}
                 onClick={() => selectBaseFilter(tab.key)}
               >
-                {tab.label}
+                {localizeCategoryLabel(tab.label, lang)}
               </button>
             ))}
           </div>
@@ -446,10 +449,10 @@ export function MealBuilder({ menu, addons, craftStyles, addonSections, images, 
               <span className="cx-opt-thumb" style={backgroundStyle(resolveItemImage(images, item))} />
               <span className="cx-opt-label">
                 <span>
-                  {item.name} {out && <span className="cx-tag out">Out of stock</span>}
+                  {localizeVariantName(item, lang)} {out && <span className="cx-tag out">{t(lang, 'outOfStock')}</span>}
                 </span>
                 <small>
-                  {item.size} · {item.calories} kcal · {item.protein_g}g protein
+                  {localizeSize(item.size, lang)} · {item.calories} kcal · {item.protein_g}g protein
                 </small>
               </span>
               <span className="cx-opt-price">{out ? 'Unavailable' : money(item.price)}</span>
@@ -512,9 +515,9 @@ export function MealBuilder({ menu, addons, craftStyles, addonSections, images, 
                     <div key={addon.id} className={`cx-opt cx-opt-qty${grams > 0 ? ' active' : ''}`}>
                       <span className="cx-opt-label">
                         <span>
-                          {addon.name}{' '}
+                          {localizeAddonName(addon.name, lang)}{' '}
                           <span className="cx-grams-badge">
-                            {grams > 0 ? `${grams}g` : `${unitGrams}g / serving`}
+                            {grams > 0 ? `${grams}g` : `${unitGrams}g / ${lang === 'tr' ? 'porsiyon' : 'serving'}`}
                           </span>
                         </span>
                         <small>
