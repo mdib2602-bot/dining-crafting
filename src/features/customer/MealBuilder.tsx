@@ -409,22 +409,26 @@ export function MealBuilder({ menu, addons, craftStyles, addonSections, images, 
           <h2>
             <span className="cx-step-dot">1</span> Choose your base
           </h2>
-          <span className="cx-optional">{Math.max(0, baseTabs.length - 1)} styles</span>
+          <span className="cx-optional">
+            {styleKey ? `${filteredMains.length} base${filteredMains.length === 1 ? '' : 's'}` : `${Math.max(0, baseTabs.length - 1)} styles`}
+          </span>
         </div>
-        <div className="cx-base-tabs" role="tablist" aria-label="Filter base dish">
-          {baseTabs.map(tab => (
-            <button
-              key={tab.key}
-              type="button"
-              role="tab"
-              aria-selected={baseFilter === tab.key}
-              className={`cx-base-tab${baseFilter === tab.key ? ' active' : ''}`}
-              onClick={() => selectBaseFilter(tab.key)}
-            >
-              {tab.label}
-            </button>
-          ))}
-        </div>
+        {!styleKey && (
+          <div className="cx-base-tabs" role="tablist" aria-label="Filter base dish">
+            {baseTabs.map(tab => (
+              <button
+                key={tab.key}
+                type="button"
+                role="tab"
+                aria-selected={baseFilter === tab.key}
+                className={`cx-base-tab${baseFilter === tab.key ? ' active' : ''}`}
+                onClick={() => selectBaseFilter(tab.key)}
+              >
+                {tab.label}
+              </button>
+            ))}
+          </div>
+        )}
         {filteredMains.map(item => {
           const on = item.id === mainId;
           const out = item.stock <= 0;
@@ -455,95 +459,102 @@ export function MealBuilder({ menu, addons, craftStyles, addonSections, images, 
       </div>
 
       {addonGroups.length > 0 && (
-        <div className="cx-card">
-          <div className="cx-card-head">
-            <h2>
-              <span className="cx-step-dot">2</span> Add proteins &amp; ingredients
-            </h2>
-            <span className="cx-optional">
-              {activeBaseLabel ? `${activeBaseLabel} · ` : ''}
-              {totalAddonCount ? `${totalAddonCount} · ${totalAddonGrams}g` : 'Qty or Grams'}
-            </span>
-          </div>
-          <div className="cx-mode-row">
-            <p className="cx-muted small">
-              Switch between portions (Qty) or exact weight (Grams) — protein &amp; calories update live.
-            </p>
-            <div className="cx-mode-toggle" role="tablist" aria-label="Ingredient measurement mode">
-              <button
-                type="button"
-                role="tab"
-                aria-selected={addonMode === 'qty'}
-                className={addonMode === 'qty' ? 'active' : ''}
-                onClick={() => setAddonMode('qty')}
-              >
-                By Qty
-              </button>
-              <button
-                type="button"
-                role="tab"
-                aria-selected={addonMode === 'grams'}
-                className={addonMode === 'grams' ? 'active' : ''}
-                onClick={() => setAddonMode('grams')}
-              >
-                By Grams
-              </button>
+        <>
+          <div className="cx-card" style={{ paddingTop: 14, paddingBottom: 14 }}>
+            <div className="cx-mode-row" style={{ marginBottom: 0 }}>
+              <p className="cx-muted small" style={{ margin: 0 }}>
+                {activeBaseLabel ? `${activeBaseLabel} · ` : ''}
+                {totalAddonCount > 0 ? `${totalAddonCount} selected · ${totalAddonGrams}g added` : 'Measure by portions (Qty) or exact grams'}
+              </p>
+              <div className="cx-mode-toggle" role="tablist" aria-label="Ingredient measurement mode">
+                <button
+                  type="button"
+                  role="tab"
+                  aria-selected={addonMode === 'qty'}
+                  className={addonMode === 'qty' ? 'active' : ''}
+                  onClick={() => setAddonMode('qty')}
+                >
+                  By Qty
+                </button>
+                <button
+                  type="button"
+                  role="tab"
+                  aria-selected={addonMode === 'grams'}
+                  className={addonMode === 'grams' ? 'active' : ''}
+                  onClick={() => setAddonMode('grams')}
+                >
+                  By Grams
+                </button>
+              </div>
             </div>
           </div>
-          {addonGroups.map(group => (
-            <div key={group.title} className="cx-addon-group">
-              <div className="cx-addon-group-title">{group.title}</div>
-              {group.items.map(addon => {
-                const grams = addonGrams[addon.id] ?? 0;
-                const unitGrams = addonServingGrams(addon);
-                const ratio = grams > 0 ? grams / unitGrams : 1;
-                const displayQty = addonMode === 'qty' ? `${Math.round((grams / unitGrams) * 10) / 10}×` : `${grams}g`;
-                return (
-                  <div key={addon.id} className={`cx-opt cx-opt-qty${grams > 0 ? ' active' : ''}`}>
-                    <span className="cx-opt-label">
-                      <span>
-                        {addon.name}{' '}
-                        <span className="cx-grams-badge">
-                          {grams > 0 ? `${grams}g` : `${unitGrams}g / serving`}
+
+          {addonGroups.map((group, idx) => {
+            const stepNum = idx + 2;
+            const groupCount = group.items.filter(a => (addonGrams[a.id] ?? 0) > 0).length;
+            const groupGrams = group.items.reduce((sum, a) => sum + (addonGrams[a.id] ?? 0), 0);
+            return (
+              <div key={group.title} className="cx-card">
+                <div className="cx-card-head">
+                  <h2>
+                    <span className="cx-step-dot">{stepNum}</span> {group.title}
+                  </h2>
+                  <span className="cx-optional">
+                    {groupCount > 0 ? `${groupCount} · ${groupGrams}g` : 'Optional'}
+                  </span>
+                </div>
+                {group.items.map(addon => {
+                  const grams = addonGrams[addon.id] ?? 0;
+                  const unitGrams = addonServingGrams(addon);
+                  const ratio = grams > 0 ? grams / unitGrams : 1;
+                  const displayQty = addonMode === 'qty' ? `${Math.round((grams / unitGrams) * 10) / 10}×` : `${grams}g`;
+                  return (
+                    <div key={addon.id} className={`cx-opt cx-opt-qty${grams > 0 ? ' active' : ''}`}>
+                      <span className="cx-opt-label">
+                        <span>
+                          {addon.name}{' '}
+                          <span className="cx-grams-badge">
+                            {grams > 0 ? `${grams}g` : `${unitGrams}g / serving`}
+                          </span>
+                        </span>
+                        <small>
+                          +{Math.round(addon.calories * ratio)} kcal · +{Math.round(addon.protein_g * ratio)}g protein · +
+                          {Math.round(addon.fiber_g * ratio)}g fiber
+                        </small>
+                      </span>
+                      <span className="cx-opt-right">
+                        <span className="cx-opt-price">+{money(Math.round(addon.price * ratio))}</span>
+                        <span className="cx-addon-stepper">
+                          <button
+                            type="button"
+                            aria-label={`Remove ${addon.name}`}
+                            disabled={selected.length === 0 || grams === 0}
+                            onClick={() => changeAddonAmount(addon, -1)}
+                          >
+                            <Icon.Minus width={14} height={14} />
+                          </button>
+                          <strong>{grams === 0 ? (addonMode === 'qty' ? '0' : '0g') : displayQty}</strong>
+                          <button
+                            type="button"
+                            aria-label={`Add ${addon.name}`}
+                            disabled={selected.length === 0}
+                            onClick={() => changeAddonAmount(addon, 1)}
+                          >
+                            <Icon.Plus width={14} height={14} />
+                          </button>
                         </span>
                       </span>
-                      <small>
-                        +{Math.round(addon.calories * ratio)} kcal · +{Math.round(addon.protein_g * ratio)}g protein · +
-                        {Math.round(addon.fiber_g * ratio)}g fiber
-                      </small>
-                    </span>
-                    <span className="cx-opt-right">
-                      <span className="cx-opt-price">+{money(Math.round(addon.price * ratio))}</span>
-                      <span className="cx-addon-stepper">
-                        <button
-                          type="button"
-                          aria-label={`Remove ${addon.name}`}
-                          disabled={selected.length === 0 || grams === 0}
-                          onClick={() => changeAddonAmount(addon, -1)}
-                        >
-                          <Icon.Minus width={14} height={14} />
-                        </button>
-                        <strong>{grams === 0 ? (addonMode === 'qty' ? '0' : '0g') : displayQty}</strong>
-                        <button
-                          type="button"
-                          aria-label={`Add ${addon.name}`}
-                          disabled={selected.length === 0}
-                          onClick={() => changeAddonAmount(addon, 1)}
-                        >
-                          <Icon.Plus width={14} height={14} />
-                        </button>
-                      </span>
-                    </span>
-                  </div>
-                );
-              })}
-            </div>
-          ))}
-        </div>
+                    </div>
+                  );
+                })}
+              </div>
+            );
+          })}
+        </>
       )}
 
       <OptionStep
-        step={3}
+        step={2 + addonGroups.length}
         title="Add a side"
         hint="Crispy fries or a fresh charred herb salad."
         items={sides}
@@ -552,16 +563,16 @@ export function MealBuilder({ menu, addons, craftStyles, addonSections, images, 
         onSelect={setSideId}
       />
       <OptionStep
-        step={4}
+        step={3 + addonGroups.length}
         title="Pick a drink"
-        hint="Fresh lemonade or sparkling iced tea."
+        hint="Soft drinks, sparkling waters, and artisan mocktails."
         items={drinks}
         selectedId={drinkId}
         images={images}
         onSelect={setDrinkId}
       />
       <OptionStep
-        step={5}
+        step={4 + addonGroups.length}
         title="Appetizer"
         hint="A warm starter to share."
         items={extras}

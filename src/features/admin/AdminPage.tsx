@@ -785,6 +785,7 @@ function AdminConsole({
   const [addonFiber, setAddonFiber] = useState('0');
   const [addonMinutes, setAddonMinutes] = useState('0');
   const [addonBaseFilter, setAddonBaseFilter] = useState<CraftBaseType | 'all'>('wrap-sandwich');
+  const [addonStepFilter, setAddonStepFilter] = useState<AddonSection | 'all'>('all');
   const [addonCraftBases, setAddonCraftBases] = useState<CraftBaseType[]>(['wrap-sandwich']);
   const [editingAddon, setEditingAddon] = useState<MenuAddon | null>(null);
   const [confirmDeleteMenuId, setConfirmDeleteMenuId] = useState<number | null>(null);
@@ -2098,14 +2099,14 @@ function AdminConsole({
               aria-pressed={craftSectionTab === 'bases'}
               onClick={() => setCraftSectionTab('bases')}
             >
-              Craft Bases ({craftBases.length})
+              Step 1 · Craft Bases ({craftBases.length})
             </button>
             <button
               type="button"
               aria-pressed={craftSectionTab === 'ingredients'}
               onClick={() => setCraftSectionTab('ingredients')}
             >
-              Proteins &amp; Ingredients ({data.addons?.length ?? 0})
+              Steps 2+ · Proteins &amp; Ingredients ({data.addons?.length ?? 0})
             </button>
           </div>
 
@@ -2585,8 +2586,8 @@ function AdminConsole({
             <>
               <TaxonomyManager
                 kind="addon_section"
-                eyebrow="CRAFT INGREDIENT SECTIONS"
-                title="Ingredient Sections"
+                eyebrow="CRAFT BUILDER STEPS (REORDER WITH UP / DOWN)"
+                title="Ingredient Steps (Step 2, Step 3, ...)"
                 items={addonSectionItems}
                 archivedItems={(data.archivedCategories ?? []).filter(c => c.kind === 'addon_section')}
                 busy={busy}
@@ -2598,9 +2599,9 @@ function AdminConsole({
               />
 
               <article className="panel-card">
-                <p className="eyebrow">CRAFT BASE INGREDIENTS</p>
-                <h2>Select Craft Base</h2>
-                <div className="catalog-filters" style={{ marginBottom: 0 }}>
+                <p className="eyebrow">CRAFT BASE &amp; BUILDER STEP FILTER</p>
+                <h2>Select Craft Base &amp; Step</h2>
+                <div className="catalog-filters" style={{ marginBottom: 12 }}>
                   {craftStyleItems.map(opt => {
                     const count = (data.addons ?? []).filter(
                       a => !a.craft_bases || a.craft_bases.length === 0 || a.craft_bases.includes(opt.key)
@@ -2630,12 +2631,52 @@ function AdminConsole({
                     All Bases ({data.addons?.length ?? 0})
                   </button>
                 </div>
+
+                <div className="catalog-filters" style={{ marginBottom: 0 }}>
+                  <button
+                    type="button"
+                    aria-pressed={addonStepFilter === 'all'}
+                    onClick={() => setAddonStepFilter('all')}
+                  >
+                    All Steps (Steps 2–{addonSectionItems.length + 1})
+                  </button>
+                  {addonSectionItems.map((sec, idx) => {
+                    const count = (data.addons ?? []).filter(
+                      a =>
+                        (a.section ?? 'extra') === sec.key &&
+                        (addonBaseFilter === 'all' ||
+                          !a.craft_bases ||
+                          a.craft_bases.length === 0 ||
+                          a.craft_bases.includes(addonBaseFilter))
+                    ).length;
+                    return (
+                      <button
+                        key={sec.key}
+                        type="button"
+                        aria-pressed={addonStepFilter === sec.key}
+                        onClick={() => {
+                          setAddonStepFilter(sec.key);
+                          setAddonSection(sec.key as AddonSection);
+                        }}
+                      >
+                        Step {idx + 2} · {sec.label} ({count})
+                      </button>
+                    );
+                  })}
+                </div>
               </article>
 
+              {(() => {
+                const selectedStepIdx = addonSectionItems.findIndex(s => s.key === addonSection);
+                const selectedStepNum = selectedStepIdx >= 0 ? selectedStepIdx + 2 : 2;
+                const selectedStepLabel = addonSectionItems[selectedStepIdx]?.label ?? addonSection;
+                return (
               <article className="panel-card">
-            <p className="eyebrow">CRAFT SECTION · STEP 2 INGREDIENTS</p>
+            <p className="eyebrow">
+              CRAFT BUILDER · STEP {selectedStepNum} ({selectedStepLabel.toUpperCase()})
+            </p>
             <h2>
-              Add Protein, Cheese, Veggie or Sauce
+              Add to Step {selectedStepNum} · {selectedStepLabel}
               {addonBaseFilter !== 'all'
                 ? ` — ${craftStyleItems.find(s => s.key === addonBaseFilter)?.label ?? addonBaseFilter}`
                 : ''}
@@ -2653,7 +2694,7 @@ function AdminConsole({
                 />
               </label>
               <InlineCategorySelect
-                label="Craft section"
+                label="Craft builder step"
                 value={addonSection}
                 items={addonSectionItems}
                 kind="addon_section"
@@ -2727,10 +2768,19 @@ function AdminConsole({
               </button>
             </form>
           </article>
+                );
+              })()}
 
           {editingAddon && (
             <article className="panel-card alert-panel">
-              <p className="eyebrow">EDITING CRAFT INGREDIENT #{editingAddon.id}</p>
+              <p className="eyebrow">
+                EDITING CRAFT INGREDIENT #{editingAddon.id} ·{' '}
+                {(() => {
+                  const sIdx = addonSectionItems.findIndex(s => s.key === (editingAddon.section ?? 'extra'));
+                  const sLabel = addonSectionItems[sIdx]?.label ?? editingAddon.section ?? 'extra';
+                  return `STEP ${sIdx >= 0 ? sIdx + 2 : 2} (${sLabel.toUpperCase()})`;
+                })()}
+              </p>
               <h2>{editingAddon.name}</h2>
               <form className="form-grid" onSubmit={e => void saveAddonEdit(e)}>
                 <label>
@@ -2744,14 +2794,14 @@ function AdminConsole({
                   />
                 </label>
                 <label>
-                  Craft section
+                  Craft builder step
                   <select
                     value={editingAddon.section ?? 'extra'}
                     onChange={e => setEditingAddon({ ...editingAddon, section: e.target.value as AddonSection })}
                   >
-                    {addonSectionItems.map(opt => (
+                    {addonSectionItems.map((opt, idx) => (
                       <option key={opt.key} value={opt.key}>
-                        {opt.label}
+                        Step {idx + 2} · {opt.label}
                       </option>
                     ))}
                   </select>
@@ -2881,7 +2931,8 @@ function AdminConsole({
               )
             </h2>
             <div className="catalog-category-list">
-              {addonSectionItems.map(group => {
+              {addonSectionItems.map((group, groupIdx) => {
+                if (addonStepFilter !== 'all' && group.key !== addonStepFilter) return null;
                 const items = (data.addons ?? []).filter(
                   a =>
                     (a.section ?? 'extra') === group.key &&
@@ -2894,7 +2945,9 @@ function AdminConsole({
                 return (
                   <section key={group.key} className="catalog-category-block">
                     <header className="catalog-category-head">
-                      <h3>{group.label}</h3>
+                      <h3>
+                        Step {groupIdx + 2} · {group.label}
+                      </h3>
                       <span className="muted small">{items.length} item{items.length === 1 ? '' : 's'}</span>
                     </header>
                     <div className="catalog-section-block">
