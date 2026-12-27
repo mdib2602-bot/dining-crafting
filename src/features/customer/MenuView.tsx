@@ -129,13 +129,17 @@ export function MenuView({ dishes, images, categoryMeta = CATEGORY_META, topDish
 
   // Dedicated Category Hub (/menu): click any category card to open its own page (/menu/:slug)
   if (!activeCat) {
+    const visibleCategories = activeMeta.filter(cat => dishes.some(d => d.category === cat.category));
+    const liveCategoryCount = visibleCategories.length || activeMeta.length;
     return (
       <>
         <div className="cx-page-title">
           <h1>{t(lang, 'menuCategories')}</h1>
         </div>
         <p className="cx-muted cx-lead">
-          {t(lang, 'menuLead')}
+          {lang === 'tr'
+            ? `İstanbul fine-dining mutfağımızdan ${liveCategoryCount} özel kategoriyi keşfedin. Tüm tabakları görmek için bir kategori seçin.`
+            : `Explore our ${liveCategoryCount} curated Istanbul dining categories. Select any category to view its full plate list.`}
         </p>
 
         <div className="cx-hub-grid">

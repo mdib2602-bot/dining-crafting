@@ -18,6 +18,8 @@ type Props = {
 
 export function HomeView({ tableLabel, images, dishes, categoryMeta = CATEGORY_META, topDishKeys, hasSession, billTotalMinor, go }: Props) {
   const [lang] = useLang();
+  const liveCategoryCount =
+    categoryMeta.filter(cat => dishes.some(d => d.category === cat.category)).length || categoryMeta.length;
   const popular =
     topDishKeys && topDishKeys.length > 0
       ? topDishKeys
@@ -211,7 +213,11 @@ export function HomeView({ tableLabel, images, dishes, categoryMeta = CATEGORY_M
           <div className="cx-step-card">
             <span className="cx-step-num">01</span>
             <strong>Pick a plate</strong>
-            <small>Choose from five sections of freshly made dishes.</small>
+            <small>
+              {lang === 'tr'
+                ? `Taze hazırlanmış yemeklerden oluşan ${liveCategoryCount} kategoriden seçin.`
+                : `Choose from ${liveCategoryCount} categories of freshly made dishes.`}
+            </small>
           </div>
           <div className="cx-step-card">
             <span className="cx-step-num">02</span>
