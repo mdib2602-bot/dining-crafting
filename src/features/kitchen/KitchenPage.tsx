@@ -53,7 +53,7 @@ function playNewOrderChime() {
   }
 }
 
-function KitchenConsole({ token }: { token: string }) {
+function KitchenConsole({ token, onNavigate }: { token: string; onNavigate: (path: string) => void }) {
   const [tab, setTab] = useState<'queue' | 'stock' | 'storage' | 'waste'>('queue');
   const [station, setStation] = useState<StationFilter>('all');
   const [soundEnabled, setSoundEnabled] = useState(true);
@@ -409,7 +409,25 @@ function KitchenConsole({ token }: { token: string }) {
         <button type="button" aria-pressed={tab === 'waste'} onClick={() => setTab('waste')}>
           Food Waste {wasteLog.filter(w => !w.acknowledgedAt).length > 0 ? `(${wasteLog.filter(w => !w.acknowledgedAt).length})` : ''}
         </button>
-        <div style={{ marginLeft: 'auto', display: 'flex', alignItems: 'center', gap: 8 }}>
+        <div style={{ marginLeft: 'auto', display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
+          <button
+            type="button"
+            className="ghost-btn"
+            onClick={() => onNavigate('/kitchen/display')}
+            title="Switch to full-screen orders-only monitor for chefs"
+          >
+            Chef Screen
+          </button>
+          <a
+            href="/kitchen/display"
+            target="_blank"
+            rel="noreferrer"
+            className="ghost-btn"
+            style={{ textDecoration: 'none', display: 'inline-flex', alignItems: 'center' }}
+            title="Open orders-only Chef Display on a second monitor"
+          >
+            Open 2nd Screen ↗
+          </a>
           <SocketStatusPill connected={socketConnected} />
           <button
             type="button"
@@ -1096,7 +1114,7 @@ export function KitchenPage({ onNavigate }: { onNavigate: (path: string) => void
       subtitle="Deduct stock on start, track batch countdowns, and mark plates or ingredients out of stock."
       onNavigate={onNavigate}
     >
-      {({ token }) => <KitchenConsole token={token} />}
+      {({ token }) => <KitchenConsole token={token} onNavigate={onNavigate} />}
     </StaffLayout>
   );
 }

@@ -10,6 +10,7 @@ const CashierPage = lazy(() => import('./features/cashier/CashierPage').then(m =
 const CustomerPage = lazy(() => import('./features/customer/CustomerPage').then(m => ({ default: m.CustomerPage })));
 const TableIpadPage = lazy(() => import('./features/customer/TableIpadPage').then(m => ({ default: m.TableIpadPage })));
 const KitchenPage = lazy(() => import('./features/kitchen/KitchenPage').then(m => ({ default: m.KitchenPage })));
+const ChefDisplayPage = lazy(() => import('./features/kitchen/ChefDisplayPage').then(m => ({ default: m.ChefDisplayPage })));
 const AttendanceQrPage = lazy(() => import('./features/staff/AttendanceQrPage').then(m => ({ default: m.AttendanceQrPage })));
 
 export type CustomerSubView =
@@ -55,6 +56,7 @@ function matchRoute(pathname: string) {
     return { kind: 'attendance' as const, token: attMatch[1] };
   }
   if (clean === '/kitchen') return { kind: 'kitchen' as const };
+  if (clean === '/kitchen/display' || clean === '/chef') return { kind: 'chef_display' as const };
   if (clean === '/cashier') return { kind: 'cashier' as const };
   if (clean === '/admin' || clean === '/admin/main-menu') return { kind: 'admin' as const, tab: 'menu' as AdminTab };
   if (clean === '/admin/craft-menu') return { kind: 'admin' as const, tab: 'craft' as AdminTab };
@@ -114,6 +116,9 @@ function RouterApp() {
     }
     if (route.kind === 'kitchen') {
       return <KitchenPage onNavigate={navigate} />;
+    }
+    if (route.kind === 'chef_display') {
+      return <ChefDisplayPage onNavigate={navigate} />;
     }
     if (route.kind === 'cashier') {
       return <CashierPage onNavigate={navigate} />;
