@@ -1,11 +1,21 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { io } from 'socket.io-client';
 import { apiFetch } from '../../shared/api';
-import { formatDateTime, timing } from '../../shared/format';
+import { formatDateTime, money, timing } from '../../shared/format';
 import { printKitchenTicket } from '../../shared/print';
-import type { AvailabilityOverview, KitchenOrder, KitchenSuppliesOverview, KitchenSupply } from '../../shared/types';
+import type { AvailabilityOverview, KitchenOrder, KitchenSuppliesOverview, KitchenSupply, WasteAuditRow, WasteCategory } from '../../shared/types';
 import { SocketStatusPill } from '../staff/SocketStatusPill';
 import { StaffLayout } from '../staff/StaffLayout';
+
+const WASTE_REASON_OPTIONS: { value: WasteCategory; label: string }[] = [
+  { value: 'spoiled', label: 'Spoiled / Expired' },
+  { value: 'overcooked', label: 'Burned / Overcooked' },
+  { value: 'dropped', label: 'Dropped / Spill' },
+  { value: 'guest_return', label: 'Guest Return' },
+  { value: 'prep_trim', label: 'Prep Trim' },
+  { value: 'end_of_day', label: 'End-of-Day Leftover' },
+  { value: 'other', label: 'Other' }
+];
 
 type StationFilter = 'all' | 'oven' | 'grill' | 'cold' | 'bar';
 
@@ -44,13 +54,25 @@ function playNewOrderChime() {
 }
 
 function KitchenConsole({ token }: { token: string }) {
-  const [tab, setTab] = useState<'queue' | 'stock' | 'storage'>('queue');
+  const [tab, setTab] = useState<'queue' | 'stock' | 'storage' | 'waste'>('queue');
   const [station, setStation] = useState<StationFilter>('all');
   const [soundEnabled, setSoundEnabled] = useState(true);
   const seenOrderIdsRef = useRef<Set<string> | null>(null);
   const [orders, setOrders] = useState<KitchenOrder[]>([]);
   const [availability, setAvailability] = useState<AvailabilityOverview | null>(null);
   const [suppliesData, setSuppliesData] = useState<KitchenSuppliesOverview | null>(null);
+  const [wasteLog, setWasteLog] = useState<WasteAuditRow[]>([]);
+  const [wasteDishId, setWasteDishId] = useState('');
+  const [wasteDishSearch, setWasteDishSearch] = useState('');
+  const [wasteDishQty, setWasteDishQty] = useState('1');
+  const [wasteDishCat, setWasteDishCat] = useState<WasteCategory>('overcooked');
+  const [wasteDishNote, setWasteDishNote] = useState('');
+  const [wasteDishRemade, setWasteDishRemade] = useState(false);
+  const [wasteSupId, setWasteSupId] = useState('');
+  const [wasteSupQty, setWasteSupQty] = useState('1');
+  const [wasteSupCat, setWasteSupCat] = useState<WasteCategory>('spoiled');
+  const [wasteSupNote, setWasteSupNote] = useState('');
+  const [wasteSupDeduct, setWasteSupDeduct] = useState(true);
   const [stockFilter, setStockFilter] = useState<'all' | 'out' | 'main' | 'craft' | 'addons'>('all');
   const [stockSearch, setStockSearch] = useState('');
   const [supplySearch, setSupplySearch] = useState('');
@@ -67,10 +89,11 @@ function KitchenConsole({ token }: { token: string }) {
   const loadOrders = useCallback(async () => {
     setError('');
     try {
-      const [rows, avail, supplies] = await Promise.all([
+      const [rows, avail, supplies, wRows] = await Promise.all([
         apiFetch<KitchenOrder[]>('/api/kitchen/orders', { token }),
         apiFetch<AvailabilityOverview>('/api/staff/availability', { token }).catch(() => null),
-        apiFetch<KitchenSuppliesOverview>('/api/kitchen/supplies', { token }).catch(() => null)
+        apiFetch<KitchenSuppliesOverview>('/api/kitchen/supplies', { token }).catch(() => null),
+        apiFetch<WasteAuditRow[]>('/api/kitchen/waste', { token }).catch(() => null)
       ]);
       setOrders(rows);
       const nextIds = new Set(rows.map(r => String(r.id)));
@@ -79,8 +102,15 @@ function KitchenConsole({ token }: { token: string }) {
         if (hasNew) playNewOrderChime();
       }
       seenOrderIdsRef.current = nextIds;
-      if (avail) setAvailability(avail);
-      if (supplies) setSuppliesData(supplies);
+      if (avail) {
+        setAvailability(avail);
+        if (avail.variants.length > 0) setWasteDishId(prev => prev || String(avail.variants[0].id));
+      }
+      if (supplies) {
+        setSuppliesData(supplies);
+        if (supplies.supplies.length > 0) setWasteSupId(prev => prev || supplies.supplies[0].id);
+      }
+      if (wRows) setWasteLog(wRows);
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Failed to load kitchen queue.');
     }
@@ -142,6 +172,48 @@ function KitchenConsole({ token }: { token: string }) {
       await loadOrders();
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Could not fire course.');
+    } finally {
+      setBusyId(null);
+    }
+  }
+
+  async function reportWaste(sourceType: 'dish' | 'supply') {
+    const itemId = sourceType === 'dish' ? wasteDishId : wasteSupId;
+    const qty = Number(sourceType === 'dish' ? wasteDishQty : wasteSupQty);
+    if (!itemId || !Number.isFinite(qty) || qty <= 0) {
+      setError('Select an item and enter a positive waste quantity.');
+      return;
+    }
+    setBusyId(`waste-${sourceType}`);
+    setError('');
+    setNotice('');
+    try {
+      const res = await apiFetch<{ itemName: string; quantity: number; costMinor: number }>('/api/kitchen/waste', {
+        method: 'POST',
+        token,
+        body: {
+          sourceType,
+          itemId,
+          quantity: qty,
+          wasteCategory: sourceType === 'dish' ? wasteDishCat : wasteSupCat,
+          reason: (sourceType === 'dish' ? wasteDishNote : wasteSupNote).trim(),
+          deductKitchenStock: sourceType === 'dish',
+          deductRecipeSupplies: sourceType === 'dish' ? wasteDishRemade : false,
+          deductFromStorage: sourceType === 'supply' ? wasteSupDeduct : false
+        }
+      });
+      setNotice(`Reported waste: ${res.quantity}× ${res.itemName} (Est. loss ${money(res.costMinor)}). Administration notified.`);
+      if (sourceType === 'dish') {
+        setWasteDishQty('1');
+        setWasteDishNote('');
+        setWasteDishRemade(false);
+      } else {
+        setWasteSupQty('1');
+        setWasteSupNote('');
+      }
+      await loadOrders();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Could not report food waste.');
     } finally {
       setBusyId(null);
     }
@@ -333,6 +405,9 @@ function KitchenConsole({ token }: { token: string }) {
         </button>
         <button type="button" aria-pressed={tab === 'storage'} onClick={() => setTab('storage')}>
           Take from Storage ({suppliesData?.supplies.length ?? 0})
+        </button>
+        <button type="button" aria-pressed={tab === 'waste'} onClick={() => setTab('waste')}>
+          Food Waste {wasteLog.filter(w => !w.acknowledgedAt).length > 0 ? `(${wasteLog.filter(w => !w.acknowledgedAt).length})` : ''}
         </button>
         <div style={{ marginLeft: 'auto', display: 'flex', alignItems: 'center', gap: 8 }}>
           <SocketStatusPill connected={socketConnected} />
@@ -675,7 +750,7 @@ function KitchenConsole({ token }: { token: string }) {
             )}
           </article>
         </div>
-      ) : (
+      ) : tab === 'storage' ? (
         <div className="stack">
           <article className="panel-card">
             <div className="catalog-head">
@@ -829,7 +904,186 @@ function KitchenConsole({ token }: { token: string }) {
             </article>
           )}
         </div>
-      )}
+      ) : tab === 'waste' ? (
+        <div className="stack">
+          <div className="staff-grid">
+            <article className="panel-card">
+              <p className="eyebrow">COOKED DISH / PLATE WASTE</p>
+              <h2>Report Wasted Plate</h2>
+              <p className="muted small" style={{ marginBottom: 10 }}>
+                Use when a prepared dish is burned, dropped, or returned by a guest. Loss is automatically sent to Administration P&amp;L.
+              </p>
+              <div className="stack" style={{ gap: 10 }}>
+                <input
+                  type="search"
+                  placeholder="Search dish name..."
+                  value={wasteDishSearch}
+                  onChange={e => setWasteDishSearch(e.target.value)}
+                />
+                <select value={wasteDishId} onChange={e => setWasteDishId(e.target.value)}>
+                  {(availability?.variants ?? [])
+                    .filter(v => {
+                      const q = wasteDishSearch.trim().toLowerCase();
+                      return !q || v.name.toLowerCase().includes(q) || v.category.toLowerCase().includes(q);
+                    })
+                    .slice(0, 80)
+                    .map(v => (
+                      <option key={v.id} value={String(v.id)}>
+                        {v.name} ({v.size}) — stock {v.stock}
+                      </option>
+                    ))}
+                </select>
+                <div className="form-inline" style={{ flexWrap: 'wrap', gap: 8 }}>
+                  <input
+                    type="number"
+                    min="1"
+                    max="200"
+                    step="1"
+                    style={{ width: 90 }}
+                    value={wasteDishQty}
+                    onChange={e => setWasteDishQty(e.target.value)}
+                    placeholder="Qty"
+                  />
+                  <select value={wasteDishCat} onChange={e => setWasteDishCat(e.target.value as WasteCategory)}>
+                    {WASTE_REASON_OPTIONS.map(o => (
+                      <option key={o.value} value={o.value}>{o.label}</option>
+                    ))}
+                  </select>
+                </div>
+                <input
+                  type="text"
+                  maxLength={140}
+                  placeholder="Note (e.g. dropped at pass, guest wanted well-done)"
+                  value={wasteDishNote}
+                  onChange={e => setWasteDishNote(e.target.value)}
+                />
+                <label className="check-pill">
+                  <input
+                    type="checkbox"
+                    checked={wasteDishRemade}
+                    onChange={e => setWasteDishRemade(e.target.checked)}
+                  />
+                  <span>Also deduct raw recipe supplies (plate was remade)</span>
+                </label>
+                <button
+                  type="button"
+                  className="danger-btn"
+                  disabled={busyId === 'waste-dish'}
+                  onClick={() => void reportWaste('dish')}
+                >
+                  {busyId === 'waste-dish' ? 'Sending...' : 'Log Dish Waste & Notify Admin'}
+                </button>
+              </div>
+            </article>
+
+            <article className="panel-card">
+              <p className="eyebrow">RAW SUPPLY WASTE</p>
+              <h2>Report Spoiled / Trimmed Ingredient</h2>
+              <p className="muted small" style={{ marginBottom: 10 }}>
+                Use for expired meat, bruised produce, spills, or heavy prep trim. Deducts from storage and alerts Administration immediately.
+              </p>
+              <div className="stack" style={{ gap: 10 }}>
+                <select value={wasteSupId} onChange={e => setWasteSupId(e.target.value)}>
+                  {(suppliesData?.supplies ?? []).map(s => (
+                    <option key={s.id} value={s.id}>
+                      {s.name} ({s.storage_quantity} {s.unit} in storage)
+                    </option>
+                  ))}
+                </select>
+                <div className="form-inline" style={{ flexWrap: 'wrap', gap: 8 }}>
+                  <input
+                    type="number"
+                    min="0.01"
+                    max="10000"
+                    step="any"
+                    style={{ width: 110 }}
+                    value={wasteSupQty}
+                    onChange={e => setWasteSupQty(e.target.value)}
+                    placeholder="Quantity"
+                  />
+                  <select value={wasteSupCat} onChange={e => setWasteSupCat(e.target.value as WasteCategory)}>
+                    {WASTE_REASON_OPTIONS.map(o => (
+                      <option key={o.value} value={o.value}>{o.label}</option>
+                    ))}
+                  </select>
+                </div>
+                <input
+                  type="text"
+                  maxLength={140}
+                  placeholder="Note (e.g. expired batch, cold-room leak)"
+                  value={wasteSupNote}
+                  onChange={e => setWasteSupNote(e.target.value)}
+                />
+                <label className="check-pill">
+                  <input
+                    type="checkbox"
+                    checked={wasteSupDeduct}
+                    onChange={e => setWasteSupDeduct(e.target.checked)}
+                  />
+                  <span>Deduct this quantity from storage stock</span>
+                </label>
+                <button
+                  type="button"
+                  className="danger-btn"
+                  disabled={busyId === 'waste-supply'}
+                  onClick={() => void reportWaste('supply')}
+                >
+                  {busyId === 'waste-supply' ? 'Sending...' : 'Log Supply Waste & Notify Admin'}
+                </button>
+              </div>
+            </article>
+          </div>
+
+          <article className="panel-card">
+            <p className="eyebrow">SENT TO ADMINISTRATION</p>
+            <h2>Recent food waste reports ({wasteLog.length})</h2>
+            {wasteLog.length === 0 ? (
+              <p className="muted small">No food waste reported yet.</p>
+            ) : (
+              <div className="table-wrap">
+                <table>
+                  <thead>
+                    <tr>
+                      <th>Date &amp; Time</th>
+                      <th>Type</th>
+                      <th>Item</th>
+                      <th>Qty</th>
+                      <th>Reason</th>
+                      <th>Est. Loss</th>
+                      <th>Note</th>
+                      <th>Admin Status</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {wasteLog.map(w => (
+                      <tr key={w.id}>
+                        <td style={{ whiteSpace: 'nowrap' }}>{formatDateTime(w.createdAt)}</td>
+                        <td>
+                          <span className={`badge ${w.sourceType === 'dish' ? 'yellow' : 'red'}`}>
+                            {w.sourceType === 'dish' ? 'Cooked Dish' : 'Raw Supply'}
+                          </span>
+                        </td>
+                        <td><strong>{w.itemName}</strong></td>
+                        <td>{w.quantity} {w.unit}</td>
+                        <td>{WASTE_REASON_OPTIONS.find(o => o.value === w.wasteCategory)?.label ?? w.wasteCategory}</td>
+                        <td>{money(w.costMinor)}</td>
+                        <td>{w.reason || '—'}</td>
+                        <td>
+                          {w.acknowledgedAt ? (
+                            <span className="badge green">Reviewed ✓</span>
+                          ) : (
+                            <span className="badge yellow">Pending Admin</span>
+                          )}
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            )}
+          </article>
+        </div>
+      ) : null}
     </>
   );
 }

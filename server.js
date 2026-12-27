@@ -27,6 +27,7 @@ const MEAL_ROLES = new Set(['main', 'side', 'drink', 'extra']);
 const TAXONOMY_KINDS = new Set(['menu_category', 'craft_base', 'addon_section', 'product_type']);
 const DIETARY_TAGS = new Set(['vegetarian', 'vegan', 'gluten_free', 'spicy', 'halal', 'contains_nuts', 'contains_dairy']);
 const COURSE_KINDS = new Set(['immediate', 'starter', 'main', 'dessert']);
+const WASTE_CATEGORIES = new Set(['spoiled', 'overcooked', 'dropped', 'guest_return', 'prep_trim', 'end_of_day', 'other']);
 const DEFAULT_TOP_DISH_KEYS = ['margherita-pizza', 'chicken-sandwich', 'crispy-fries', 'mint-lemonade', 'halloumi-bites'];
 const PAYMENT_METHODS = new Set(['cash', 'card', 'mobile', 'apple_pay']);
 const APPLE_PAY_ENABLED = process.env.ENABLE_APPLE_PAY !== 'false';
@@ -60,6 +61,8 @@ const SCHEMA_COLUMNS_SQL = `
   ALTER TABLE inventory_items ALTER COLUMN storage_quantity TYPE numeric(14,3);
   ALTER TABLE inventory_items ALTER COLUMN reorder_level TYPE numeric(14,3);
   ALTER TABLE stock_movements ADD COLUMN IF NOT EXISTS acknowledged_at timestamptz;
+  ALTER TABLE stock_movements ADD COLUMN IF NOT EXISTS waste_category text NOT NULL DEFAULT '';
+  ALTER TABLE stock_movements ADD COLUMN IF NOT EXISTS waste_cost_minor bigint NOT NULL DEFAULT 0;
   ALTER TABLE stock_movements ALTER COLUMN storage_delta TYPE numeric(14,3);
   CREATE TABLE IF NOT EXISTS recipe_lines (
     id bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
@@ -2204,6 +2207,192 @@ app.post('/api/kitchen/supplies/:id/take', requireRole('kitchen'), async (req, r
   res.status(201).json(result);
 });
 
+app.get('/api/kitchen/waste', requireRole('kitchen', 'administration'), async (_, res) => {
+  const { rows } = await db.query(
+    `SELECT m.id, m.variant_id, m.inventory_item_id, m.storage_delta, m.kitchen_delta,
+            m.reason, m.performed_by, m.created_at, m.acknowledged_at,
+            m.waste_category, m.waste_cost_minor,
+            COALESCE(mv.name || ' (' || mv.size || ')', i.name, 'Unknown item') AS item_name,
+            CASE WHEN m.variant_id IS NOT NULL THEN 'portions' ELSE COALESCE(i.unit, 'units') END AS unit
+     FROM stock_movements m
+     LEFT JOIN inventory_items i ON i.id = m.inventory_item_id
+     LEFT JOIN menu_variants mv ON mv.id = m.variant_id
+     WHERE m.movement_type = 'waste'
+     ORDER BY m.id DESC
+     LIMIT 30`
+  );
+  res.json(rows.map(r => ({
+    id: String(r.id),
+    sourceType: r.variant_id ? 'dish' : 'supply',
+    itemName: r.item_name,
+    unit: r.unit,
+    quantity: r.variant_id ? Math.abs(Number(r.kitchen_delta)) : Math.abs(Number(r.storage_delta || r.kitchen_delta)),
+    wasteCategory: WASTE_CATEGORIES.has(r.waste_category) ? r.waste_category : 'other',
+    costMinor: Number(r.waste_cost_minor ?? 0),
+    reason: r.reason ?? '',
+    performedBy: r.performed_by,
+    createdAt: r.created_at,
+    acknowledgedAt: r.acknowledged_at ?? null
+  })));
+});
+
+app.post('/api/kitchen/waste', requireRole('kitchen', 'administration'), async (req, res) => {
+  const {
+    sourceType,
+    itemId,
+    quantity,
+    wasteCategory = 'other',
+    reason,
+    deductFromStorage = true,
+    deductKitchenStock = true,
+    deductRecipeSupplies = false
+  } = req.body ?? {};
+  if (sourceType !== 'supply' && sourceType !== 'dish') {
+    fail(400, 'Choose whether waste is a "dish" or a raw "supply".');
+  }
+  const cleanCat = typeof wasteCategory === 'string' && WASTE_CATEGORIES.has(wasteCategory) ? wasteCategory : 'other';
+  const rawQty = Number(quantity);
+  const qty = sourceType === 'dish' ? Math.round(rawQty) : Math.round(rawQty * 100) / 100;
+  if (
+    !Number.isFinite(qty) || qty <= 0
+    || (sourceType === 'dish' && (!Number.isInteger(rawQty) || qty > 200))
+    || (sourceType === 'supply' && qty > 10000)
+  ) {
+    fail(400, sourceType === 'dish' ? 'Enter a whole number of portions (1–200).' : 'Enter a positive waste quantity.');
+  }
+  if (!/^\d+$/.test(String(itemId ?? ''))) {
+    fail(400, 'Choose a valid dish or raw supply item.');
+  }
+  const cleanReason = typeof reason === 'string' && reason.trim()
+    ? reason.trim().slice(0, 140)
+    : `Kitchen waste (${cleanCat.replace('_', ' ')})`;
+
+  const outcome = await transaction(async client => {
+    if (sourceType === 'supply') {
+      const { rows: [item] } = await client.query(
+        'SELECT * FROM inventory_items WHERE id = $1 AND variant_id IS NULL AND deleted_at IS NULL FOR UPDATE',
+        [itemId]
+      );
+      if (!item) fail(404, 'Storage product not found.');
+      let storageDelta = 0;
+      if (deductFromStorage) {
+        const available = Number(item.storage_quantity);
+        if (available < qty) {
+          fail(409, `Only ${available} ${item.unit} of ${item.name} remaining in storage.`);
+        }
+        storageDelta = -qty;
+        await client.query(
+          'UPDATE inventory_items SET storage_quantity = $2, updated_at = now() WHERE id = $1',
+          [item.id, Math.round((available - qty) * 100) / 100]
+        );
+      }
+      const costMinor = Math.round(qty * Number(item.unit_cost_minor ?? 0));
+      const { rows: [mov] } = await client.query(
+        `INSERT INTO stock_movements(inventory_item_id, variant_id, movement_type, storage_delta, kitchen_delta, reason, performed_by, acknowledged_at, waste_category, waste_cost_minor)
+         VALUES ($1, NULL, 'waste', $2, 0, $3, $4, NULL, $5, $6)
+         RETURNING id, created_at`,
+        [item.id, storageDelta, cleanReason, req.staff.username, cleanCat, costMinor]
+      );
+      return {
+        id: String(mov.id),
+        sourceType: 'supply',
+        itemName: item.name,
+        quantity: qty,
+        wasteCategory: cleanCat,
+        costMinor,
+        menuChanged: false
+      };
+    }
+
+    const { rows: [variant] } = await client.query(
+      'SELECT * FROM menu_variants WHERE id = $1 AND deleted_at IS NULL FOR UPDATE',
+      [Number(itemId)]
+    );
+    if (!variant) fail(404, 'Dish not found.');
+
+    const { rows: [costRow] } = await client.query(
+      `SELECT COALESCE(
+         (SELECT NULLIF(SUM(rl.quantity * i2.unit_cost_minor), 0)
+          FROM recipe_lines rl
+          JOIN inventory_items i2 ON i2.id = rl.inventory_item_id
+          WHERE rl.variant_id = $1),
+         $2::numeric,
+         ROUND($3::numeric * 0.34)
+       )::bigint AS unit_cost`,
+      [variant.id, Number(variant.unit_cost_minor ?? 0) || null, Number(variant.price ?? 0)]
+    );
+    const unitCost = Number(costRow?.unit_cost ?? Math.round(Number(variant.price ?? 0) * 0.34));
+    const costMinor = Math.round(qty * unitCost);
+
+    let menuChanged = false;
+    if (deductKitchenStock) {
+      await client.query(
+        'UPDATE menu_variants SET stock = GREATEST(0, stock - $2) WHERE id = $1',
+        [variant.id, qty]
+      );
+      menuChanged = true;
+    }
+
+    if (deductRecipeSupplies) {
+      const { rows: recipeLines } = await client.query(
+        `SELECT rl.inventory_item_id, rl.quantity, i.storage_quantity, i.name, i.unit
+         FROM recipe_lines rl
+         JOIN inventory_items i ON i.id = rl.inventory_item_id
+         WHERE rl.variant_id = $1 AND i.deleted_at IS NULL`,
+        [variant.id]
+      );
+      for (const rl of recipeLines) {
+        const needed = Math.round(Number(rl.quantity) * qty * 1000) / 1000;
+        const avail = Number(rl.storage_quantity);
+        const take = Math.min(avail, needed);
+        if (take > 0) {
+          await client.query(
+            'UPDATE inventory_items SET storage_quantity = GREATEST(0, storage_quantity - $2), updated_at = now() WHERE id = $1',
+            [rl.inventory_item_id, take]
+          );
+          await client.query(
+            `INSERT INTO stock_movements(inventory_item_id, variant_id, movement_type, storage_delta, kitchen_delta, reason, performed_by, acknowledged_at)
+             VALUES ($1, NULL, 'order_deduction', $2, 0, $3, $4, now())`,
+            [rl.inventory_item_id, -take, `Remade wasted dish: ${qty}× ${variant.name}`, req.staff.username]
+          );
+        }
+      }
+    }
+
+    const { rows: [inv] } = await client.query(
+      'SELECT id FROM inventory_items WHERE variant_id = $1 LIMIT 1',
+      [variant.id]
+    );
+    const { rows: [mov] } = await client.query(
+      `INSERT INTO stock_movements(inventory_item_id, variant_id, movement_type, storage_delta, kitchen_delta, reason, performed_by, acknowledged_at, waste_category, waste_cost_minor)
+       VALUES ($1, $2, 'waste', 0, $3, $4, $5, NULL, $6, $7)
+       RETURNING id, created_at`,
+      [inv?.id ?? null, variant.id, -qty, cleanReason, req.staff.username, cleanCat, costMinor]
+    );
+    return {
+      id: String(mov.id),
+      sourceType: 'dish',
+      itemName: `${variant.name} (${variant.size})`,
+      quantity: qty,
+      wasteCategory: cleanCat,
+      costMinor,
+      menuChanged
+    };
+  });
+
+  if (outcome.menuChanged) emitMenuChanged();
+  emitStaff('kitchen');
+  emitStaff('administration');
+  res.status(201).json({
+    id: outcome.id,
+    sourceType: outcome.sourceType,
+    itemName: outcome.itemName,
+    quantity: outcome.quantity,
+    wasteCategory: outcome.wasteCategory,
+    costMinor: outcome.costMinor
+  });
+});
+
 /* ---------------- Cashier Endpoints ---------------- */
 
 app.get('/api/cashier/tables', requireRole('cashier'), async (_, res) => {
@@ -4210,7 +4399,7 @@ app.get('/api/administration/consumption', requireRole('administration'), async 
 });
 
 async function loadPnlReport(fromIso = null, toIso = null) {
-  const [pnlRes, histRes, refundsRes, payBreakRes, voidsRes, peakHoursRes, dishMarginsRes] = await Promise.all([
+  const [pnlRes, histRes, refundsRes, payBreakRes, voidsRes, peakHoursRes, dishMarginsRes, wasteLogRes] = await Promise.all([
     db.query(
       `SELECT
          COALESCE((SELECT SUM(p.amount_minor) FROM payments p
@@ -4284,8 +4473,11 @@ async function loadPnlReport(fromIso = null, toIso = null) {
                      AND ($1::timestamptz IS NULL OR o.placed_at >= $1)
                      AND ($2::timestamptz IS NULL OR o.placed_at <= $2)), 0)::bigint AS cogs_minor,
          COALESCE((SELECT SUM(
-                     ROUND(ABS(m.storage_delta) * COALESCE(NULLIF(i.unit_cost_minor, 0), mv.unit_cost_minor, 0)) +
-                     ROUND(ABS(m.kitchen_delta) * COALESCE(mv.unit_cost_minor, 0))
+                     COALESCE(
+                       NULLIF(m.waste_cost_minor, 0),
+                       ROUND(ABS(m.storage_delta) * COALESCE(NULLIF(i.unit_cost_minor, 0), mv.unit_cost_minor, 0)) +
+                       ROUND(ABS(m.kitchen_delta) * COALESCE(mv.unit_cost_minor, 0))
+                     )
                    )
                    FROM stock_movements m
                    LEFT JOIN inventory_items i ON i.id = m.inventory_item_id
@@ -4397,6 +4589,27 @@ async function loadPnlReport(fromIso = null, toIso = null) {
        ORDER BY revenue_minor DESC
        LIMIT 15`,
       [fromIso, toIso]
+    ),
+    db.query(
+      `SELECT m.id, m.variant_id, m.storage_delta, m.kitchen_delta,
+              m.reason, m.performed_by, m.created_at, m.acknowledged_at,
+              m.waste_category,
+              COALESCE(
+                NULLIF(m.waste_cost_minor, 0),
+                ROUND(ABS(m.storage_delta) * COALESCE(NULLIF(i.unit_cost_minor, 0), mv.unit_cost_minor, 0)) +
+                ROUND(ABS(m.kitchen_delta) * COALESCE(mv.unit_cost_minor, 0))
+              )::bigint AS cost_minor,
+              COALESCE(mv.name || ' (' || mv.size || ')', i.name, 'Unknown item') AS item_name,
+              CASE WHEN m.variant_id IS NOT NULL THEN 'portions' ELSE COALESCE(i.unit, 'units') END AS unit
+       FROM stock_movements m
+       LEFT JOIN inventory_items i ON i.id = m.inventory_item_id
+       LEFT JOIN menu_variants mv ON mv.id = m.variant_id
+       WHERE m.movement_type = 'waste'
+         AND ($1::timestamptz IS NULL OR m.created_at >= $1)
+         AND ($2::timestamptz IS NULL OR m.created_at <= $2)
+       ORDER BY m.created_at DESC, m.id DESC
+       LIMIT 100`,
+      [fromIso, toIso]
     )
   ]);
 
@@ -4496,6 +4709,30 @@ async function loadPnlReport(fromIso = null, toIso = null) {
         marginPct: rev > 0 ? Math.round((profit / rev) * 1000) / 10 : 0
       };
     }),
+    wasteLog: wasteLogRes.rows.map(r => ({
+      id: String(r.id),
+      sourceType: r.variant_id ? 'dish' : 'supply',
+      itemName: r.item_name,
+      unit: r.unit,
+      quantity: r.variant_id ? Math.abs(Number(r.kitchen_delta)) : Math.abs(Number(r.storage_delta || r.kitchen_delta)),
+      wasteCategory: WASTE_CATEGORIES.has(r.waste_category) ? r.waste_category : 'other',
+      costMinor: Number(r.cost_minor ?? 0),
+      reason: r.reason ?? '',
+      performedBy: r.performed_by,
+      createdAt: r.created_at,
+      acknowledgedAt: r.acknowledged_at ?? null
+    })),
+    wasteByCategory: (() => {
+      const map = new Map();
+      for (const r of wasteLogRes.rows) {
+        const cat = WASTE_CATEGORIES.has(r.waste_category) ? r.waste_category : 'other';
+        const cur = map.get(cat) ?? { category: cat, count: 0, costMinor: 0 };
+        cur.count += 1;
+        cur.costMinor += Number(r.cost_minor ?? 0);
+        map.set(cat, cur);
+      }
+      return [...map.values()].sort((a, b) => b.costMinor - a.costMinor);
+    })(),
     paymentBreakdown,
     orderHistory: histRes.rows.map(r => ({
       sessionId: String(r.session_id),
@@ -4666,6 +4903,9 @@ app.get('/api/administration/overview', requireRole('administration'), async (_,
     profitAndLoss: pnlReport.profitAndLoss,
     refunds: pnlReport.refunds,
     voids: pnlReport.voids,
+    wasteAlerts: (pnlReport.wasteLog ?? []).filter(w => !w.acknowledgedAt),
+    wasteLog: pnlReport.wasteLog,
+    wasteByCategory: pnlReport.wasteByCategory,
     peakHours: pnlReport.peakHours,
     dishMargins: pnlReport.dishMargins,
     paymentBreakdown: pnlReport.paymentBreakdown,
@@ -4980,6 +5220,7 @@ app.post('/api/administration/inventory/:id/restore', requireRole('administratio
 
 app.post('/api/administration/kitchen-alerts/acknowledge', requireRole('administration'), async (req, res) => {
   const movementId = req.body?.movementId;
+  const alertType = req.body?.alertType ?? 'all';
   if (movementId != null && !/^\d+$/.test(String(movementId))) {
     fail(400, 'Invalid movement id.');
   }
@@ -4988,9 +5229,17 @@ app.post('/api/administration/kitchen-alerts/acknowledge', requireRole('administ
       'UPDATE stock_movements SET acknowledged_at = COALESCE(acknowledged_at, now()) WHERE id = $1',
       [movementId]
     );
-  } else {
+  } else if (alertType === 'waste') {
+    await db.query(
+      "UPDATE stock_movements SET acknowledged_at = now() WHERE movement_type = 'waste' AND acknowledged_at IS NULL"
+    );
+  } else if (alertType === 'take') {
     await db.query(
       "UPDATE stock_movements SET acknowledged_at = now() WHERE movement_type = 'transfer_to_kitchen' AND variant_id IS NULL AND acknowledged_at IS NULL"
+    );
+  } else {
+    await db.query(
+      "UPDATE stock_movements SET acknowledged_at = now() WHERE movement_type IN ('transfer_to_kitchen', 'waste') AND acknowledged_at IS NULL"
     );
   }
   emitStaff('administration');
@@ -5000,7 +5249,10 @@ app.post('/api/administration/kitchen-alerts/acknowledge', requireRole('administ
 
 app.post('/api/administration/inventory/:id/movement', requireRole('administration'), async (req, res) => {
   if (!/^\d+$/.test(req.params.id)) fail(400, 'Invalid inventory item id.');
-  const { type, quantity, reason } = req.body ?? {};
+  const { type, quantity, reason, wasteCategory } = req.body ?? {};
+  const cleanWasteCat = type === 'waste'
+    ? (typeof wasteCategory === 'string' && WASTE_CATEGORIES.has(wasteCategory) ? wasteCategory : 'spoiled')
+    : '';
   const qty = Math.round(Number(quantity) * 100) / 100;
   if (
     !['restock', 'transfer_to_kitchen', 'adjustment', 'waste'].includes(type)
@@ -5058,10 +5310,14 @@ app.post('/api/administration/inventory/:id/movement', requireRole('administrati
       );
     }
 
+    const wasteCostMinor = type === 'waste'
+      ? Math.round(qty * Number(item.unit_cost_minor ?? 0))
+      : 0;
+
     await client.query(
-      `INSERT INTO stock_movements(inventory_item_id, variant_id, movement_type, storage_delta, kitchen_delta, reason, performed_by, acknowledged_at)
-       VALUES ($1, $2, $3, $4, $5, $6, $7, now())`,
-      [item.id, item.variant_id, type, storageDelta, kitchenDelta, cleanReason, req.staff.username]
+      `INSERT INTO stock_movements(inventory_item_id, variant_id, movement_type, storage_delta, kitchen_delta, reason, performed_by, acknowledged_at, waste_category, waste_cost_minor)
+       VALUES ($1, $2, $3, $4, $5, $6, $7, now(), $8, $9)`,
+      [item.id, item.variant_id, type, storageDelta, kitchenDelta, cleanReason, req.staff.username, cleanWasteCat, wasteCostMinor]
     );
     return Boolean(item.variant_id && kitchenDelta !== 0);
   });

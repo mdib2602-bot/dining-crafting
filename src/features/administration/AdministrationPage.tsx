@@ -32,6 +32,16 @@ import { TaxBillingPanel, formatBillingSummaryBadge } from './TaxBillingPanel';
 
 const DEFAULT_UNITS = ['kg', 'g', 'liters', 'pcs', 'boxes', 'packs'];
 
+const WASTE_CAT_LABELS: Record<string, string> = {
+  spoiled: 'Spoiled / Expired',
+  overcooked: 'Burned / Overcooked',
+  dropped: 'Dropped / Spill',
+  guest_return: 'Guest Return',
+  prep_trim: 'Prep Trim',
+  end_of_day: 'End-of-Day Leftover',
+  other: 'Other'
+};
+
 function AdministrationConsole({ token }: { token: string }) {
   const [tab, setTab] = useState<'inventory' | 'recipes' | 'consumption' | 'pnl' | 'tax' | 'attendance' | 'reviews'>('inventory');
   const [data, setData] = useState<AdministrationOverview | null>(null);
@@ -89,6 +99,8 @@ function AdministrationConsole({ token }: { token: string }) {
     orderHistory: AdministrationOverview['orderHistory'];
     refunds?: AdministrationOverview['refunds'];
     voids?: AdministrationOverview['voids'];
+    wasteLog?: AdministrationOverview['wasteLog'];
+    wasteByCategory?: AdministrationOverview['wasteByCategory'];
     peakHours?: AdministrationOverview['peakHours'];
     dishMargins?: AdministrationOverview['dishMargins'];
     paymentBreakdown?: AdministrationOverview['paymentBreakdown'];
@@ -487,6 +499,8 @@ function AdministrationConsole({ token }: { token: string }) {
       orderHistory: AdministrationOverview['orderHistory'];
       refunds?: AdministrationOverview['refunds'];
       voids?: AdministrationOverview['voids'];
+      wasteLog?: AdministrationOverview['wasteLog'];
+      wasteByCategory?: AdministrationOverview['wasteByCategory'];
       peakHours?: AdministrationOverview['peakHours'];
       dishMargins?: AdministrationOverview['dishMargins'];
       paymentBreakdown?: AdministrationOverview['paymentBreakdown'];
@@ -596,14 +610,14 @@ function AdministrationConsole({ token }: { token: string }) {
     };
   }, [tab, consRange.fromIso, consRange.toIso, token, data]);
 
-  async function acknowledgeKitchenAlert(movementId?: string) {
+  async function acknowledgeKitchenAlert(movementId?: string, alertType: 'take' | 'waste' | 'all' = 'all') {
     setBusy(true);
     setError('');
     try {
       await apiFetch<void>('/api/administration/kitchen-alerts/acknowledge', {
         method: 'POST',
         token,
-        body: movementId ? { movementId } : {}
+        body: movementId ? { movementId } : { alertType }
       });
       await loadOverview();
     } catch (err) {
@@ -678,6 +692,53 @@ function AdministrationConsole({ token }: { token: string }) {
         </div>
       )}
 
+      {(data?.wasteAlerts?.length ?? 0) > 0 && (
+        <article className="panel-card alert-panel" style={{ marginBottom: 18, borderColor: 'rgba(244, 63, 94, 0.45)' }}>
+          <div className="catalog-head">
+            <div>
+              <p className="eyebrow">KITCHEN FOOD WASTE REPORTS</p>
+              <h2>Food waste reported by kitchen ({data!.wasteAlerts!.length} new)</h2>
+            </div>
+            <div className="inline-actions">
+              <button type="button" className="ghost-btn" onClick={() => setTab('pnl')}>
+                Open Waste Audit
+              </button>
+              <button
+                type="button"
+                className="ghost-btn"
+                disabled={busy}
+                onClick={() => void acknowledgeKitchenAlert(undefined, 'waste')}
+              >
+                Acknowledge all waste
+              </button>
+            </div>
+          </div>
+          <ul className="line-list" style={{ marginTop: 10 }}>
+            {data!.wasteAlerts!.slice(0, 6).map(w => (
+              <li key={w.id} className="line-row">
+                <span>
+                  <span className={`badge ${w.sourceType === 'dish' ? 'yellow' : 'red'}`} style={{ marginRight: 6 }}>
+                    {w.sourceType === 'dish' ? 'Cooked Dish' : 'Raw Supply'}
+                  </span>
+                  <strong>
+                    {w.quantity} {w.unit} of {w.itemName}
+                  </strong>{' '}
+                  · <span className="badge red">-{money(w.costMinor)}</span>{' '}
+                  <span className="muted small">({WASTE_CAT_LABELS[w.wasteCategory] ?? w.wasteCategory})</span>
+                  <div className="muted small">
+                    {formatDateTime(w.createdAt)} · by {w.performedBy}
+                    {w.reason ? ` — ${w.reason}` : ''}
+                  </div>
+                </span>
+                <button type="button" className="ghost-btn" disabled={busy} onClick={() => void acknowledgeKitchenAlert(w.id)}>
+                  Mark reviewed
+                </button>
+              </li>
+            ))}
+          </ul>
+        </article>
+      )}
+
       {kitchenAlerts.length > 0 && (
         <article className="panel-card alert-panel" style={{ marginBottom: 18 }}>
           <div className="catalog-head">
@@ -685,7 +746,7 @@ function AdministrationConsole({ token }: { token: string }) {
               <p className="eyebrow">KITCHEN STORAGE WITHDRAWALS</p>
               <h2>Kitchen took from stock ({kitchenAlerts.length} new)</h2>
             </div>
-            <button type="button" className="ghost-btn" disabled={busy} onClick={() => void acknowledgeKitchenAlert()}>
+            <button type="button" className="ghost-btn" disabled={busy} onClick={() => void acknowledgeKitchenAlert(undefined, 'take')}>
               Mark all seen
             </button>
           </div>
@@ -1565,6 +1626,8 @@ function AdministrationConsole({ token }: { token: string }) {
           const effectiveHistory = hasPnlFilter && pnlReport ? pnlReport.orderHistory : data.orderHistory;
           const effectiveRefunds = hasPnlFilter && pnlReport ? (pnlReport.refunds ?? []) : (data.refunds ?? []);
           const effectiveVoids = hasPnlFilter && pnlReport ? (pnlReport.voids ?? []) : (data.voids ?? []);
+          const effectiveWasteLog = hasPnlFilter && pnlReport ? (pnlReport.wasteLog ?? []) : (data.wasteLog ?? []);
+          const effectiveWasteByCat = hasPnlFilter && pnlReport ? (pnlReport.wasteByCategory ?? []) : (data.wasteByCategory ?? []);
           const effectivePeakHours = hasPnlFilter && pnlReport ? (pnlReport.peakHours ?? []) : (data.peakHours ?? []);
           const effectiveDishMargins = hasPnlFilter && pnlReport ? (pnlReport.dishMargins ?? []) : (data.dishMargins ?? []);
           const effectivePayBreakdown = hasPnlFilter && pnlReport ? (pnlReport.paymentBreakdown ?? []) : (data.paymentBreakdown ?? []);
@@ -1984,6 +2047,112 @@ function AdministrationConsole({ token }: { token: string }) {
                               <button type="button" className="ghost-btn" onClick={() => void billModal.openBill(v.sessionId)}>
                                 View bill
                               </button>
+                            </td>
+                          </tr>
+                        ))
+                      )}
+                    </tbody>
+                  </table>
+                </div>
+              </article>
+
+              <article className="panel-card">
+                <div className="catalog-head">
+                  <div>
+                    <p className="eyebrow">FOOD WASTE &amp; LOSS AUDIT</p>
+                    <h2>Cooked dish &amp; raw supply waste ({effectiveWasteLog.length})</h2>
+                  </div>
+                  {effectiveWasteLog.length > 0 && (
+                    <button
+                      type="button"
+                      className="ghost-btn"
+                      onClick={() =>
+                        downloadCsv(
+                          `dinecraft-food-waste-${toLocalYmd()}.csv`,
+                          ['ID', 'Date & Time', 'Type', 'Item', 'Qty', 'Unit', 'Reason Category', 'Loss (TRY)', 'Reported By', 'Note', 'Reviewed'],
+                          effectiveWasteLog.map(w => [
+                            w.id,
+                            w.createdAt,
+                            w.sourceType,
+                            w.itemName,
+                            w.quantity,
+                            w.unit,
+                            WASTE_CAT_LABELS[w.wasteCategory] ?? w.wasteCategory,
+                            (w.costMinor / 100).toFixed(2),
+                            w.performedBy,
+                            w.reason,
+                            w.acknowledgedAt ? 'Yes' : 'Pending'
+                          ])
+                        )
+                      }
+                    >
+                      Export Waste CSV
+                    </button>
+                  )}
+                </div>
+
+                {effectiveWasteByCat.length > 0 && (
+                  <div className="kpi-row" style={{ marginTop: 10, marginBottom: 14 }}>
+                    {effectiveWasteByCat.map(c => (
+                      <div key={c.category} className="kpi-card" style={{ padding: '10px 14px' }}>
+                        <p className="eyebrow">{(WASTE_CAT_LABELS[c.category] ?? c.category).toUpperCase()}</p>
+                        <strong style={{ fontSize: '1.05rem', color: '#ff8a80' }}>{money(c.costMinor)}</strong>
+                        <div className="muted small">{c.count} report{c.count === 1 ? '' : 's'}</div>
+                      </div>
+                    ))}
+                  </div>
+                )}
+
+                <div className="table-wrap">
+                  <table>
+                    <thead>
+                      <tr>
+                        <th>Date &amp; Time</th>
+                        <th>Type</th>
+                        <th>Item</th>
+                        <th>Qty</th>
+                        <th>Reason</th>
+                        <th>Loss</th>
+                        <th>By</th>
+                        <th>Note</th>
+                        <th>Status</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {effectiveWasteLog.length === 0 ? (
+                        <tr>
+                          <td colSpan={9} className="muted small">
+                            No food waste recorded in this period.
+                          </td>
+                        </tr>
+                      ) : (
+                        effectiveWasteLog.map(w => (
+                          <tr key={w.id}>
+                            <td style={{ whiteSpace: 'nowrap' }}>{formatDateTime(w.createdAt)}</td>
+                            <td>
+                              <span className={`badge ${w.sourceType === 'dish' ? 'yellow' : 'red'}`}>
+                                {w.sourceType === 'dish' ? 'Cooked Dish' : 'Raw Supply'}
+                              </span>
+                            </td>
+                            <td><strong>{w.itemName}</strong></td>
+                            <td>{w.quantity} {w.unit}</td>
+                            <td>{WASTE_CAT_LABELS[w.wasteCategory] ?? w.wasteCategory}</td>
+                            <td><span className="badge red">-{money(w.costMinor)}</span></td>
+                            <td>{w.performedBy}</td>
+                            <td>{w.reason || '—'}</td>
+                            <td>
+                              {w.acknowledgedAt ? (
+                                <span className="badge green">Reviewed ✓</span>
+                              ) : (
+                                <button
+                                  type="button"
+                                  className="ghost-btn"
+                                  disabled={busy}
+                                  onClick={() => void acknowledgeKitchenAlert(w.id)}
+                                >
+                                  Acknowledge
+                                </button>
+                              )}
                             </td>
                           </tr>
                         ))

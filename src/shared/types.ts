@@ -7,6 +7,27 @@ export type CraftBaseType = string;
 export type TaxonomyKind = 'menu_category' | 'craft_base' | 'addon_section' | 'product_type';
 export type DietaryTag = 'vegetarian' | 'vegan' | 'gluten_free' | 'spicy' | 'halal' | 'contains_nuts' | 'contains_dairy';
 export type CourseKind = 'immediate' | 'starter' | 'main' | 'dessert';
+export type WasteCategory = 'spoiled' | 'overcooked' | 'dropped' | 'guest_return' | 'prep_trim' | 'end_of_day' | 'other';
+
+export type WasteAuditRow = {
+  id: string;
+  sourceType: 'dish' | 'supply';
+  itemName: string;
+  unit: string;
+  quantity: number;
+  wasteCategory: WasteCategory;
+  costMinor: number;
+  reason: string;
+  performedBy: string;
+  createdAt: string;
+  acknowledgedAt: string | null;
+};
+
+export type WasteCategorySummary = {
+  category: WasteCategory;
+  count: number;
+  costMinor: number;
+};
 
 export type CategoryConfig = {
   id: number;
@@ -614,6 +635,9 @@ export type AdministrationOverview = {
   };
   refunds?: RefundAuditRow[];
   voids?: VoidAuditRow[];
+  wasteAlerts?: WasteAuditRow[];
+  wasteLog?: WasteAuditRow[];
+  wasteByCategory?: WasteCategorySummary[];
   peakHours?: PeakHourRow[];
   dishMargins?: DishMarginRow[];
   paymentBreakdown?: PaymentBreakdownRow[];

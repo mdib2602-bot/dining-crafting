@@ -1960,4 +1960,81 @@ describe('DineCraft Approved QR & Dining Session Acceptance Tests', () => {
     const pnl = (await api('/api/administration/pnl', { token: dirToken })).data;
     assert.ok(pnl.profitAndLoss.tipsMinor >= 5000, `expected tipsMinor >= 5000, got ${pnl.profitAndLoss.tipsMinor}`);
   });
+
+  test('AT-35: Kitchen food waste (dish & raw supply) alerts Administration, updates P&L waste loss, and acknowledges cleanly', async () => {
+    const kitchenToken = await login('kitchen', 'kitchen123');
+    const dirToken = await login('director', 'director123');
+
+    const overviewBefore = (await api('/api/administration/overview', { token: dirToken })).data;
+    const rawSupply = overviewBefore.inventory.find(i => (i.unit_cost_minor ?? 0) > 0 && i.storage_quantity >= 3);
+    assert.ok(rawSupply, 'expected raw supply with unit_cost_minor > 0 and stock >= 3');
+    const wasteBeforeMinor = overviewBefore.profitAndLoss.wasteCostMinor;
+
+    // 1. Kitchen reports raw supply waste (deducts from storage)
+    const supWaste = await api('/api/kitchen/waste', {
+      method: 'POST',
+      token: kitchenToken,
+      body: {
+        sourceType: 'supply',
+        itemId: rawSupply.id,
+        quantity: 1,
+        wasteCategory: 'spoiled',
+        reason: 'Bruised batch',
+        deductFromStorage: true
+      }
+    });
+    assert.equal(supWaste.status, 201);
+    assert.equal(supWaste.data.costMinor, rawSupply.unit_cost_minor);
+
+    // 2. Kitchen reports cooked dish waste
+    const dish = (await api('/api/menu')).data.find(m => !m.craft_base && m.stock >= 5 && m.price > 0);
+    assert.ok(dish);
+    const dishWaste = await api('/api/kitchen/waste', {
+      method: 'POST',
+      token: kitchenToken,
+      body: {
+        sourceType: 'dish',
+        itemId: dish.id,
+        quantity: 1,
+        wasteCategory: 'dropped',
+        reason: 'Dropped at pass',
+        deductKitchenStock: true,
+        deductRecipeSupplies: false
+      }
+    });
+    assert.equal(dishWaste.status, 201);
+    assert.ok(dishWaste.data.costMinor > 0, 'expected cooked dish waste costMinor > 0');
+
+    // 3. Kitchen sees both reports in /api/kitchen/waste
+    const kLog = (await api('/api/kitchen/waste', { token: kitchenToken })).data;
+    assert.ok(kLog.some(w => w.id === supWaste.data.id && w.sourceType === 'supply' && !w.acknowledgedAt));
+    assert.ok(kLog.some(w => w.id === dishWaste.data.id && w.sourceType === 'dish' && !w.acknowledgedAt));
+
+    // 4. Administration sees both unacknowledged waste alerts + updated wasteCostMinor & wasteByCategory
+    const overviewAfter = (await api('/api/administration/overview', { token: dirToken })).data;
+    assert.ok(overviewAfter.wasteAlerts.some(w => w.id === supWaste.data.id));
+    assert.ok(overviewAfter.wasteAlerts.some(w => w.id === dishWaste.data.id));
+    assert.ok(
+      overviewAfter.profitAndLoss.wasteCostMinor >= wasteBeforeMinor + supWaste.data.costMinor + dishWaste.data.costMinor,
+      'expected P&L wasteCostMinor to increase by both waste entries'
+    );
+    assert.ok(overviewAfter.wasteByCategory.some(c => c.category === 'spoiled' && c.costMinor > 0));
+    assert.ok(overviewAfter.wasteByCategory.some(c => c.category === 'dropped' && c.costMinor > 0));
+
+    // 5. Storage stock of raw supply decreased by 1
+    const updatedSup = overviewAfter.inventory.find(i => i.id === rawSupply.id);
+    assert.equal(updatedSup.storage_quantity, rawSupply.storage_quantity - 1);
+
+    // 6. Administration acknowledges waste alerts only
+    assert.equal((await api('/api/administration/kitchen-alerts/acknowledge', {
+      method: 'POST',
+      token: dirToken,
+      body: { alertType: 'waste' }
+    })).status, 204);
+
+    const overviewAck = (await api('/api/administration/overview', { token: dirToken })).data;
+    assert.equal(overviewAck.wasteAlerts.length, 0);
+    const kLogAfter = (await api('/api/kitchen/waste', { token: kitchenToken })).data;
+    assert.ok(kLogAfter.find(w => w.id === dishWaste.data.id)?.acknowledgedAt);
+  });
 });
