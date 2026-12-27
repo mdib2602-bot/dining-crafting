@@ -19,7 +19,6 @@ import type {
   TaxonomyKind
 } from '../../shared/types';
 import { StaffLayout } from '../staff/StaffLayout';
-import { RecipeEditor } from '../staff/RecipeEditor';
 import type { AdminTab } from '../../main';
 
 function TableQrCard({
@@ -725,7 +724,6 @@ function AdminConsole({
     const routeMap: Record<AdminTab, string> = {
       menu: '/admin/main-menu',
       craft: '/admin/craft-menu',
-      recipes: '/admin/recipes',
       showcase: '/admin/top-dishes',
       tables: '/admin/tables',
       staff: '/admin/staff'
@@ -1516,9 +1514,6 @@ function AdminConsole({
         </button>
         <button type="button" aria-pressed={tab === 'craft'} onClick={() => openAdminPage('craft')}>
           Craft Menu
-        </button>
-        <button type="button" aria-pressed={tab === 'recipes'} onClick={() => openAdminPage('recipes')}>
-          Recipes
         </button>
         <button type="button" aria-pressed={tab === 'showcase'} onClick={() => openAdminPage('showcase')}>
           Top Dishes & Pictures
@@ -3288,8 +3283,6 @@ function AdminConsole({
             </div>
           </article>
         </div>
-      ) : tab === 'recipes' ? (
-        <RecipeEditor token={token} />
       ) : tab === 'tables' ? (
         <div className="stack">
           <article className="panel-card">
@@ -3632,7 +3625,6 @@ function AdminConsole({
 const ADMIN_PAGE_TITLES: Record<AdminTab, string> = {
   menu: 'Main Menu Admin',
   craft: 'Craft Menu Admin',
-  recipes: 'Recipes & Stock Use',
   showcase: 'Top Dishes & Pictures',
   tables: 'Table QR Codes',
   staff: 'Staff Accounts'

@@ -65,8 +65,8 @@ a {
 /* ---------- Header ---------- */
 header {
   background: rgba(14, 11, 9, 0.92);
-  backdrop-filter: blur(16px);
   -webkit-backdrop-filter: blur(16px);
+  backdrop-filter: blur(16px);
   color: #f7f2e9;
   display: flex;
   flex-wrap: wrap;
@@ -238,6 +238,7 @@ h3 {
 
 .balance {
   background: rgba(5, 5, 7, 0.84);
+  -webkit-backdrop-filter: blur(10px);
   backdrop-filter: blur(10px);
   border: 1.5px solid rgba(255, 255, 255, 0.25);
   border-radius: 16px;
@@ -268,6 +269,7 @@ article,
 .cart-panel,
 .panel-card {
   background: var(--surface);
+  -webkit-backdrop-filter: blur(10px);
   backdrop-filter: blur(10px);
   border: 1px solid var(--line);
   border-radius: 20px;
@@ -504,6 +506,7 @@ button:disabled {
   letter-spacing: 0.14em;
   color: #e7cb8b;
   background: rgba(15, 12, 10, 0.82);
+  -webkit-backdrop-filter: blur(6px);
   backdrop-filter: blur(6px);
   padding: 5px 12px;
   border-radius: 99px;
@@ -512,6 +515,7 @@ button:disabled {
 
 .section-count {
   background: rgba(11, 10, 10, 0.68);
+  -webkit-backdrop-filter: blur(6px);
   backdrop-filter: blur(6px);
   border: 1px solid rgba(255, 255, 255, 0.24);
   color: #fff;
@@ -608,6 +612,7 @@ button:disabled {
   top: 12px;
   left: 12px;
   background: rgba(11, 10, 10, 0.8);
+  -webkit-backdrop-filter: blur(6px);
   backdrop-filter: blur(6px);
   color: var(--amber);
   border: 1px solid rgba(229, 175, 82, 0.4);
@@ -624,6 +629,7 @@ button:disabled {
   top: 12px;
   right: 12px;
   background: rgba(11, 10, 10, 0.78);
+  -webkit-backdrop-filter: blur(6px);
   backdrop-filter: blur(6px);
   color: #fff;
   border: 1px solid rgba(255, 255, 255, 0.2);
@@ -1349,6 +1355,7 @@ button:disabled {
   padding: 15px 20px;
   border-radius: 16px;
   background: rgba(18, 14, 11, 0.96);
+  -webkit-backdrop-filter: blur(12px);
   backdrop-filter: blur(12px);
   border: 1.5px solid rgba(201, 164, 92, 0.55);
   color: #f7f2e9;
@@ -1630,7 +1637,7 @@ th {
   padding: 14px;
   border-radius: 16px;
   border: 2px solid var(--amber);
-  width: fit-content;
+  display: inline-block;
 }
 
 /* ---------- Mobile Fit & Phone Responsiveness ---------- */
@@ -1767,7 +1774,10 @@ th {
   .subnav {
     flex-wrap: nowrap;
     overflow-x: auto;
-    scrollbar-width: none;
+  }
+
+  .subnav::-webkit-scrollbar {
+    display: none;
   }
 }
 

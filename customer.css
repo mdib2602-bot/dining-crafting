@@ -30,11 +30,6 @@
   --cx-numeral: "Fraunces", Georgia, serif;
 }
 
-body:has(.cx) {
-  background: #0f0c0a;
-  color: #fbf8f3;
-}
-
 .cx {
   position: relative;
   isolation: isolate;
@@ -196,8 +191,8 @@ body:has(.cx) {
   background: rgba(15, 12, 10, 0.88);
   border-bottom: 1px solid rgba(201, 164, 92, 0.32);
   color: #fbf8f3;
-  backdrop-filter: blur(18px);
   -webkit-backdrop-filter: blur(18px);
+  backdrop-filter: blur(18px);
 }
 
 .cx-brand {
@@ -292,8 +287,8 @@ body:has(.cx) {
   gap: 6px;
   padding: 7px;
   background: rgba(20, 16, 13, 0.92);
-  backdrop-filter: blur(20px);
   -webkit-backdrop-filter: blur(20px);
+  backdrop-filter: blur(20px);
   border: 1px solid rgba(201, 164, 92, 0.3);
   border-radius: 99px;
   box-shadow: var(--cx-shadow-lg);
@@ -376,8 +371,8 @@ body:has(.cx) {
 .cx-eyebrow-chip {
   align-self: flex-start;
   background: rgba(15, 12, 10, 0.72);
-  backdrop-filter: blur(10px);
   -webkit-backdrop-filter: blur(10px);
+  backdrop-filter: blur(10px);
   border: 1px solid rgba(201, 164, 92, 0.52);
   color: var(--cx-gold-light);
   padding: 7px 15px;
@@ -639,7 +634,6 @@ body:has(.cx) {
   overflow-x: auto;
   scroll-behavior: smooth;
   padding: 6px 4px 12px;
-  scrollbar-width: none;
 }
 
 .cx-dial-counter {
@@ -655,6 +649,7 @@ body:has(.cx) {
   display: flex;
   justify-content: center;
   touch-action: pan-y;
+  -webkit-user-select: none;
   user-select: none;
 }
 
@@ -929,10 +924,9 @@ body:has(.cx) {
   padding: 10px 22px 0;
   margin: 0 -22px 16px;
   background: rgba(15, 12, 10, 0.92);
-  backdrop-filter: blur(18px);
   -webkit-backdrop-filter: blur(18px);
+  backdrop-filter: blur(18px);
   border-bottom: 1px solid rgba(201, 164, 92, 0.22);
-  scrollbar-width: none;
 }
 
 .cx .cx-tab {
@@ -1449,8 +1443,8 @@ body:has(.cx) {
   bottom: 0;
   z-index: 60;
   background: rgba(251, 248, 243, 0.96);
-  backdrop-filter: blur(18px);
   -webkit-backdrop-filter: blur(18px);
+  backdrop-filter: blur(18px);
   color: var(--cx-ink);
   border-top: 1px solid rgba(201, 164, 92, 0.4);
   border-radius: 26px 26px 0 0;

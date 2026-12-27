@@ -1091,8 +1091,8 @@ describe('DineCraft Approved QR & Dining Session Acceptance Tests', () => {
     assert.equal(chicken.storage_quantity, 10);
     assert.equal(spice.storage_quantity, 0.1);
 
-    // Only Admin and Administration may read or edit recipes
-    assert.equal((await api('/api/recipes', { token: adminToken })).status, 200);
+    // Only Administration may read or edit recipes
+    assert.equal((await api('/api/recipes', { token: adminToken })).status, 403);
     assert.equal((await api('/api/recipes', { token: kitchenToken })).status, 403);
     assert.equal((await api('/api/recipes', { token: cashierToken })).status, 403);
     assert.equal((await api('/api/recipes')).status, 401);
@@ -1112,12 +1112,13 @@ describe('DineCraft Approved QR & Dining Session Acceptance Tests', () => {
     ])).status, 400);
     assert.equal((await putRecipe('variant', dish.id, [{ inventoryItemId: '999999', quantity: 0.1 }])).status, 404);
     assert.equal((await putRecipe('variant', 999999, [])).status, 404);
+    assert.equal((await putRecipe('variant', dish.id, [{ inventoryItemId: chicken.id, quantity: 0.1 }], adminToken)).status, 403);
     assert.equal((await putRecipe('variant', dish.id, [{ inventoryItemId: chicken.id, quantity: 0.1 }], kitchenToken)).status, 403);
 
     // Dish uses 0.15 kg per portion; a protein ingredient serving (100 g) uses 0.1 kg
     assert.equal((await putRecipe('variant', dish.id, [{ inventoryItemId: chicken.id, quantity: 0.15 }])).status, 204);
     assert.equal((await putRecipe('addon', protein.id, [{ inventoryItemId: chicken.id, quantity: 0.1 }])).status, 204);
-    const overview2 = (await api('/api/recipes', { token: adminToken })).data;
+    const overview2 = (await api('/api/recipes', { token: dirToken })).data;
     assert.equal(overview2.lines.filter(l => l.variantId === dish.id).length, 1);
     assert.equal(overview2.lines.find(l => l.addonId === protein.id).quantity, 0.1);
 

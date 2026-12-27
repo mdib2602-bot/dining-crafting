@@ -79,6 +79,7 @@ export function SessionBillModal({ bill, loading, error, onClose }: Props) {
         inset: 0,
         zIndex: 1000,
         background: 'rgba(10, 7, 5, 0.82)',
+        WebkitBackdropFilter: 'blur(6px)',
         backdropFilter: 'blur(6px)',
         display: 'flex',
         alignItems: 'center',

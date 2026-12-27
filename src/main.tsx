@@ -33,7 +33,7 @@ function matchCustomer(clean: string) {
   return { kind: 'customer' as const, tableCode, subView };
 }
 
-export type AdminTab = 'menu' | 'craft' | 'recipes' | 'showcase' | 'tables' | 'staff';
+export type AdminTab = 'menu' | 'craft' | 'showcase' | 'tables' | 'staff';
 
 function matchRoute(pathname: string) {
   const clean = pathname.replace(/\/+$/, '') || '/';
@@ -50,7 +50,6 @@ function matchRoute(pathname: string) {
   if (clean === '/cashier') return { kind: 'cashier' as const };
   if (clean === '/admin' || clean === '/admin/main-menu') return { kind: 'admin' as const, tab: 'menu' as AdminTab };
   if (clean === '/admin/craft-menu') return { kind: 'admin' as const, tab: 'craft' as AdminTab };
-  if (clean === '/admin/recipes') return { kind: 'admin' as const, tab: 'recipes' as AdminTab };
   if (clean === '/admin/top-dishes') return { kind: 'admin' as const, tab: 'showcase' as AdminTab };
   if (clean === '/admin/tables') return { kind: 'admin' as const, tab: 'tables' as AdminTab };
   if (clean === '/admin/staff') return { kind: 'admin' as const, tab: 'staff' as AdminTab };

@@ -487,7 +487,7 @@ function invalidateCatalogCache() {
   catalogCache.addons = null;
   catalogCache.customerConfig = null;
   for (const pending of catalogCache.inflight.values()) {
-    pending._invalidate?.();
+    pending.invalidate();
   }
   catalogCache.inflight.clear();
 }
@@ -498,10 +498,16 @@ async function fetchCatalogCached(key, loader) {
   }
   const existing = catalogCache.inflight.get(key);
   if (existing) {
-    return { data: await existing, hit: false };
+    return { data: await existing.promise, hit: false };
   }
   let invalidated = false;
-  const run = Promise.resolve()
+  const entry = {
+    promise: /** @type {Promise<any>} */ (Promise.resolve()),
+    invalidate() {
+      invalidated = true;
+    }
+  };
+  entry.promise = Promise.resolve()
     .then(loader)
     .then(result => {
       if (!invalidated) {
@@ -510,15 +516,12 @@ async function fetchCatalogCached(key, loader) {
       return result;
     })
     .finally(() => {
-      if (catalogCache.inflight.get(key) === run) {
+      if (catalogCache.inflight.get(key) === entry) {
         catalogCache.inflight.delete(key);
       }
     });
-  run._invalidate = () => {
-    invalidated = true;
-  };
-  catalogCache.inflight.set(key, run);
-  return { data: await run, hit: false };
+  catalogCache.inflight.set(key, entry);
+  return { data: await entry.promise, hit: false };
 }
 
 function isValidImageUrl(value) {
@@ -2479,15 +2482,13 @@ app.post('/api/admin/menu', requireRole('admin'), async (req, res) => {
     ? itemKey.trim().toLowerCase().replace(/[^a-z0-9-]+/g, '-')
     : name.trim().toLowerCase().replace(/[^a-z0-9]+/g, '-');
 
-  let createdVariant = null;
-  await transaction(async client => {
+  const createdVariant = await transaction(async client => {
     const { rows: [variant] } = await client.query(
       `INSERT INTO menu_variants(item_key, category, name, description, size, price, calories, protein_g, fiber_g, minutes, capacity, stock, meal_role, craft_base, sort_order)
        VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, COALESCE((SELECT MAX(sort_order) FROM menu_variants), 0) + 1)
        RETURNING *`,
       [slugKey, category, name.trim(), String(description ?? '').trim(), size.trim(), price, calories, proteinG, fiberG, minutes, capacity, stock, mealRole, cleanCraftBase]
     );
-    createdVariant = variant;
     const { rows: [inv] } = await client.query(
       `INSERT INTO inventory_items(name, sku, unit, storage_quantity, reorder_level, variant_id)
        VALUES ($1, $2, 'portions', 40, 10, $3)
@@ -2499,6 +2500,7 @@ app.post('/api/admin/menu', requireRole('admin'), async (req, res) => {
        VALUES ($1, $2, 'restock', 40, $3, 'New menu variant added', $4)`,
       [inv.id, variant.id, stock, req.staff.username]
     );
+    return variant;
   });
 
   if (typeof imageUrl === 'string' && imageUrl.trim() && createdVariant) {
@@ -3776,7 +3778,7 @@ app.patch('/api/administration/reviews/:id', requireRole('administration'), asyn
 
 /* ---------------- Recipes: raw supply usage per dish / ingredient ---------------- */
 
-const RECIPE_ROLES = ['admin', 'administration'];
+const RECIPE_ROLES = ['administration'];
 
 function round3(value) {
   return Math.round(value * 1000) / 1000;
