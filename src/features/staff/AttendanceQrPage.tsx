@@ -2,6 +2,7 @@ import { useEffect, useState } from 'react';
 import type { FormEvent } from 'react';
 import { apiFetch } from '../../shared/api';
 import { formatDateTime } from '../../shared/format';
+import { useLang } from '../../shared/i18n';
 
 type QrMeta = {
   valid: boolean;
@@ -20,6 +21,7 @@ type ScanResult = {
 };
 
 export function AttendanceQrPage({ token }: { token: string }) {
+  const [lang, setLang] = useLang();
   const [meta, setMeta] = useState<QrMeta | null>(null);
   const [expiredError, setExpiredError] = useState('');
   const [username, setUsername] = useState('');
@@ -70,7 +72,17 @@ export function AttendanceQrPage({ token }: { token: string }) {
   return (
     <div className="staff-shell" style={{ minHeight: '100vh', display: 'flex', alignItems: 'center', justifyContent: 'center', padding: 20 }}>
       <article className="panel-card" style={{ width: 'min(460px, 100%)' }}>
-        <p className="eyebrow">DINECRAFT · STAFF ATTENDANCE</p>
+        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 10 }}>
+          <p className="eyebrow">DINECRAFT · STAFF ATTENDANCE</p>
+          <button
+            type="button"
+            className="ghost-btn"
+            style={{ padding: '4px 10px', fontSize: 12, fontWeight: 700 }}
+            onClick={() => setLang(lang === 'en' ? 'tr' : 'en')}
+          >
+            {lang === 'en' ? 'EN | TR' : 'TR | EN'}
+          </button>
+        </div>
         <h1>Shift Check-In / Out</h1>
         <p className="muted small" style={{ marginBottom: 14 }}>
           {clockText}

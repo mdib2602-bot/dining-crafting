@@ -3,6 +3,7 @@ import QRCode from 'qrcode';
 import { io } from 'socket.io-client';
 import { apiFetch } from '../../shared/api';
 import { formatDateTime } from '../../shared/format';
+import { useLang } from '../../shared/i18n';
 
 type IpadState = {
   label: string;
@@ -13,6 +14,7 @@ type IpadState = {
 };
 
 export function TableIpadPage({ tableSlug, onNavigate }: { tableSlug: string; onNavigate?: (path: string) => void }) {
+  const [lang, setLang] = useLang();
   const [state, setState] = useState<IpadState | null>(null);
   const [svg, setSvg] = useState('');
   const [error, setError] = useState('');
@@ -78,6 +80,15 @@ export function TableIpadPage({ tableSlug, onNavigate }: { tableSlug: string; on
           Dine<span>Craft</span>
         </span>
         <div className="cx-topbar-right">
+          <button
+            type="button"
+            className="cx-table-pill"
+            aria-label="Switch language EN / TR"
+            onClick={() => setLang(lang === 'en' ? 'tr' : 'en')}
+            style={{ cursor: 'pointer', fontWeight: 700 }}
+          >
+            {lang === 'en' ? 'EN | TR' : 'TR | EN'}
+          </button>
           <span className="cx-table-pill">{state?.label ?? tableSlug.toUpperCase()}</span>
         </div>
       </div>

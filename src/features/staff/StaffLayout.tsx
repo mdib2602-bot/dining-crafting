@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react';
 import type { FormEvent, ReactNode } from 'react';
 import { apiFetch, getStoredStaffToken, setStoredStaffToken } from '../../shared/api';
+import { useLang } from '../../shared/i18n';
 import type { StaffRole, StaffUser } from '../../shared/types';
 
 type Props = {
@@ -19,6 +20,7 @@ const ROLE_LABELS: Record<StaffRole, string> = {
 };
 
 export function StaffLayout({ requiredRole, title, subtitle, onNavigate, children }: Props) {
+  const [lang, setLang] = useLang();
   const [token, setToken] = useState<string>(() => getStoredStaffToken());
   const [user, setUser] = useState<StaffUser | null>(null);
   const [checking, setChecking] = useState<boolean>(() => Boolean(getStoredStaffToken()));
@@ -127,6 +129,15 @@ export function StaffLayout({ requiredRole, title, subtitle, onNavigate, childre
           Dine<span>Craft</span>
         </a>
         <div className="staff-user-pill">
+          <button
+            type="button"
+            className="ghost-light-btn"
+            aria-label="Switch language EN / TR"
+            onClick={() => setLang(lang === 'en' ? 'tr' : 'en')}
+            style={{ fontWeight: 700, padding: '4px 9px' }}
+          >
+            {lang === 'en' ? 'EN | TR' : 'TR | EN'}
+          </button>
           <span>{ROLE_LABELS[requiredRole]}</span>
           {user && (
             <>

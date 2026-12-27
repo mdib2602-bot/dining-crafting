@@ -607,3 +607,162 @@ export async function ensureDietaryTagsSeeded(db) {
     "INSERT INTO app_settings(key, value) VALUES ('seeded_dietary_v1', 'true'::jsonb) ON CONFLICT (key) DO NOTHING"
   );
 }
+
+const EXACT_TR_DISH_NAMES = {
+  'wood-fired margherita': 'Odun Ateşinde Margherita',
+  'pepperoni pizza': 'Pepperoni Pizza',
+  'grilled chicken sandwich': 'Izgara Tavuklu Sandviç',
+  'smoked beef brisket melt': 'Tütsülenmiş Dana Döş Sandviç',
+  'crispy fries': 'Çıtır Patates Kızartması',
+  'garden herb salad': 'Taze Otlu Bahçe Salatası',
+  'mint lemonade': 'Naneli Limonata',
+  'iced peach tea': 'Soğuk Şeftalili Çay',
+  'halloumi bites': 'Izgara Hellim Lokmaları',
+  'garlic focaccia': 'Sarımsaklı Focaccia',
+  'coca-cola classic': 'Coca-Cola Klasik',
+  'coca-cola zero sugar': 'Coca-Cola Şekersiz',
+  'sprite lemon-lime': 'Sprite Limon-Limet',
+  'fanta orange': 'Fanta Portakal',
+  'uludag premium gazoz': 'Uludağ Premium Gazoz',
+  'artisan craft wrap': 'El Yapımı Özel Dürüm',
+  'artisan craft burger': 'El Yapımı Özel Burger',
+  'artisan craft shawarma': 'El Yapımı Şavurma',
+  'artisan craft pasta': 'El Yapımı Özel Makarna',
+  'artisan craft pizza': 'El Yapımı Özel Pizza',
+  'artisan craft plate': 'El Yapımı Özel Tabak'
+};
+
+const TR_TERM_MAP = [
+  ['wood-fired', 'Odun Ateşinde'],
+  ['charcoal-grilled', 'Kömürde Izgara'],
+  ['char-grilled', 'Izgara'],
+  ['slow-roasted', 'Fırında Ağır Pişmiş'],
+  ['slow-braised', 'Ağır Pişmiş'],
+  ['pan-seared', 'Tavada Mühürlenmiş'],
+  ['butter-poached', 'Tereyağlı'],
+  ['herb-crusted', 'Ot Kaplı'],
+  ['hand-tossed', 'El Açması'],
+  ['stone-baked', 'Taş Fırın'],
+  ['house-made', 'Ev Yapımı'],
+  ['grilled', 'Izgara'],
+  ['roasted', 'Fırınlanmış'],
+  ['smoked', 'Tütsülenmiş'],
+  ['crispy', 'Çıtır'],
+  ['spicy', 'Acılı'],
+  ['creamy', 'Kremalı'],
+  ['truffle', 'Trüflü'],
+  ['classic', 'Klasik'],
+  ['fresh', 'Taze'],
+  ['warm', 'Ilık'],
+  ['iced', 'Soğuk'],
+  ['chilled', 'Soğuk'],
+  ['sparkling', 'Maden'],
+  ['chicken', 'Tavuk'],
+  ['beef', 'Dana'],
+  ['lamb', 'Kuzu'],
+  ['turkey', 'Hindi'],
+  ['duck', 'Ördek'],
+  ['seabass', 'Levrek'],
+  ['sea bass', 'Levrek'],
+  ['salmon', 'Somon'],
+  ['shrimp', 'Karides'],
+  ['prawn', 'Karides'],
+  ['prawns', 'Karides'],
+  ['octopus', 'Ahtapot'],
+  ['calamari', 'Kalamar'],
+  ['tuna', 'Ton Balıklı'],
+  ['steak', 'Biftek'],
+  ['ribeye', 'Antrikot'],
+  ['tenderloin', 'Bonfile'],
+  ['brisket', 'Dana Döş'],
+  ['shawarma', 'Şavurma'],
+  ['kebab', 'Kebap'],
+  ['kofte', 'Köfte'],
+  ['meatballs', 'Köfte'],
+  ['sandwich', 'Sandviç'],
+  ['wrap', 'Dürüm'],
+  ['burger', 'Burger'],
+  ['salad', 'Salata'],
+  ['soup', 'Çorba'],
+  ['pasta', 'Makarna'],
+  ['noodles', 'Noodle'],
+  ['rice', 'Pilav'],
+  ['fries', 'Patates Kızartması'],
+  ['potato', 'Patates'],
+  ['potatoes', 'Patates'],
+  ['mushroom', 'Mantarlı'],
+  ['mushrooms', 'Mantarlı'],
+  ['garlic', 'Sarımsaklı'],
+  ['cheese', 'Peynirli'],
+  ['halloumi', 'Hellim'],
+  ['mozzarella', 'Mozzarella'],
+  ['cheddar', 'Cheddar'],
+  ['parmesan', 'Parmesan'],
+  ['feta', 'Beyaz Peynir'],
+  ['pistachio', 'Antep Fıstıklı'],
+  ['walnut', 'Cevizli'],
+  ['hazelnut', 'Fındıklı'],
+  ['almond', 'Bademli'],
+  ['lemonade', 'Limonata'],
+  ['iced tea', 'Soğuk Çay'],
+  ['tea', 'Çay'],
+  ['coffee', 'Kahve'],
+  ['water', 'Su'],
+  ['juice', 'Meyve Suyu'],
+  ['orange', 'Portakallı'],
+  ['peach', 'Şeftalili'],
+  ['lemon', 'Limonlu'],
+  ['mint', 'Naneli'],
+  ['apple', 'Elmalı'],
+  ['pomegranate', 'Narlı'],
+  ['strawberry', 'Çilekli'],
+  ['chocolate', 'Çikolatalı'],
+  ['vanilla', 'Vanilyalı'],
+  ['caramel', 'Karamelli'],
+  ['honey', 'Ballı'],
+  ['plate', 'Tabak'],
+  ['bowl', 'Kase'],
+  ['base', 'Tabanı'],
+  ['bites', 'Lokmaları'],
+  ['strips', 'Şeritleri'],
+  ['skewer', 'Şiş'],
+  ['skewers', 'Şiş'],
+  ['platter', 'Tabağı'],
+  ['bread', 'Ekmeği'],
+  ['butter', 'Tereyağlı'],
+  ['cream', 'Kremalı'],
+  ['with', 'ile'],
+  ['and', 've']
+];
+
+function autoTranslateDishNameTr(name) {
+  const key = String(name ?? '').trim().toLowerCase();
+  if (!key) return '';
+  if (EXACT_TR_DISH_NAMES[key]) return EXACT_TR_DISH_NAMES[key];
+  let out = String(name);
+  for (const [en, tr] of TR_TERM_MAP) {
+    const escaped = en.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    out = out.replace(new RegExp(`\\b${escaped}\\b`, 'gi'), tr);
+  }
+  return out;
+}
+
+export async function ensureTurkishCatalogSeeded(db) {
+  const { rowCount } = await db.query(
+    "SELECT 1 FROM app_settings WHERE key = 'seeded_tr_catalog_v1'"
+  );
+  if (rowCount > 0) return;
+
+  const { rows } = await db.query(
+    "SELECT id, name FROM menu_variants WHERE deleted_at IS NULL AND COALESCE(name_tr, '') = ''"
+  );
+  for (const row of rows) {
+    const tr = autoTranslateDishNameTr(row.name);
+    if (tr && tr !== row.name) {
+      await db.query('UPDATE menu_variants SET name_tr = $2 WHERE id = $1', [row.id, tr]);
+    }
+  }
+  await db.query(
+    "INSERT INTO app_settings(key, value) VALUES ('seeded_tr_catalog_v1', 'true'::jsonb) ON CONFLICT (key) DO NOTHING"
+  );
+}

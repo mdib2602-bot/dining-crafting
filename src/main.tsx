@@ -2,6 +2,7 @@ import { lazy, Suspense, useEffect, useState } from 'react';
 import { createRoot } from 'react-dom/client';
 import '../style.css';
 import '../customer.css';
+import { LanguageBridge } from './shared/i18n';
 
 const AdminPage = lazy(() => import('./features/admin/AdminPage').then(m => ({ default: m.AdminPage })));
 const AdministrationPage = lazy(() => import('./features/administration/AdministrationPage').then(m => ({ default: m.AdministrationPage })));
@@ -135,7 +136,12 @@ function RouterApp() {
     );
   })();
 
-  return <Suspense fallback={<RouteFallback />}>{view}</Suspense>;
+  return (
+    <>
+      <LanguageBridge />
+      <Suspense fallback={<RouteFallback />}>{view}</Suspense>
+    </>
+  );
 }
 
 createRoot(document.getElementById('root')!).render(<RouterApp />);

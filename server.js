@@ -9,7 +9,7 @@ import { gzip } from 'node:zlib';
 import { PGlite } from '@electric-sql/pglite';
 import pg from 'pg';
 import { Server } from 'socket.io';
-import { ensureDietaryTagsSeeded, ensureIstanbulCatalogSeeded, ensureSupplyCostsSeeded } from './catalog-seed.js';
+import { ensureDietaryTagsSeeded, ensureIstanbulCatalogSeeded, ensureSupplyCostsSeeded, ensureTurkishCatalogSeeded } from './catalog-seed.js';
 
 const { DATABASE_URL, STAFF_KEY } = process.env;
 if (!DATABASE_URL || !STAFF_KEY) {
@@ -365,6 +365,7 @@ function createDatabase(connectionString) {
         await ensureIstanbulCatalogSeeded(pool);
         await ensureSupplyCostsSeeded(pool);
         await ensureDietaryTagsSeeded(pool);
+        await ensureTurkishCatalogSeeded(pool);
       },
       query: (sql, params) => pool.query(sql, params),
       connect: () => pool.connect()
@@ -503,6 +504,7 @@ function createDatabase(connectionString) {
     await ensureIstanbulCatalogSeeded({ query });
     await ensureSupplyCostsSeeded({ query });
     await ensureDietaryTagsSeeded({ query });
+    await ensureTurkishCatalogSeeded({ query });
   }
 
   return { init, query, connect };

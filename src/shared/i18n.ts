@@ -146,3 +146,106 @@ export function localizeVariantDesc(v: Pick<MenuVariant, 'description' | 'descri
   if (lang === 'tr' && v.description_tr && v.description_tr.trim()) return v.description_tr;
   return v.description;
 }
+
+const SKIP_TAGS = new Set(['CODE', 'PRE', 'SCRIPT', 'STYLE', 'TEXTAREA']);
+const origTextMap = new WeakMap<Text, string>();
+const writtenTrMap = new WeakMap<Text, string>();
+const origPlaceholderMap = new WeakMap<HTMLElement, string>();
+const origTitleMap = new WeakMap<HTMLElement, string>();
+
+export function LanguageBridge() {
+  const [lang] = useLang();
+
+  useEffect(() => {
+    document.documentElement.lang = lang;
+    const root = document.getElementById('root');
+    if (!root) return;
+
+    if (lang === 'en') {
+      const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
+      let node = walker.nextNode();
+      while (node) {
+        const textNode = node as Text;
+        const orig = origTextMap.get(textNode);
+        if (orig !== undefined && textNode.nodeValue !== orig) {
+          textNode.nodeValue = orig;
+        }
+        node = walker.nextNode();
+      }
+      root.querySelectorAll<HTMLElement>('[placeholder],[title]').forEach(el => {
+        const op = origPlaceholderMap.get(el);
+        if (op !== undefined) el.setAttribute('placeholder', op);
+        const ot = origTitleMap.get(el);
+        if (ot !== undefined) el.setAttribute('title', ot);
+      });
+      return;
+    }
+
+    let cancelled = false;
+    let observer: MutationObserver | null = null;
+    let rafId = 0;
+
+    void import('./trDictionary').then(({ translateTextToTr }) => {
+      if (cancelled) return;
+
+      const applyTrToSubtree = (container: Node) => {
+        const walker = document.createTreeWalker(container, NodeFilter.SHOW_TEXT);
+        let node = walker.nextNode();
+        while (node) {
+          const textNode = node as Text;
+          const parentTag = textNode.parentElement?.tagName;
+          if (!parentTag || !SKIP_TAGS.has(parentTag)) {
+            const cur = textNode.nodeValue ?? '';
+            const lastWritten = writtenTrMap.get(textNode);
+            if (cur !== lastWritten) {
+              origTextMap.set(textNode, cur);
+              const next = translateTextToTr(cur);
+              if (next !== cur) {
+                writtenTrMap.set(textNode, next);
+                textNode.nodeValue = next;
+              }
+            }
+          }
+          node = walker.nextNode();
+        }
+        if (container instanceof HTMLElement) {
+          container.querySelectorAll<HTMLElement>('[placeholder],[title]').forEach(el => {
+            const ph = el.getAttribute('placeholder');
+            if (ph) {
+              const origPh = origPlaceholderMap.get(el) ?? ph;
+              if (!origPlaceholderMap.has(el)) origPlaceholderMap.set(el, ph);
+              const trPh = translateTextToTr(origPh);
+              if (trPh !== ph) el.setAttribute('placeholder', trPh);
+            }
+            const ttl = el.getAttribute('title');
+            if (ttl) {
+              const origTtl = origTitleMap.get(el) ?? ttl;
+              if (!origTitleMap.has(el)) origTitleMap.set(el, ttl);
+              const trTtl = translateTextToTr(origTtl);
+              if (trTtl !== ttl) el.setAttribute('title', trTtl);
+            }
+          });
+        }
+      };
+
+      applyTrToSubtree(root);
+
+      observer = new MutationObserver(() => {
+        if (rafId) return;
+        rafId = window.requestAnimationFrame(() => {
+          rafId = 0;
+          if (!cancelled) applyTrToSubtree(root);
+        });
+      });
+      observer.observe(root, { childList: true, subtree: true, characterData: true });
+    });
+
+    return () => {
+      cancelled = true;
+      if (rafId) window.cancelAnimationFrame(rafId);
+      observer?.disconnect();
+    };
+  }, [lang]);
+
+  return null;
+}

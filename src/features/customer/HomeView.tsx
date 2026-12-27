@@ -1,5 +1,6 @@
 import { useRef, useState } from 'react';
 import { backgroundStyle, money, resolveItemImage } from '../../shared/format';
+import { localizeVariantDesc, localizeVariantName, useLang } from '../../shared/i18n';
 import type { MenuImages } from '../../shared/types';
 import { Icon } from './CxIcons';
 import { CATEGORY_META, POPULAR_KEYS, type CategoryMeta, type Dish } from './dishes';
@@ -16,6 +17,7 @@ type Props = {
 };
 
 export function HomeView({ tableLabel, images, dishes, categoryMeta = CATEGORY_META, topDishKeys, hasSession, billTotalMinor, go }: Props) {
+  const [lang] = useLang();
   const popular =
     topDishKeys && topDishKeys.length > 0
       ? topDishKeys
@@ -164,8 +166,8 @@ export function HomeView({ tableLabel, images, dishes, categoryMeta = CATEGORY_M
                 style={backgroundStyle(resolveItemImage(images, activeDish.variants[0]))}
               />
               <span className="cx-single-hint">Tap or swipe card to switch</span>
-              <strong>{activeDish.name}</strong>
-              <span className="cx-muted small">{activeDish.description}</span>
+              <strong>{localizeVariantName(activeDish.variants[0], lang)}</strong>
+              <span className="cx-muted small">{localizeVariantDesc(activeDish.variants[0], lang)}</span>
               <span className="cx-pop-meta">
                 <span>{money(activeDish.variants[0].price)}</span>
                 <button

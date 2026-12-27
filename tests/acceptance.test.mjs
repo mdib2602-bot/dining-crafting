@@ -2037,4 +2037,37 @@ describe('DineCraft Approved QR & Dining Session Acceptance Tests', () => {
     const kLogAfter = (await api('/api/kitchen/waste', { token: kitchenToken })).data;
     assert.ok(kLogAfter.find(w => w.id === dishWaste.data.id)?.acknowledgedAt);
   });
+
+  test('AT-36: Project-wide EN/TR translation dictionary and seeded Turkish dish names', async () => {
+    const { translateTextToTr } = await import('../src/shared/trDictionary.ts');
+
+    // 1. Seeded Turkish dish names exist in GET /api/menu
+    const menu = (await api('/api/menu')).data;
+    assert.ok(
+      menu.some(m => typeof m.name_tr === 'string' && m.name_tr.trim().length > 0 && m.name_tr !== m.name),
+      'expected seeded Turkish name_tr values on menu catalog'
+    );
+
+    // 2. Exact phrase translations across all 5 views
+    assert.equal(translateTextToTr('Craft Your Meal'), 'Kendi Tabağını Oluştur');
+    assert.equal(translateTextToTr('Kitchen queue'), 'Mutfak kuyruğu');
+    assert.equal(translateTextToTr('Food Waste'), 'Gıda İsrafı');
+    assert.equal(translateTextToTr('Close Session'), 'Oturumu Kapat');
+    assert.equal(translateTextToTr('Main Menu'), 'Ana Menü');
+    assert.equal(translateTextToTr('Operations & Administration'), 'Operasyon ve Yönetim');
+    assert.equal(translateTextToTr('Sign out'), 'Çıkış yap');
+    assert.equal(translateTextToTr('Clock In / Clock Out'), 'Giriş Yap / Çıkış Yap');
+
+    // 3. Dynamic regex pattern translations
+    assert.equal(translateTextToTr('Order #12'), 'Sipariş #12');
+    assert.equal(translateTextToTr('Session #7'), 'Oturum #7');
+    assert.equal(translateTextToTr('Table 04'), 'Masa 04');
+    assert.equal(translateTextToTr('Orders Queue (3)'), 'Sipariş Kuyruğu (3)');
+    assert.equal(translateTextToTr('Showing 5 of 12 sessions'), '12 kayıttan 5 tanesi gösteriliyor');
+
+    // 4. Preservation guards (brand, prices, SKUs)
+    assert.equal(translateTextToTr('DineCraft'), 'DineCraft');
+    assert.equal(translateTextToTr('TRY 250.00'), 'TRY 250.00');
+    assert.equal(translateTextToTr('RAW-CHK-01'), 'RAW-CHK-01');
+  });
 });
