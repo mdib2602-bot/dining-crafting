@@ -128,26 +128,34 @@ export function MenuView({ dishes, images, categoryMeta = CATEGORY_META, topDish
   }, [categorySlug, activeMeta]);
 
   useEffect(() => {
+    let rafId = 0;
     const onScroll = () => {
       if (Date.now() < manualScrollUntilRef.current) return;
-      const offset = 165;
-      let current = activeMeta[0].slug;
-      for (const cat of activeMeta) {
-        const el = sectionRefs.current[cat.slug];
-        if (!el) continue;
-        if (el.getBoundingClientRect().top <= offset) {
-          current = cat.slug;
+      if (rafId) return;
+      rafId = window.requestAnimationFrame(() => {
+        rafId = 0;
+        const offset = 165;
+        let current = activeMeta[0].slug;
+        for (const cat of activeMeta) {
+          const el = sectionRefs.current[cat.slug];
+          if (!el) continue;
+          if (el.getBoundingClientRect().top <= offset) {
+            current = cat.slug;
+          }
         }
-      }
-      setActiveSlug(prev => {
-        if (prev !== current) {
-          tabRefs.current[current]?.scrollIntoView({ behavior: 'smooth', inline: 'center', block: 'nearest' });
-        }
-        return current;
+        setActiveSlug(prev => {
+          if (prev !== current) {
+            tabRefs.current[current]?.scrollIntoView({ behavior: 'smooth', inline: 'center', block: 'nearest' });
+          }
+          return current;
+        });
       });
     };
     window.addEventListener('scroll', onScroll, { passive: true });
-    return () => window.removeEventListener('scroll', onScroll);
+    return () => {
+      window.removeEventListener('scroll', onScroll);
+      if (rafId) window.cancelAnimationFrame(rafId);
+    };
   }, [activeMeta]);
 
   const sections = activeMeta;

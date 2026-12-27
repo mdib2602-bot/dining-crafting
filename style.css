@@ -11,7 +11,7 @@
   background: #0e0b09;
   font-size: 16px;
   --canvas: #0e0b09;
-  --surface: rgba(22, 18, 15, 0.94);
+  --surface: rgba(22, 18, 15, 0.97);
   --surface-soft: #201a16;
   --brand: #c9a45c;
   --brand-deep: #14100d;
@@ -42,14 +42,23 @@ html {
 body {
   margin: 0;
   min-height: 100vh;
-  background:
-    radial-gradient(ellipse at 50% 0%, rgba(201, 164, 92, 0.1), transparent 55%),
-    linear-gradient(180deg, rgba(14, 11, 9, 0.86) 0%, rgba(14, 11, 9, 0.94) 48%, rgba(11, 8, 6, 0.98) 100%),
-    url('/hero-craft.jpg') center top / cover fixed no-repeat;
   background-color: #0e0b09;
   color: var(--ink);
   overflow-x: hidden;
   -webkit-tap-highlight-color: transparent;
+}
+
+body::before {
+  content: "";
+  position: fixed;
+  inset: 0;
+  z-index: -1;
+  pointer-events: none;
+  transform: translateZ(0);
+  background:
+    radial-gradient(ellipse at 50% 0%, rgba(201, 164, 92, 0.1), transparent 55%),
+    linear-gradient(180deg, rgba(14, 11, 9, 0.86) 0%, rgba(14, 11, 9, 0.94) 48%, rgba(11, 8, 6, 0.98) 100%),
+    url('/hero-craft.jpg') center top / cover no-repeat;
 }
 
 img,
@@ -64,9 +73,7 @@ a {
 
 /* ---------- Header ---------- */
 header {
-  background: rgba(14, 11, 9, 0.92);
-  -webkit-backdrop-filter: blur(16px);
-  backdrop-filter: blur(16px);
+  background: rgba(14, 11, 9, 0.97);
   color: #f7f2e9;
   display: flex;
   flex-wrap: wrap;
@@ -237,9 +244,7 @@ h3 {
 }
 
 .balance {
-  background: rgba(5, 5, 7, 0.84);
-  -webkit-backdrop-filter: blur(10px);
-  backdrop-filter: blur(10px);
+  background: rgba(5, 5, 7, 0.92);
   border: 1.5px solid rgba(255, 255, 255, 0.25);
   border-radius: 16px;
   padding: 14px 20px;
@@ -269,12 +274,11 @@ article,
 .cart-panel,
 .panel-card {
   background: var(--surface);
-  -webkit-backdrop-filter: blur(10px);
-  backdrop-filter: blur(10px);
   border: 1px solid var(--line);
   border-radius: 20px;
   padding: 22px;
   box-shadow: var(--shadow-sm);
+  contain: layout style;
 }
 
 .status-card,
@@ -505,18 +509,14 @@ button:disabled {
   font-weight: 700;
   letter-spacing: 0.14em;
   color: #e7cb8b;
-  background: rgba(15, 12, 10, 0.82);
-  -webkit-backdrop-filter: blur(6px);
-  backdrop-filter: blur(6px);
+  background: rgba(15, 12, 10, 0.88);
   padding: 5px 12px;
   border-radius: 99px;
   border: 1px solid rgba(201, 164, 92, 0.48);
 }
 
 .section-count {
-  background: rgba(11, 10, 10, 0.68);
-  -webkit-backdrop-filter: blur(6px);
-  backdrop-filter: blur(6px);
+  background: rgba(11, 10, 10, 0.84);
   border: 1px solid rgba(255, 255, 255, 0.24);
   color: #fff;
   padding: 4px 10px;
@@ -611,9 +611,7 @@ button:disabled {
   position: absolute;
   top: 12px;
   left: 12px;
-  background: rgba(11, 10, 10, 0.8);
-  -webkit-backdrop-filter: blur(6px);
-  backdrop-filter: blur(6px);
+  background: rgba(11, 10, 10, 0.88);
   color: var(--amber);
   border: 1px solid rgba(229, 175, 82, 0.4);
   border-radius: 99px;
@@ -628,9 +626,7 @@ button:disabled {
   position: absolute;
   top: 12px;
   right: 12px;
-  background: rgba(11, 10, 10, 0.78);
-  -webkit-backdrop-filter: blur(6px);
-  backdrop-filter: blur(6px);
+  background: rgba(11, 10, 10, 0.86);
   color: #fff;
   border: 1px solid rgba(255, 255, 255, 0.2);
   border-radius: 99px;
@@ -1354,9 +1350,7 @@ button:disabled {
   margin-top: 22px;
   padding: 15px 20px;
   border-radius: 16px;
-  background: rgba(18, 14, 11, 0.96);
-  -webkit-backdrop-filter: blur(12px);
-  backdrop-filter: blur(12px);
+  background: rgba(18, 14, 11, 0.97);
   border: 1.5px solid rgba(201, 164, 92, 0.55);
   color: #f7f2e9;
   display: flex;

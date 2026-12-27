@@ -55,10 +55,15 @@ function KitchenConsole({ token }: { token: string }) {
     };
   }, [token, loadOrders]);
 
+  const hasActiveKitchenTimer =
+    tab === 'queue' && orders.some(o => o.started_at && !o.ready_at);
+
   useEffect(() => {
-    const timer = setInterval(() => setNow(Date.now()), 250);
+    if (!hasActiveKitchenTimer) return;
+    setNow(Date.now());
+    const timer = setInterval(() => setNow(Date.now()), 1000);
     return () => clearInterval(timer);
-  }, []);
+  }, [hasActiveKitchenTimer]);
 
   async function trigger(orderId: string, action: 'start' | 'ready') {
     setBusyId(orderId);

@@ -160,10 +160,15 @@ export function CustomerPage({ tableCode, subView, onNavigate }: Props) {
     };
   }, [tableCode, loadData, markQrExpired]);
 
+  const hasActiveCookingOrder =
+    subView.kind === 'orders' && Boolean(table?.orders.some(o => o.started_at && !o.ready_at));
+
   useEffect(() => {
+    if (!hasActiveCookingOrder) return;
+    setNow(Date.now());
     const timer = setInterval(() => setNow(Date.now()), 1000);
     return () => clearInterval(timer);
-  }, []);
+  }, [hasActiveCookingOrder]);
 
   useEffect(() => {
     if (subView.kind !== 'orders') setJustConfirmed(false);
