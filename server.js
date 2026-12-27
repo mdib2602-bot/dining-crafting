@@ -48,6 +48,7 @@ const SCHEMA_COLUMNS_SQL = `
   ALTER TABLE order_items ADD COLUMN IF NOT EXISTS void_reason text NOT NULL DEFAULT '';
   ALTER TABLE payments ADD COLUMN IF NOT EXISTS tip_minor bigint NOT NULL DEFAULT 0;
   ALTER TABLE menu_addons ADD COLUMN IF NOT EXISTS section text NOT NULL DEFAULT 'extra';
+  ALTER TABLE menu_addons ADD COLUMN IF NOT EXISTS unit_cost_minor integer NOT NULL DEFAULT 0;
   ALTER TABLE menu_addons ADD COLUMN IF NOT EXISTS minutes integer NOT NULL DEFAULT 0;
   ALTER TABLE menu_addons ADD COLUMN IF NOT EXISTS craft_bases text[] NOT NULL DEFAULT '{}';
   ALTER TABLE menu_addons ADD COLUMN IF NOT EXISTS sort_order integer NOT NULL DEFAULT 0;
