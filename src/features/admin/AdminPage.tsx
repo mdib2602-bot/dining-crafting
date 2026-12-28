@@ -3772,6 +3772,16 @@ function AdminConsole({
                 <h2>Top Dishes ({topKeysDraft.length} selected)</h2>
               </div>
               <div className="inline-actions">
+                {topKeysDraft.length > 10 && (
+                  <button
+                    type="button"
+                    className="ghost-btn"
+                    disabled={busy}
+                    onClick={() => void saveTopDishes(topKeysDraft.slice(0, 10), 'Trimmed Top Dishes to the top 10.')}
+                  >
+                    Reset to Top 10
+                  </button>
+                )}
                 <button type="button" className="ghost-btn" disabled={busy} onClick={() => void syncTopOrderedDishes()}>
                   Sync Top Ordered
                 </button>
@@ -3780,6 +3790,135 @@ function AdminConsole({
                 </button>
               </div>
             </div>
+
+            {(() => {
+              const q = topDishSearch.trim().toLowerCase();
+              const matchingActive = dishCatalogGroups
+                .filter(d => d.variants.some(v => v.active !== false))
+                .filter(d => topDishFilterCat === 'all' || d.category === topDishFilterCat)
+                .filter(d => {
+                  if (!q) return true;
+                  return (
+                    d.name.toLowerCase().includes(q)
+                    || d.category.toLowerCase().includes(q)
+                    || d.itemKey.toLowerCase().includes(q)
+                    || d.variants.some(v => (v.name_tr ?? '').toLowerCase().includes(q))
+                  );
+                })
+                .sort((a, b) => {
+                  const diff = (data.orderCounts?.[b.itemKey] ?? 0) - (data.orderCounts?.[a.itemKey] ?? 0);
+                  return diff !== 0 ? diff : b.variants[0].id - a.variants[0].id;
+                });
+              const availableMatches = matchingActive.filter(d => !topKeysDraft.includes(d.itemKey));
+              const alreadyAddedMatches = matchingActive.filter(d => topKeysDraft.includes(d.itemKey));
+              const displayedAvailable = q || topDishFilterCat !== 'all' ? availableMatches : availableMatches.slice(0, 24);
+              const hiddenCount = availableMatches.length - displayedAvailable.length;
+
+              return (
+                <div className="form-section" style={{ marginBottom: 18 }}>
+                  <div className="form-section-head">
+                    <span className="form-section-step">+</span>
+                    <div>
+                      <h3>Add Dish to Top Dishes</h3>
+                    </div>
+                  </div>
+                  <div className="form-inline" style={{ marginBottom: 12, flexWrap: 'wrap', gap: 8 }}>
+                    <input
+                      type="search"
+                      placeholder="Search dish name or category..."
+                      value={topDishSearch}
+                      onChange={e => setTopDishSearch(e.target.value)}
+                    />
+                    <select
+                      aria-label="Filter available top dishes by category"
+                      value={topDishFilterCat}
+                      onChange={e => setTopDishFilterCat(e.target.value as 'all' | Category)}
+                    >
+                      <option value="all">All Categories</option>
+                      {categoryOrder.map(cat => (
+                        <option key={cat} value={cat}>
+                          {cat}
+                        </option>
+                      ))}
+                    </select>
+                    {(q || topDishFilterCat !== 'all') && (
+                      <button
+                        type="button"
+                        className="ghost-btn"
+                        onClick={() => {
+                          setTopDishSearch('');
+                          setTopDishFilterCat('all');
+                        }}
+                      >
+                        Clear filter
+                      </button>
+                    )}
+                  </div>
+
+                  {displayedAvailable.length > 0 ? (
+                    <>
+                      <div className="catalog-filters" style={{ marginBottom: hiddenCount > 0 ? 8 : 0 }}>
+                        {displayedAvailable.map(d => {
+                          const sold = data.orderCounts?.[d.itemKey] ?? 0;
+                          return (
+                            <button
+                              key={d.itemKey}
+                              type="button"
+                              disabled={busy}
+                              onClick={() => {
+                                const next = [d.itemKey, ...topKeysDraft];
+                                void saveTopDishes(next, `Added "${d.name}" to Top Dishes.`);
+                              }}
+                            >
+                              + {d.name} ({d.category}){sold > 0 ? ` · ${sold} sold` : ''}
+                            </button>
+                          );
+                        })}
+                      </div>
+                      {hiddenCount > 0 && (
+                        <p className="muted small">
+                          Showing {displayedAvailable.length} of {availableMatches.length} available dishes — search or pick a category to narrow down.
+                        </p>
+                      )}
+                    </>
+                  ) : alreadyAddedMatches.length > 0 ? (
+                    <p className="muted small">
+                      {q
+                        ? `All matching dishes for "${topDishSearch.trim()}" are already in Top Dishes below.`
+                        : 'All dishes in this category are already in Top Dishes below.'}
+                    </p>
+                  ) : (
+                    <p className="muted small">
+                      No dishes match <strong>&ldquo;{topDishSearch.trim()}&rdquo;</strong>.
+                    </p>
+                  )}
+
+                  {q && alreadyAddedMatches.length > 0 && (
+                    <div style={{ marginTop: 10 }}>
+                      <p className="muted small" style={{ marginBottom: 6 }}>
+                        Already in Top Dishes ({alreadyAddedMatches.length}):
+                      </p>
+                      <div className="catalog-filters" style={{ marginBottom: 0 }}>
+                        {alreadyAddedMatches.map(d => (
+                          <button
+                            key={d.itemKey}
+                            type="button"
+                            className="ghost-btn"
+                            disabled={topKeysDraft.length <= 1 || busy}
+                            onClick={() => {
+                              const next = topKeysDraft.filter(k => k !== d.itemKey);
+                              void saveTopDishes(next, `Removed "${d.name}" from Top Dishes.`);
+                            }}
+                          >
+                            ✓ {d.name} ({d.category}) · Remove
+                          </button>
+                        ))}
+                      </div>
+                    </div>
+                  )}
+                </div>
+              );
+            })()}
 
             <div className="top-dish-list">
               {topKeysDraft.map((key, idx) => {
@@ -3840,61 +3979,6 @@ function AdminConsole({
                   </div>
                 );
               })}
-            </div>
-
-            <div className="form-section" style={{ marginTop: 18 }}>
-              <div className="form-section-head">
-                <span className="form-section-step">+</span>
-                <div>
-                  <h3>Add Dish to Top Dishes</h3>
-                </div>
-              </div>
-              <div className="form-inline" style={{ marginBottom: 12 }}>
-                <input
-                  type="text"
-                  placeholder="Search dish name..."
-                  value={topDishSearch}
-                  onChange={e => setTopDishSearch(e.target.value)}
-                />
-                <select
-                  aria-label="Filter available top dishes by category"
-                  value={topDishFilterCat}
-                  onChange={e => setTopDishFilterCat(e.target.value as 'all' | Category)}
-                >
-                  <option value="all">All Categories</option>
-                  {categoryOrder.map(cat => (
-                    <option key={cat} value={cat}>
-                      {cat}
-                    </option>
-                  ))}
-                </select>
-              </div>
-              <div className="catalog-filters" style={{ marginBottom: 0 }}>
-                {dishCatalogGroups
-                  .filter(d => !topKeysDraft.includes(d.itemKey) && d.variants.some(v => v.active !== false))
-                  .filter(d => topDishFilterCat === 'all' || d.category === topDishFilterCat)
-                  .filter(d => !topDishSearch.trim() || d.name.toLowerCase().includes(topDishSearch.trim().toLowerCase()))
-                  .sort((a, b) => {
-                    const diff = (data.orderCounts?.[b.itemKey] ?? 0) - (data.orderCounts?.[a.itemKey] ?? 0);
-                    return diff !== 0 ? diff : b.variants[0].id - a.variants[0].id;
-                  })
-                  .map(d => {
-                    const sold = data.orderCounts?.[d.itemKey] ?? 0;
-                    return (
-                      <button
-                        key={d.itemKey}
-                        type="button"
-                        disabled={busy}
-                        onClick={() => {
-                          const next = [...topKeysDraft, d.itemKey];
-                          void saveTopDishes(next, `Added "${d.name}" to Top Dishes.`);
-                        }}
-                      >
-                        + {d.name} ({d.category}){sold > 0 ? ` · ${sold} sold` : ''}
-                      </button>
-                    );
-                  })}
-              </div>
             </div>
           </article>
 

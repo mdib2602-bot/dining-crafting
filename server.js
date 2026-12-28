@@ -4225,9 +4225,10 @@ app.post('/api/admin/top-dishes/sync-ordered', requireRole('admin'), async (_, r
     `SELECT mv.item_key, COALESCE(SUM(oi.quantity), 0)::int AS qty, MIN(mv.id) AS first_id
      FROM menu_variants mv
      LEFT JOIN order_items oi ON oi.variant_id = mv.id
-     WHERE mv.active = true
+     WHERE mv.active = true AND mv.deleted_at IS NULL AND mv.craft_base IS NULL
      GROUP BY mv.item_key
-     ORDER BY qty DESC, first_id DESC`
+     ORDER BY qty DESC, first_id ASC
+     LIMIT 10`
   );
   const topDishKeys = rows.map(r => r.item_key);
   if (topDishKeys.length < 1) fail(400, 'No active dishes available.');

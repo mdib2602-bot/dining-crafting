@@ -729,10 +729,10 @@ describe('DineCraft Approved QR & Dining Session Acceptance Tests', () => {
     assert.equal(cfg.images.hero, '/dish-pepperoni.jpg');
     assert.equal(cfg.images.items['pepperoni-pizza'], '/dish-focaccia.jpg');
 
-    // Sync Top Ordered orders active dishes by sold quantity cleanly
+    // Sync Top Ordered selects the top 10 active main-menu dishes by sold quantity cleanly
     const syncedRes = await api('/api/admin/top-dishes/sync-ordered', { method: 'POST', token: adminToken });
     assert.equal(syncedRes.status, 200);
-    assert.ok(syncedRes.data.topDishKeys.length >= desiredTop.length);
+    assert.equal(syncedRes.data.topDishKeys.length, 10);
 
     // Edit menu variant (name, description, price, photo) & clear custom photo override cleanly
     const menuListAfter = (await api('/api/menu')).data;
