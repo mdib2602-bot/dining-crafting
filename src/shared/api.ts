@@ -1,14 +1,41 @@
+import type { StaffRole } from './types';
+
 const STAFF_TOKEN_KEY = 'dinecraft.staff.token';
 
-export function getStoredStaffToken(): string {
-  return sessionStorage.getItem(STAFF_TOKEN_KEY) ?? '';
+function tokenStorageKey(role?: StaffRole): string {
+  return role ? `${STAFF_TOKEN_KEY}.${role}` : STAFF_TOKEN_KEY;
 }
 
-export function setStoredStaffToken(token: string) {
-  if (token) {
-    sessionStorage.setItem(STAFF_TOKEN_KEY, token);
-  } else {
-    sessionStorage.removeItem(STAFF_TOKEN_KEY);
+export function getStoredStaffToken(role?: StaffRole): string {
+  const key = tokenStorageKey(role);
+  try {
+    const saved = localStorage.getItem(key);
+    if (saved) return saved;
+    if (role) {
+      const legacyLocal = localStorage.getItem(STAFF_TOKEN_KEY);
+      if (legacyLocal) return legacyLocal;
+    }
+    return sessionStorage.getItem(key) ?? sessionStorage.getItem(STAFF_TOKEN_KEY) ?? '';
+  } catch {
+    return '';
+  }
+}
+
+export function setStoredStaffToken(token: string, role?: StaffRole) {
+  const key = tokenStorageKey(role);
+  try {
+    if (token) {
+      localStorage.setItem(key, token);
+      sessionStorage.removeItem(STAFF_TOKEN_KEY);
+    } else {
+      localStorage.removeItem(key);
+      sessionStorage.removeItem(key);
+      if (role) {
+        sessionStorage.removeItem(STAFF_TOKEN_KEY);
+      }
+    }
+  } catch {
+    /* ignore storage quota / privacy mode errors */
   }
 }
 

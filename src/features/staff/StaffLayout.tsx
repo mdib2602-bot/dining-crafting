@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react';
 import type { FormEvent, ReactNode } from 'react';
-import { apiFetch, getStoredStaffToken, setStoredStaffToken } from '../../shared/api';
+import { ApiError, apiFetch, getStoredStaffToken, setStoredStaffToken } from '../../shared/api';
 import { useLang } from '../../shared/i18n';
 import type { StaffRole, StaffUser } from '../../shared/types';
 
@@ -42,9 +42,11 @@ const ROLE_TR_UPPER: Record<StaffRole, string> = {
 
 export function StaffLayout({ requiredRole, title, subtitle, onNavigate, children }: Props) {
   const [lang, setLang] = useLang();
-  const [token, setToken] = useState<string>(() => getStoredStaffToken());
+  const [token, setToken] = useState<string>(() => getStoredStaffToken(requiredRole));
   const [user, setUser] = useState<StaffUser | null>(null);
-  const [checking, setChecking] = useState<boolean>(() => Boolean(getStoredStaffToken()));
+  const [checking, setChecking] = useState<boolean>(() => Boolean(getStoredStaffToken(requiredRole)));
+  const [reconnectError, setReconnectError] = useState('');
+  const [retryTick, setRetryTick] = useState(0);
   const [username, setUsername] = useState('');
   const [passcode, setPasscode] = useState('');
   const [loginError, setLoginError] = useState('');
@@ -56,31 +58,64 @@ export function StaffLayout({ requiredRole, title, subtitle, onNavigate, childre
   const [pwErr, setPwErr] = useState('');
 
   useEffect(() => {
+    const nextToken = getStoredStaffToken(requiredRole);
+    setToken(nextToken);
+    setUser(null);
+    setReconnectError('');
+    setChecking(Boolean(nextToken));
+  }, [requiredRole]);
+
+  useEffect(() => {
     if (!token) {
       setUser(null);
+      setReconnectError('');
       setChecking(false);
       return;
     }
     let active = true;
-    setChecking(true);
-    apiFetch<{ user: StaffUser }>('/api/staff/me', { token })
-      .then(res => {
-        if (active) setUser(res.user);
-      })
-      .catch(() => {
-        if (active) {
-          setStoredStaffToken('');
+    let retryTimer: ReturnType<typeof setTimeout> | null = null;
+    const delays = [2000, 4000, 6000];
+
+    async function verifySession(attempt: number) {
+      setChecking(true);
+      setReconnectError('');
+      try {
+        const res = await apiFetch<{ user: StaffUser }>('/api/staff/me', { token });
+        if (!active) return;
+        setUser(res.user);
+        setReconnectError('');
+        setChecking(false);
+      } catch (err) {
+        if (!active) return;
+        if (err instanceof ApiError && err.status === 401) {
+          setStoredStaffToken('', requiredRole);
           setToken('');
           setUser(null);
+          setReconnectError('');
+          setChecking(false);
+          return;
         }
-      })
-      .finally(() => {
-        if (active) setChecking(false);
-      });
+        if (attempt < delays.length) {
+          retryTimer = setTimeout(() => {
+            if (active) void verifySession(attempt + 1);
+          }, delays[attempt]);
+          return;
+        }
+        setReconnectError(
+          err instanceof Error && err.message
+            ? err.message
+            : 'Unable to reach the server. Your session is still saved.'
+        );
+        setChecking(false);
+      }
+    }
+
+    void verifySession(0);
     return () => {
       active = false;
+      if (retryTimer) clearTimeout(retryTimer);
     };
-  }, [token]);
+  }, [token, requiredRole, retryTick]);
 
   async function handleLogin(event: FormEvent) {
     event.preventDefault();
@@ -91,9 +126,10 @@ export function StaffLayout({ requiredRole, title, subtitle, onNavigate, childre
         method: 'POST',
         body: { username, passcode }
       });
-      setStoredStaffToken(res.token);
+      setStoredStaffToken(res.token, res.user.role);
       setToken(res.token);
       setUser(res.user);
+      setReconnectError('');
       setPasscode('');
     } catch (err) {
       setLoginError(err instanceof Error ? err.message : 'Sign-in failed.');
@@ -103,9 +139,13 @@ export function StaffLayout({ requiredRole, title, subtitle, onNavigate, childre
   }
 
   function signOut() {
-    setStoredStaffToken('');
+    setStoredStaffToken('', requiredRole);
+    if (user && user.role !== requiredRole) {
+      setStoredStaffToken('', user.role);
+    }
     setToken('');
     setUser(null);
+    setReconnectError('');
     setLoginError('');
     setShowChangePw(false);
   }
@@ -121,7 +161,7 @@ export function StaffLayout({ requiredRole, title, subtitle, onNavigate, childre
         token,
         body: { currentPasscode: currPw, newPasscode: nextPw }
       });
-      setStoredStaffToken(res.token);
+      setStoredStaffToken(res.token, res.user.role);
       setToken(res.token);
       setUser(res.user);
       setCurrPw('');
@@ -235,6 +275,20 @@ export function StaffLayout({ requiredRole, title, subtitle, onNavigate, childre
         {checking ? (
           <article className="status-card">
             <h2>Checking staff session...</h2>
+          </article>
+        ) : reconnectError && token ? (
+          <article className="status-card">
+            <p className="eyebrow">RECONNECTING</p>
+            <h2>Server is waking up — your session is still saved</h2>
+            <p className="muted" style={{ marginTop: 8 }}>{reconnectError}</p>
+            <div className="inline-actions" style={{ marginTop: 14, justifyContent: 'center' }}>
+              <button type="button" onClick={() => setRetryTick(t => t + 1)}>
+                Retry connection
+              </button>
+              <button type="button" className="ghost-btn" onClick={signOut}>
+                Sign out
+              </button>
+            </div>
           </article>
         ) : authorized && user ? (
           children({ token, user })

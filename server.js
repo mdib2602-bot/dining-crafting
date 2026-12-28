@@ -17,7 +17,7 @@ if (!DATABASE_URL || !STAFF_KEY) {
   throw new Error('Set DATABASE_URL and STAFF_KEY in .env');
 }
 
-const TOKEN_TTL_MS = 12 * 60 * 60 * 1000;
+const TOKEN_TTL_MS = 24 * 60 * 60 * 1000;
 const LOGIN_WINDOW_MS = 5 * 60 * 1000;
 const LOGIN_MAX_FAILURES = 5;
 const LOGIN_CACHE_MAX = 2000;

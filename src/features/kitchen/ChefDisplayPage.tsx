@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { io } from 'socket.io-client';
-import { apiFetch, getStoredStaffToken, setStoredStaffToken } from '../../shared/api';
+import { ApiError, apiFetch, getStoredStaffToken, setStoredStaffToken } from '../../shared/api';
 import { formatTime, timing } from '../../shared/format';
 import { localizeAddonName, localizeSize, localizeVariantName, useLang } from '../../shared/i18n';
 import { printKitchenTicket } from '../../shared/print';
@@ -581,33 +581,62 @@ function ChefKdsBoard({ token, onNavigate }: { token: string; onNavigate: (path:
 }
 
 export function ChefDisplayPage({ onNavigate }: { onNavigate: (path: string) => void }) {
-  const [token] = useState<string>(() => getStoredStaffToken());
+  const [token, setToken] = useState<string>(() => getStoredStaffToken('kitchen'));
   const [user, setUser] = useState<StaffUser | null>(null);
-  const [checked, setChecked] = useState<boolean>(() => !token);
+  const [checked, setChecked] = useState<boolean>(() => !getStoredStaffToken('kitchen'));
+  const [reconnectError, setReconnectError] = useState('');
+  const [retryTick, setRetryTick] = useState(0);
 
   useEffect(() => {
     if (!token) {
+      setReconnectError('');
       setChecked(true);
       return;
     }
     let active = true;
-    apiFetch<{ user: StaffUser }>('/api/staff/me', { token })
-      .then(res => {
-        if (active) setUser(res.user);
-      })
-      .catch(() => {
-        if (active) {
-          setStoredStaffToken('');
+    let retryTimer: ReturnType<typeof setTimeout> | null = null;
+    const delays = [2000, 4000, 6000];
+
+    async function verifySession(attempt: number) {
+      setChecked(false);
+      setReconnectError('');
+      try {
+        const res = await apiFetch<{ user: StaffUser }>('/api/staff/me', { token });
+        if (!active) return;
+        setUser(res.user);
+        setReconnectError('');
+        setChecked(true);
+      } catch (err) {
+        if (!active) return;
+        if (err instanceof ApiError && err.status === 401) {
+          setStoredStaffToken('', 'kitchen');
+          setToken('');
           setUser(null);
+          setReconnectError('');
+          setChecked(true);
+          return;
         }
-      })
-      .finally(() => {
-        if (active) setChecked(true);
-      });
+        if (attempt < delays.length) {
+          retryTimer = setTimeout(() => {
+            if (active) void verifySession(attempt + 1);
+          }, delays[attempt]);
+          return;
+        }
+        setReconnectError(
+          err instanceof Error && err.message
+            ? err.message
+            : 'Unable to reach the server. Your session is still saved.'
+        );
+        setChecked(true);
+      }
+    }
+
+    void verifySession(0);
     return () => {
       active = false;
+      if (retryTimer) clearTimeout(retryTimer);
     };
-  }, [token]);
+  }, [token, retryTick]);
 
   if (!checked) {
     return (
@@ -615,6 +644,35 @@ export function ChefDisplayPage({ onNavigate }: { onNavigate: (path: string) => 
         <article className="status-card">
           <p className="eyebrow">DINECRAFT</p>
           <h2>Loading...</h2>
+        </article>
+      </main>
+    );
+  }
+
+  if (reconnectError && token) {
+    return (
+      <main className="customer">
+        <article className="status-card">
+          <p className="eyebrow">RECONNECTING</p>
+          <h2>Server is waking up — your session is still saved</h2>
+          <p className="muted" style={{ marginTop: 8 }}>{reconnectError}</p>
+          <div className="inline-actions" style={{ marginTop: 14, justifyContent: 'center' }}>
+            <button type="button" onClick={() => setRetryTick(t => t + 1)}>
+              Retry connection
+            </button>
+            <button
+              type="button"
+              className="ghost-btn"
+              onClick={() => {
+                setStoredStaffToken('', 'kitchen');
+                setToken('');
+                setUser(null);
+                setReconnectError('');
+              }}
+            >
+              Sign out
+            </button>
+          </div>
         </article>
       </main>
     );
