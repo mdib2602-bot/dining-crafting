@@ -116,6 +116,15 @@ export function MenuView({ dishes, images, categoryMeta = CATEGORY_META, topDish
   const activeMeta = categoryMeta.length > 0 ? categoryMeta : CATEGORY_META;
   const activeCat = categoryFromSlug(categorySlug, activeMeta);
   const tabRefs = useRef<Record<string, HTMLButtonElement | null>>({});
+  const prevSlugRef = useRef<string | undefined>(categorySlug);
+
+  useEffect(() => {
+    const prev = prevSlugRef.current;
+    prevSlugRef.current = categorySlug;
+    if (prev && categorySlug && prev !== categorySlug) {
+      setDietFilter('all');
+    }
+  }, [categorySlug]);
 
   useEffect(() => {
     if (activeCat) {
@@ -123,10 +132,16 @@ export function MenuView({ dishes, images, categoryMeta = CATEGORY_META, topDish
     }
   }, [activeCat]);
 
+  const countForTag = (listToCount: Dish[], tag: DietaryTag) =>
+    listToCount.filter(d => d.variants.some(v => (v.dietary_tags ?? []).includes(tag))).length;
+
   // Dedicated Category Hub (/menu): click any category card to open its own page (/menu/:slug)
   if (!activeCat) {
     const visibleCategories = activeMeta.filter(cat => dishes.some(d => d.category === cat.category));
     const liveCategoryCount = visibleCategories.length || activeMeta.length;
+    const globalMatches = dietFilter === 'all'
+      ? []
+      : dishes.filter(d => d.variants.some(v => (v.dietary_tags ?? []).includes(dietFilter)));
     return (
       <>
         <div className="cx-page-title">
@@ -138,32 +153,93 @@ export function MenuView({ dishes, images, categoryMeta = CATEGORY_META, topDish
             : `Explore our ${liveCategoryCount} curated Istanbul dining categories. Select any category to view its full plate list.`}
         </p>
 
-        <div className="cx-hub-grid">
-          {activeMeta.map(cat => {
-            const list = dishes.filter(d => d.category === cat.category);
-            if (!list.length) return null;
-            const minPrice = Math.min(...list.flatMap(d => d.variants.map(v => v.price)));
-            const img = images.categories?.[cat.category] ?? resolveItemImage(images, list[0].variants[0]) ?? images.hero ?? '/hero-craft.jpg';
+        <div className="cx-diet-bar" role="group" aria-label="Dietary filters">
+          <button
+            type="button"
+            aria-pressed={dietFilter === 'all'}
+            className={dietFilter === 'all' ? 'cx-diet-pill is-active' : 'cx-diet-pill'}
+            onClick={() => setDietFilter('all')}
+          >
+            {t(lang, 'all')} ({dishes.length})
+          </button>
+          {FILTER_TAGS.map(tag => {
+            const count = countForTag(dishes, tag);
             return (
               <button
-                key={cat.slug}
+                key={tag}
                 type="button"
-                className="cx-hub-card"
-                onClick={() => go(`/menu/${cat.slug}`)}
+                aria-pressed={dietFilter === tag}
+                className={`cx-diet-pill${dietFilter === tag ? ' is-active' : ''}${count === 0 ? ' is-empty' : ''}`}
+                onClick={() => setDietFilter(prev => (prev === tag ? 'all' : tag))}
               >
-                <span className="cx-hub-img" style={backgroundStyle(img)} />
-                <span className="cx-hub-body">
-                  <strong>{localizeCategoryLabel(cat.label, lang)}</strong>
-                  {cat.blurb && <small>{localizeCategoryBlurb(cat.blurb, lang)}</small>}
-                  <span className="cx-hub-meta">
-                    <span>{list.length} {lang === 'tr' ? 'tabak' : (list.length === 1 ? 'plate' : 'plates')}</span>
-                    <span>{t(lang, 'from')} {money(minPrice)}</span>
-                  </span>
-                </span>
+                {DIETARY_LABELS[tag][lang]} ({count})
               </button>
             );
           })}
         </div>
+
+        {dietFilter !== 'all' ? (
+          <>
+            <div className="cx-section-head" style={{ marginTop: 8 }}>
+              <h2>
+                {DIETARY_LABELS[dietFilter][lang]} ({globalMatches.length})
+              </h2>
+              <button type="button" className="cx-link" onClick={() => setDietFilter('all')}>
+                {lang === 'tr' ? 'Filtreyi temizle' : 'Clear filter'}
+              </button>
+            </div>
+            {globalMatches.length === 0 ? (
+              <div className="cx-empty">
+                {lang === 'tr'
+                  ? `${DIETARY_LABELS[dietFilter].tr} yemek bulunmuyor.`
+                  : `No ${DIETARY_LABELS[dietFilter].en} dishes found on the menu.`}
+              </div>
+            ) : (
+              <div className="cx-dish-grid">
+                {globalMatches.map(dish => (
+                  <DishRow
+                    key={dish.itemKey}
+                    dish={dish}
+                    images={images}
+                    popularSet={popularSet}
+                    cart={cart}
+                    locked={locked}
+                    go={go}
+                    onQuickAdd={onQuickAdd}
+                    onChangeLine={onChangeLine}
+                  />
+                ))}
+              </div>
+            )}
+          </>
+        ) : (
+          <div className="cx-hub-grid">
+            {activeMeta.map(cat => {
+              const list = dishes.filter(d => d.category === cat.category);
+              if (!list.length) return null;
+              const minPrice = Math.min(...list.flatMap(d => d.variants.map(v => v.price)));
+              const img = images.categories?.[cat.category] ?? resolveItemImage(images, list[0].variants[0]) ?? images.hero ?? '/hero-craft.jpg';
+              return (
+                <button
+                  key={cat.slug}
+                  type="button"
+                  className="cx-hub-card"
+                  onClick={() => go(`/menu/${cat.slug}`)}
+                >
+                  <span className="cx-hub-img" style={backgroundStyle(img)} />
+                  <span className="cx-hub-body">
+                    <strong>{localizeCategoryLabel(cat.label, lang)}</strong>
+                    {cat.blurb && <small>{localizeCategoryBlurb(cat.blurb, lang)}</small>}
+                    <span className="cx-hub-meta">
+                      <span>{list.length} {lang === 'tr' ? 'tabak' : (list.length === 1 ? 'plate' : 'plates')}</span>
+                      <span>{t(lang, 'from')} {money(minPrice)}</span>
+                    </span>
+                  </span>
+                </button>
+              );
+            })}
+          </div>
+        )}
       </>
     );
   }
@@ -216,23 +292,52 @@ export function MenuView({ dishes, images, categoryMeta = CATEGORY_META, topDish
           className={dietFilter === 'all' ? 'cx-diet-pill is-active' : 'cx-diet-pill'}
           onClick={() => setDietFilter('all')}
         >
-          {t(lang, 'all')}
+          {t(lang, 'all')} ({rawList.length})
         </button>
-        {FILTER_TAGS.map(tag => (
-          <button
-            key={tag}
-            type="button"
-            aria-pressed={dietFilter === tag}
-            className={dietFilter === tag ? 'cx-diet-pill is-active' : 'cx-diet-pill'}
-            onClick={() => setDietFilter(prev => (prev === tag ? 'all' : tag))}
-          >
-            {DIETARY_LABELS[tag][lang]}
-          </button>
-        ))}
+        {FILTER_TAGS.map(tag => {
+          const count = countForTag(rawList, tag);
+          return (
+            <button
+              key={tag}
+              type="button"
+              aria-pressed={dietFilter === tag}
+              className={`cx-diet-pill${dietFilter === tag ? ' is-active' : ''}${count === 0 ? ' is-empty' : ''}`}
+              onClick={() => setDietFilter(prev => (prev === tag ? 'all' : tag))}
+            >
+              {DIETARY_LABELS[tag][lang]} ({count})
+            </button>
+          );
+        })}
       </div>
 
       {list.length === 0 ? (
-        <div className="cx-empty">No dishes available in this category yet.</div>
+        <div className="cx-empty">
+          {dietFilter === 'all' ? (
+            'No dishes available in this category yet.'
+          ) : (
+            <>
+              <p>
+                {lang === 'tr'
+                  ? `${localizeCategoryLabel(activeCat.label, lang)} kategorisinde ${DIETARY_LABELS[dietFilter].tr} yemek bulunmuyor.`
+                  : `No ${DIETARY_LABELS[dietFilter].en} dishes in ${activeCat.label}.`}
+              </p>
+              <div className="cx-empty-actions">
+                <button type="button" className="cx-diet-pill is-active" onClick={() => setDietFilter('all')}>
+                  {lang === 'tr'
+                    ? `Tüm ${localizeCategoryLabel(activeCat.label, lang)} (${rawList.length})`
+                    : `Show all ${activeCat.label} (${rawList.length})`}
+                </button>
+                {countForTag(dishes, dietFilter) > 0 && (
+                  <button type="button" className="cx-diet-pill" onClick={() => go('/menu')}>
+                    {lang === 'tr'
+                      ? `Tüm ${DIETARY_LABELS[dietFilter].tr} yemekleri gör (${countForTag(dishes, dietFilter)})`
+                      : `See all ${DIETARY_LABELS[dietFilter].en} dishes (${countForTag(dishes, dietFilter)})`}
+                  </button>
+                )}
+              </div>
+            </>
+          )}
+        </div>
       ) : (
         <div className="cx-dish-grid">
           {list.map(dish => (

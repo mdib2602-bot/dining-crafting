@@ -559,52 +559,60 @@ export async function ensureSupplyCostsSeeded(db) {
 
 export async function ensureDietaryTagsSeeded(db) {
   const { rowCount } = await db.query(
-    "SELECT 1 FROM app_settings WHERE key = 'seeded_dietary_v1'"
+    "SELECT 1 FROM app_settings WHERE key = 'seeded_dietary_v2'"
   );
   if (rowCount > 0) return;
 
   const { rows } = await db.query(
-    'SELECT id, name, category, description, dietary_tags FROM menu_variants WHERE deleted_at IS NULL'
+    'SELECT id, item_key, name, category, description, dietary_tags FROM menu_variants WHERE deleted_at IS NULL'
   );
-  for (const row of rows) {
-    if (Array.isArray(row.dietary_tags) && row.dietary_tags.length > 0) continue;
-    const text = `${row.name ?? ''} ${row.description ?? ''} ${row.category ?? ''}`.toLowerCase();
-    const tags = new Set();
-    const hasMeat = /chicken|beef|lamb|shawarma|brisket|ribeye|tenderloin|kofte|adana|urfa|doner|sujuk|sucuk|pepperoni|sausage|steak|burger|smash|pastrami|duck|turkey|kebab|sis|iskender|beyti|shrimp|salmon|seabass|sea bass|tuna|prawn|calamari|octopus|fish|meat/.test(text);
-    const hasDairy = /cheese|mozzarella|cheddar|parmesan|burrata|halloumi|feta|ricotta|cream|butter|yogurt|labneh|kaymak|milk|tiramisu|cheesecake|brulee|kunefe|baklava|fondant|pizza|pide|alfredo|carbonara/.test(text);
-    const hasNuts = /pistachio|walnut|almond|hazelnut|pine nut|pesto|baklava|nut/.test(text);
-    const hasSpicy = /spicy|diavola|harissa|adana|chili|chilli|jalapeno|arrabbiata|peppercorn|buffalo|hot|isott|urfa/.test(text);
-    const isDrink = row.category === 'Drinks';
 
+  const byKey = new Map();
+  for (const row of rows) {
+    const key = row.item_key || String(row.id);
+    if (!byKey.has(key)) byKey.set(key, []);
+    byKey.get(key).push(row);
+  }
+
+  for (const group of byKey.values()) {
+    const combinedText = group
+      .map(r => `${r.name ?? ''} ${r.description ?? ''} ${r.category ?? ''}`)
+      .join(' ')
+      .toLowerCase();
+    const isDrink = group.some(r => r.category === 'Drinks');
+    const hasMeat = /chicken|beef|lamb|shawarma|brisket|ribeye|tenderloin|kofte|adana|urfa|doner|sujuk|sucuk|pepperoni|sausage|steak|burger|smash|pastrami|duck|turkey|kebab|sis|iskender|beyti|shrimp|salmon|seabass|sea bass|tuna|prawn|calamari|octopus|fish|meat|bresaola|pastirma/.test(combinedText);
+    const hasDairy = /cheese|mozzarella|cheddar|parmesan|burrata|halloumi|feta|ricotta|cream|butter|yogurt|labneh|kaymak|milk|tiramisu|cheesecake|brulee|kunefe|baklava|fondant|pizza|pide|alfredo|carbonara|mascarpone|kashar|gorgonzola|gruyere|pecorino|grana|provolone/.test(combinedText);
+    const hasNuts = /pistachio|walnut|almond|hazelnut|pine nut|pesto|baklava|nut/.test(combinedText);
+    const hasSpicy = /spicy|diavola|harissa|adana|chili|chilli|jalapeno|arrabbiata|peppercorn|buffalo sauce|buffalo wing|hot sauce|isot|urfa|fiery/.test(combinedText);
+    const hasGluten = /pizza|pide|flatbread|pasta|tagliatelle|pappardelle|rigatoni|linguine|trofie|noodle|udon|wrap|sandwich|burger|bun|bread|toast|focaccia|ciabatta|sourdough|brioche|lavash|lahmacun|pita|kadayif|phyllo|baklava|crouton|dough|crust|crispy|tender|tiramisu|savoiardi|farro|bulgur/.test(combinedText);
+
+    const tags = new Set();
     if (isDrink) {
       tags.add('vegan');
       tags.add('gluten_free');
       tags.add('halal');
     } else if (hasMeat) {
       tags.add('halal');
-      if (!/pizza|pide|pasta|noodle|wrap|sandwich|burger|bun|bread|toast|lahmacun|crispy|tender|baklava/.test(text)) {
-        tags.add('gluten_free');
-      }
+      if (!hasGluten) tags.add('gluten_free');
     } else {
       tags.add('vegetarian');
-      if (!hasDairy && !/egg|brioche|honey/.test(text)) {
+      if (!hasDairy && !/egg|brioche|honey/.test(combinedText)) {
         tags.add('vegan');
       }
-      if (/salad|hummus|baba|mutabbal|olive|fries|potato|edamame|rice|quinoa|grilled|roasted|carpaccio/.test(text)) {
-        tags.add('gluten_free');
-      }
+      if (!hasGluten) tags.add('gluten_free');
     }
     if (hasDairy && !isDrink) tags.add('contains_dairy');
     if (hasNuts) tags.add('contains_nuts');
     if (hasSpicy) tags.add('spicy');
 
-    if (tags.size > 0) {
-      await db.query('UPDATE menu_variants SET dietary_tags = $2 WHERE id = $1', [row.id, Array.from(tags)]);
+    const tagArr = Array.from(tags);
+    for (const row of group) {
+      await db.query('UPDATE menu_variants SET dietary_tags = $2 WHERE id = $1', [row.id, tagArr]);
     }
   }
 
   await db.query(
-    "INSERT INTO app_settings(key, value) VALUES ('seeded_dietary_v1', 'true'::jsonb) ON CONFLICT (key) DO NOTHING"
+    "INSERT INTO app_settings(key, value) VALUES ('seeded_dietary_v2', 'true'::jsonb) ON CONFLICT (key) DO NOTHING"
   );
 }
 

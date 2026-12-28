@@ -2455,6 +2455,18 @@
   box-shadow: 0 4px 16px rgba(201, 164, 92, 0.42);
 }
 
+.cx .cx-diet-pill.is-empty {
+  opacity: 0.52;
+}
+
+.cx-empty-actions {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: 10px;
+  margin-top: 14px;
+}
+
 .cx-tag.diet {
   border-radius: 999px;
   background: rgba(180, 148, 96, 0.18);
