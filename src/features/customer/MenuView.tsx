@@ -185,14 +185,6 @@ export function MenuView({ dishes, images, categoryMeta = CATEGORY_META, topDish
 
   return (
     <>
-      <div className="cx-subhead">
-        <button type="button" className="cx-back static" aria-label="All categories" onClick={() => go('/menu')}>
-          <Icon.Back />
-        </button>
-        <h1>{localizeCategoryLabel(activeCat.label, lang)}</h1>
-        <span className="cx-optional">{list.length}</span>
-      </div>
-
       <div className="cx-tabs" role="tablist" aria-label="Menu categories">
         <button type="button" className="cx-tab" onClick={() => go('/menu')}>
           {t(lang, 'all')}
