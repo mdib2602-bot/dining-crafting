@@ -56,6 +56,22 @@ export function PayrollPanel({
   const [hourlyTry, setHourlyTry] = useState('0');
   const [bonusTry, setBonusTry] = useState('0');
   const [saving, setSaving] = useState(false);
+  const [revokingId, setRevokingId] = useState<string | null>(null);
+
+  async function revokeSession(memberId: string, username: string) {
+    setRevokingId(memberId);
+    try {
+      await apiFetch<void>(`/api/administration/staff/${encodeURIComponent(memberId)}/revoke`, {
+        method: 'POST',
+        token
+      });
+      await onSaved(`Revoked active sessions for @${username}.`);
+    } catch (err) {
+      onError(err instanceof Error ? err.message : 'Could not revoke staff session.');
+    } finally {
+      setRevokingId(null);
+    }
+  }
 
   function startEdit(member: PayrollMember) {
     setEditingId(member.id);
@@ -287,13 +303,24 @@ export function PayrollPanel({
                             <strong>{money(m.totalPayMinor)}</strong>
                           </td>
                           <td>
-                            <button
-                              type="button"
-                              className="ghost-btn"
-                              onClick={() => (isEditing ? setEditingId(null) : startEdit(m))}
-                            >
-                              {isEditing ? 'Close' : 'Edit'}
-                            </button>
+                            <div className="inline-actions">
+                              <button
+                                type="button"
+                                className="ghost-btn"
+                                onClick={() => (isEditing ? setEditingId(null) : startEdit(m))}
+                              >
+                                {isEditing ? 'Close' : 'Edit'}
+                              </button>
+                              <button
+                                type="button"
+                                className="ghost-btn"
+                                title="Immediately sign out this user on all active devices"
+                                disabled={saving || revokingId === m.id}
+                                onClick={() => void revokeSession(m.id, m.username)}
+                              >
+                                {revokingId === m.id ? 'Revoking...' : 'Revoke session'}
+                              </button>
+                            </div>
                           </td>
                         </tr>
                         {isEditing && (

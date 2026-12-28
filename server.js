@@ -4540,13 +4540,14 @@ app.delete('/api/admin/staff/:id', requireRole('admin'), async (req, res) => {
   res.sendStatus(204);
 });
 
-app.post('/api/admin/staff/:id/revoke', requireRole('admin'), async (req, res) => {
+app.post('/api/administration/staff/:id/revoke', requireRole('administration'), async (req, res) => {
   if (!/^\d+$/.test(req.params.id)) fail(400, 'Invalid staff id.');
   const { rowCount } = await db.query(
     'UPDATE staff_accounts SET token_version = token_version + 1 WHERE id = $1 AND deleted_at IS NULL',
     [req.params.id]
   );
   if (!rowCount) fail(404, 'Staff account not found.');
+  emitStaff('administration');
   emitStaff('admin');
   res.sendStatus(204);
 });
@@ -5480,8 +5481,7 @@ async function handleUpdateStaffCompensation(req, res) {
   });
 }
 
-app.patch('/api/administration/staff/:id/compensation', requireRole('administration', 'admin'), handleUpdateStaffCompensation);
-app.patch('/api/admin/staff/:id/compensation', requireRole('admin', 'administration'), handleUpdateStaffCompensation);
+app.patch('/api/administration/staff/:id/compensation', requireRole('administration'), handleUpdateStaffCompensation);
 
 app.post('/api/administration/expenses', requireRole('administration'), async (req, res) => {
   const { name, category = 'other', amountMinor, recurrence = 'monthly', expenseDate, includeInPnl = true, notes = '' } = req.body ?? {};

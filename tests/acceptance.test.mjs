@@ -1786,7 +1786,10 @@ describe('DineCraft Approved QR & Dining Session Acceptance Tests', () => {
     const tok1 = await login('revoketest', 'RevokePass1!');
     assert.equal((await api('/api/staff/me', { token: tok1 })).status, 200);
 
-    assert.equal((await api(`/api/admin/staff/${acc.id}/revoke`, { method: 'POST', token: adminToken })).status, 204);
+    const dirToken = await login('director', 'director123');
+    assert.equal((await api(`/api/administration/staff/${acc.id}/revoke`, { method: 'POST', token: adminToken })).status, 403);
+    assert.equal((await api(`/api/admin/staff/${acc.id}/revoke`, { method: 'POST', token: adminToken })).status, 404);
+    assert.equal((await api(`/api/administration/staff/${acc.id}/revoke`, { method: 'POST', token: dirToken })).status, 204);
     assert.equal((await api('/api/staff/me', { token: tok1 })).status, 401);
 
     // 3. Re-login and change own passcode -> old token revoked, returned new token works
@@ -2342,11 +2345,23 @@ describe('DineCraft Approved QR & Dining Session Acceptance Tests', () => {
     assert.ok(pnlFull.profitAndLoss.appliedPayrollMinor > 0);
     assert.ok(pnlFull.profitAndLoss.netProfitMinor < pnlFull.profitAndLoss.grossProfitMinor);
 
-    // 6. Admin can also edit salary via /api/admin/staff/:id/compensation
+    // 6. Compensation editing is restricted to Administration only (removed from Admin)
     const adminToken = await login('admin', 'admin123');
-    const adminEditPay = await api(`/api/admin/staff/${assistChef.id}/compensation`, {
+    const adminBlockedOld = await api(`/api/admin/staff/${assistChef.id}/compensation`, {
       method: 'PATCH',
       token: adminToken,
+      body: { hourlyRateMinor: 42000 }
+    });
+    assert.equal(adminBlockedOld.status, 404);
+    const adminBlockedNew = await api(`/api/administration/staff/${assistChef.id}/compensation`, {
+      method: 'PATCH',
+      token: adminToken,
+      body: { hourlyRateMinor: 42000 }
+    });
+    assert.equal(adminBlockedNew.status, 403);
+    const dirEditPay = await api(`/api/administration/staff/${assistChef.id}/compensation`, {
+      method: 'PATCH',
+      token: dirToken,
       body: {
         department: 'kitchen',
         jobTitle: 'Assistant Chef',
@@ -2355,9 +2370,9 @@ describe('DineCraft Approved QR & Dining Session Acceptance Tests', () => {
         bonusMinor: 160000
       }
     });
-    assert.equal(adminEditPay.status, 200);
-    assert.equal(adminEditPay.data.hourly_rate_minor, 42000);
-    assert.equal(adminEditPay.data.bonus_minor, 160000);
+    assert.equal(dirEditPay.status, 200);
+    assert.equal(dirEditPay.data.hourly_rate_minor, 42000);
+    assert.equal(dirEditPay.data.bonus_minor, 160000);
 
     // 7. Disabling a clocked-in employee auto-closes their open shift and blocks QR + manual clock-in
     const clockInBeforeDisable = await api(`/api/attendance-qr/${attQr.token}/scan`, {
