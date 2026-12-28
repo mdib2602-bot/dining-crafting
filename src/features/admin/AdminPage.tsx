@@ -621,8 +621,9 @@ function AdminConsole({
   const [newDescTr, setNewDescTr] = useState('');
   const [socketConnected, setSocketConnected] = useState(false);
 
-  // Main menu & Craft section tabs (independent-but-connected workflows)
-  const [menuSectionTab, setMenuSectionTab] = useState<'categories' | 'add' | 'catalog'>('catalog');
+  // Main menu category sessions & Craft section tabs (independent-but-connected workflows)
+  const [menuSectionTab, setMenuSectionTab] = useState<'categories' | 'catalog'>('catalog');
+  const [showAddDishForm, setShowAddDishForm] = useState(false);
   const [showMainAdvanced, setShowMainAdvanced] = useState(false);
   const [craftSectionTab, setCraftSectionTab] = useState<'styles' | 'bases' | 'steps' | 'ingredients'>('styles');
   const [craftStyleFilter, setCraftStyleFilter] = useState<string>('all');
@@ -675,7 +676,7 @@ function AdminConsole({
   const [tableSlug, setTableSlug] = useState('');
 
   // Menu catalog filters & bulk pricing
-  const [catalogCategory, setCatalogCategory] = useState<'all' | Category>('all');
+  const [catalogCategory, setCatalogCategory] = useState<'all' | Category>('Pizza');
   const [catalogSection, setCatalogSection] = useState<'all' | MealRole>('all');
   const [menuSearch, setMenuSearch] = useState('');
   const [craftSearch, setCraftSearch] = useState('');
@@ -1425,6 +1426,12 @@ function AdminConsole({
     return dynamic.length > 0 ? dynamic : DEFAULT_MENU_CATEGORIES;
   }, [data?.categories]);
   const categoryOrder = useMemo(() => menuCategoryItems.map(c => c.key), [menuCategoryItems]);
+
+  useEffect(() => {
+    if (catalogCategory !== 'all' && categoryOrder.length > 0 && !categoryOrder.includes(catalogCategory)) {
+      setCatalogCategory(categoryOrder[0]);
+    }
+  }, [catalogCategory, categoryOrder]);
   const defaultSlotForCategory = useMemo(
     () => Object.fromEntries(menuCategoryItems.map(c => [c.key, c.default_role])) as Record<string, MealRole>,
     [menuCategoryItems]
@@ -1546,34 +1553,66 @@ function AdminConsole({
         </article>
       ) : tab === 'menu' ? (
         <div className="stack">
-          <div className="catalog-filters" role="tablist" aria-label="Main menu sections" style={{ marginBottom: 0 }}>
+          <div className="catalog-filters" role="tablist" aria-label="Main menu category sessions" style={{ marginBottom: 0 }}>
             <button
               type="button"
               aria-pressed={menuSectionTab === 'categories'}
-              onClick={() => setMenuSectionTab('categories')}
+              onClick={() => {
+                setMenuSectionTab('categories');
+                setShowAddDishForm(false);
+                setEditing(null);
+              }}
             >
-              1. Categories ({menuCategoryItems.length})
+              Manage Categories ({menuCategoryItems.length})
             </button>
+            {menuCategoryItems.map(cat => {
+              const count = regularMenu.filter(m => m.category === cat.key).length;
+              const isSelected = menuSectionTab === 'catalog' && catalogCategory === cat.key;
+              return (
+                <button
+                  key={cat.key}
+                  type="button"
+                  role="tab"
+                  aria-selected={isSelected}
+                  aria-pressed={isSelected}
+                  onClick={() => {
+                    setMenuSectionTab('catalog');
+                    setCatalogCategory(cat.key);
+                    setCatalogSection('all');
+                    setCatalogDietary('all');
+                    setMenuSearch('');
+                    setNewCategory(cat.key as Category);
+                    setNewMealRole(cat.default_role);
+                    setShowAddDishForm(false);
+                    setShowBulkMain(false);
+                    setEditing(null);
+                  }}
+                >
+                  {cat.label} ({count})
+                </button>
+              );
+            })}
             <button
               type="button"
-              aria-pressed={menuSectionTab === 'add'}
-              onClick={() => setMenuSectionTab('add')}
+              aria-pressed={menuSectionTab === 'catalog' && catalogCategory === 'all'}
+              onClick={() => {
+                setMenuSectionTab('catalog');
+                setCatalogCategory('all');
+                setCatalogSection('all');
+                setCatalogDietary('all');
+                setShowAddDishForm(false);
+                setShowBulkMain(false);
+                setEditing(null);
+              }}
             >
-              2. + Add New Dish
-            </button>
-            <button
-              type="button"
-              aria-pressed={menuSectionTab === 'catalog'}
-              onClick={() => setMenuSectionTab('catalog')}
-            >
-              3. Menu Dishes ({regularMenu.length})
+              All Dishes ({regularMenu.length})
             </button>
           </div>
 
           {menuSectionTab === 'categories' && (
             <TaxonomyManager
               kind="menu_category"
-              eyebrow="MAIN MENU · SECTION 1"
+              eyebrow="MAIN MENU CATEGORIES"
               title="Categories"
               items={menuCategoryItems}
               archivedItems={(data.archivedCategories ?? []).filter(c => c.kind === 'menu_category')}
@@ -1586,12 +1625,17 @@ function AdminConsole({
                     type="button"
                     className="ghost-btn"
                     onClick={() => {
+                      setCatalogCategory(row.key);
+                      setCatalogSection('all');
+                      setCatalogDietary('all');
+                      setMenuSearch('');
                       setNewCategory(row.key as Category);
                       setNewMealRole(row.default_role);
-                      setMenuSectionTab('add');
+                      setShowAddDishForm(false);
+                      setMenuSectionTab('catalog');
                     }}
                   >
-                    + Add dish
+                    Open section →
                   </button>
                   <button
                     type="button"
@@ -1599,10 +1643,13 @@ function AdminConsole({
                     onClick={() => {
                       setCatalogCategory(row.key);
                       setCatalogSection('all');
+                      setNewCategory(row.key as Category);
+                      setNewMealRole(row.default_role);
+                      setShowAddDishForm(true);
                       setMenuSectionTab('catalog');
                     }}
                   >
-                    View dishes
+                    + Add dish
                   </button>
                 </>
               )}
@@ -1614,22 +1661,23 @@ function AdminConsole({
             />
           )}
 
-          {menuSectionTab === 'add' && (
+          {menuSectionTab === 'catalog' && showAddDishForm && (
           <article className="panel-card">
             <div className="catalog-head">
               <div>
-                <p className="eyebrow">MAIN MENU · SECTION 2</p>
-                <h2>Add New Dish</h2>
+                <p className="eyebrow">
+                  {catalogCategory === 'all' ? 'MAIN MENU' : `${catalogCategory.toUpperCase()} SECTION`}
+                </p>
+                <h2>
+                  Add New Dish{catalogCategory !== 'all' ? ` to ${catalogCategory}` : ''}
+                </h2>
               </div>
               <button
                 type="button"
                 className="ghost-btn"
-                onClick={() => {
-                  setCatalogCategory(newCategory);
-                  setMenuSectionTab('catalog');
-                }}
+                onClick={() => setShowAddDishForm(false)}
               >
-                View {newCategory} dishes →
+                Close
               </button>
             </div>
             <form className="form-sections" onSubmit={e => void createMenuItem(e)}>
@@ -2038,40 +2086,74 @@ function AdminConsole({
 
           {menuSectionTab === 'catalog' && (
           <>
+          {(() => {
+            const activeCategoryObj = catalogCategory === 'all' ? null : menuCategoryItems.find(c => c.key === catalogCategory) ?? null;
+            const sessionDishes = catalogCategory === 'all' ? regularMenu : regularMenu.filter(m => m.category === catalogCategory);
+            const activeCatList = categoryOrder.filter(cat => catalogCategory === 'all' || catalogCategory === cat);
+            const q = menuSearch.trim().toLowerCase();
+            const renderedCats = activeCatList
+              .map(cat => ({
+                cat,
+                catItems: regularMenu.filter(
+                  m =>
+                    m.category === cat &&
+                    (catalogSection === 'all' || m.meal_role === catalogSection) &&
+                    (catalogDietary === 'all' || (m.dietary_tags ?? []).includes(catalogDietary)) &&
+                    (!q ||
+                      m.name.toLowerCase().includes(q) ||
+                      m.size.toLowerCase().includes(q) ||
+                      m.category.toLowerCase().includes(q) ||
+                      String(m.id).includes(q))
+                )
+              }))
+              .filter(entry => entry.catItems.length > 0);
+            return (
           <article className="panel-card">
             <div className="catalog-head">
               <div>
-                <p className="eyebrow">MAIN MENU · SECTION 3</p>
-                <h2>Menu dishes ({regularMenu.length} variants)</h2>
+                <p className="eyebrow">
+                  {activeCategoryObj ? `CATEGORY SESSION · ${activeCategoryObj.label.toUpperCase()}` : 'ALL MAIN MENU CATEGORIES'}
+                </p>
+                <h2>
+                  {activeCategoryObj ? `${activeCategoryObj.label} (${sessionDishes.length})` : `All Dishes (${regularMenu.length})`}
+                </h2>
+                {activeCategoryObj?.blurb && <p className="muted small" style={{ marginTop: 2 }}>{activeCategoryObj.blurb}</p>}
               </div>
               <div className="form-inline" style={{ flexWrap: 'wrap', gap: 8 }}>
                 <input
                   type="search"
-                  placeholder="Search dish, size, #id..."
+                  placeholder={activeCategoryObj ? `Search ${activeCategoryObj.label}...` : 'Search dish, size, #id...'}
                   value={menuSearch}
                   onChange={e => setMenuSearch(e.target.value)}
                 />
-                <label className="small">
-                  Section:{' '}
-                  <select value={catalogSection} onChange={e => setCatalogSection(e.target.value as 'all' | MealRole)}>
-                    <option value="all">All sections</option>
-                    {SECTION_ORDER.map(sec => (
-                      <option key={sec.role} value={sec.role}>
-                        {sec.label}
-                      </option>
-                    ))}
-                  </select>
-                </label>
+                {catalogCategory === 'all' && (
+                  <label className="small">
+                    Section:{' '}
+                    <select value={catalogSection} onChange={e => setCatalogSection(e.target.value as 'all' | MealRole)}>
+                      <option value="all">All sections</option>
+                      {SECTION_ORDER.map(sec => (
+                        <option key={sec.role} value={sec.role}>
+                          {sec.label}
+                        </option>
+                      ))}
+                    </select>
+                  </label>
+                )}
                 <button
                   type="button"
                   onClick={() => {
-                    if (catalogCategory !== 'all') {
-                      setNewCategory(catalogCategory as Category);
+                    if (activeCategoryObj) {
+                      setNewCategory(activeCategoryObj.key as Category);
+                      setNewMealRole(activeCategoryObj.default_role);
                     }
-                    setMenuSectionTab('add');
+                    setShowAddDishForm(prev => !prev);
                   }}
                 >
-                  + Add Dish
+                  {showAddDishForm
+                    ? 'Hide Add Form'
+                    : activeCategoryObj
+                      ? `+ Add ${activeCategoryObj.label} dish`
+                      : '+ Add Dish'}
                 </button>
                 <button
                   type="button"
@@ -2119,26 +2201,12 @@ function AdminConsole({
               </form>
             )}
 
-            <div className="catalog-filters" role="tablist" aria-label="Filter menu variants by category">
-              <button type="button" aria-pressed={catalogCategory === 'all'} onClick={() => setCatalogCategory('all')}>
-                All Categories ({regularMenu.length})
-              </button>
-              {categoryOrder.map(cat => {
-                const count = regularMenu.filter(m => m.category === cat).length;
-                return (
-                  <button key={cat} type="button" aria-pressed={catalogCategory === cat} onClick={() => setCatalogCategory(cat)}>
-                    {cat} ({count})
-                  </button>
-                );
-              })}
-            </div>
-
-            <div className="catalog-filters" role="group" aria-label="Filter menu variants by dietary tag" style={{ marginTop: 8 }}>
+            <div className="catalog-filters" role="group" aria-label="Filter menu variants by dietary tag" style={{ marginTop: 4 }}>
               <button type="button" aria-pressed={catalogDietary === 'all'} onClick={() => setCatalogDietary('all')}>
-                All Dietary
+                All Dietary ({sessionDishes.length})
               </button>
               {ALL_DIETARY_TAGS.map(tag => {
-                const count = regularMenu.filter(m => (m.dietary_tags ?? []).includes(tag)).length;
+                const count = sessionDishes.filter(m => (m.dietary_tags ?? []).includes(tag)).length;
                 return (
                   <button key={tag} type="button" aria-pressed={catalogDietary === tag} onClick={() => setCatalogDietary(prev => (prev === tag ? 'all' : tag))}>
                     {DIETARY_LABELS[tag]?.en ?? tag} ({count})
@@ -2148,21 +2216,39 @@ function AdminConsole({
             </div>
 
             <div className="catalog-category-list">
-              {categoryOrder.filter(cat => catalogCategory === 'all' || catalogCategory === cat).map(cat => {
-                const q = menuSearch.trim().toLowerCase();
-                const catItems = regularMenu.filter(
-                  m =>
-                    m.category === cat &&
-                    (catalogSection === 'all' || m.meal_role === catalogSection) &&
-                    (catalogDietary === 'all' || (m.dietary_tags ?? []).includes(catalogDietary)) &&
-                    (!q ||
-                      m.name.toLowerCase().includes(q) ||
-                      m.size.toLowerCase().includes(q) ||
-                      m.category.toLowerCase().includes(q) ||
-                      String(m.id).includes(q))
-                );
-                if (catItems.length === 0) return null;
-
+              {renderedCats.length === 0 ? (
+                <div style={{ padding: '18px 8px', textAlign: 'center' }}>
+                  <p className="muted" style={{ marginBottom: 10 }}>
+                    {sessionDishes.length === 0 && activeCategoryObj
+                      ? `No dishes in ${activeCategoryObj.label} yet.`
+                      : 'No dishes match your current filter.'}
+                  </p>
+                  {sessionDishes.length === 0 && activeCategoryObj ? (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setNewCategory(activeCategoryObj.key as Category);
+                        setNewMealRole(activeCategoryObj.default_role);
+                        setShowAddDishForm(true);
+                      }}
+                    >
+                      + Add first {activeCategoryObj.label} dish
+                    </button>
+                  ) : (
+                    <button
+                      type="button"
+                      className="ghost-btn"
+                      onClick={() => {
+                        setCatalogDietary('all');
+                        setMenuSearch('');
+                        setCatalogSection('all');
+                      }}
+                    >
+                      Clear filters
+                    </button>
+                  )}
+                </div>
+              ) : renderedCats.map(({ cat, catItems }) => {
                 const sectionsPresent = SECTION_ORDER.map(sec => ({
                   ...sec,
                   items: catItems.filter(m => m.meal_role === sec.role)
@@ -2181,7 +2267,7 @@ function AdminConsole({
                           onClick={() => {
                             setNewCategory(cat as Category);
                             setNewMealRole(defaultSlotForCategory[cat] ?? 'main');
-                            setMenuSectionTab('add');
+                            setShowAddDishForm(true);
                           }}
                         >
                           + Add
@@ -2346,6 +2432,8 @@ function AdminConsole({
               })}
             </div>
           </article>
+            );
+          })()}
 
           {(data.archivedMenu?.filter(m => !m.craft_base).length ?? 0) > 0 && (
             <article className="panel-card">
