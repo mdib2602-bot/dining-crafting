@@ -82,10 +82,9 @@ export function TableIpadPage({ tableSlug, onNavigate }: { tableSlug: string; on
         <div className="cx-topbar-right">
           <button
             type="button"
-            className="cx-table-pill"
+            className="cx-lang-btn"
             aria-label="Switch language EN / TR"
             onClick={() => setLang(lang === 'en' ? 'tr' : 'en')}
-            style={{ cursor: 'pointer', fontWeight: 700 }}
           >
             {lang === 'en' ? 'EN | TR' : 'TR | EN'}
           </button>

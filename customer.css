@@ -206,6 +206,24 @@
   gap: 10px;
 }
 
+.cx-lang-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  background: rgba(20, 16, 13, 0.72);
+  border: 1px solid rgba(201, 164, 92, 0.48);
+  color: #f3e7cf;
+  border-radius: 99px;
+  padding: 7px 14px;
+  font-size: 12px;
+  font-weight: 700;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  white-space: nowrap;
+  cursor: pointer;
+  flex-shrink: 0;
+}
+
 .cx-table-pill {
   background: rgba(20, 16, 13, 0.72);
   border: 1px solid rgba(201, 164, 92, 0.42);
@@ -1975,6 +1993,12 @@
 
   .cx-table-pill {
     display: none;
+  }
+
+  .cx-lang-btn {
+    display: inline-flex;
+    padding: 6px 11px;
+    font-size: 11px;
   }
 }
 
