@@ -365,15 +365,7 @@ export function MealBuilder({ menu, addons, craftStyles, addonSections, images, 
 
   return (
     <>
-      {activeStyleDef && go ? (
-        <div className="cx-subhead">
-          <button type="button" className="cx-back static" aria-label="All craft styles" onClick={() => go('/craft')}>
-            <Icon.Back />
-          </button>
-          <h1>{localizeCategoryLabel(activeStyleDef.label, lang)}</h1>
-          <span className="cx-optional">{filteredMains.length} {lang === 'tr' ? 'taban' : 'bases'}</span>
-        </div>
-      ) : (
+      {!activeStyleDef && (
         <div className="cx-page-title">
           <h1>Craft Your Plate</h1>
         </div>
