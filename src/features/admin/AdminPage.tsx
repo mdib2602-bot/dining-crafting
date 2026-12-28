@@ -136,21 +136,6 @@ const DEFAULT_ADDON_SECTION_ITEMS: CategoryConfig[] = [
   { id: -25, kind: 'addon_section', key: 'extra', label: 'More Extras', slug: 'extra', blurb: '', default_role: 'main', default_category: 'Sandwiches', sort_order: 5, active: true }
 ];
 
-const BUILTIN_GALLERY: { label: string; url: string }[] = [
-  { label: 'Hero Dining Spread', url: '/hero-craft.jpg' },
-  { label: 'Margherita Pizza', url: '/section-pizza.jpg' },
-  { label: 'Pepperoni Pizza', url: '/dish-pepperoni.jpg' },
-  { label: 'Grilled Chicken Sandwich', url: '/section-sandwiches.jpg' },
-  { label: 'Smoked Brisket Melt', url: '/dish-brisket.jpg' },
-  { label: 'Halloumi Appetizer', url: '/section-appetizers.jpg' },
-  { label: 'Roasted Garlic Focaccia', url: '/dish-focaccia.jpg' },
-  { label: 'Crispy Fries', url: '/section-sides.jpg' },
-  { label: 'Charred Herb Salad', url: '/dish-salad.jpg' },
-  { label: 'Mint Lemonade', url: '/section-drinks.jpg' },
-  { label: 'Sparkling Peach Tea', url: '/dish-peachtea.jpg' },
-  { label: 'DineCraft Signature Plate', url: '/dinecraft-food.png' }
-];
-
 async function compressImageFile(file: File): Promise<string> {
   if (!file.type.startsWith('image/')) {
     throw new Error('Please choose a valid image file (JPG, PNG, or WebP).');
@@ -186,15 +171,17 @@ async function compressImageFile(file: File): Promise<string> {
 function PhotoField({
   value,
   fallbackUrl,
+  showFallbackPreview = false,
   onChange,
   onError
 }: {
   value: string;
   fallbackUrl?: string;
+  showFallbackPreview?: boolean;
   onChange: (nextUrl: string) => void;
   onError: (msg: string) => void;
 }) {
-  const preview = value.trim() || fallbackUrl || '/hero-craft.jpg';
+  const preview = value.trim() || (showFallbackPreview ? fallbackUrl || '/hero-craft.jpg' : '');
 
   async function handleFile(e: ChangeEvent<HTMLInputElement>) {
     const file = e.target.files?.[0];
@@ -210,30 +197,10 @@ function PhotoField({
 
   return (
     <div className="photo-field">
-      <div className="admin-thumb admin-thumb-lg" style={backgroundStyle(preview)} />
+      {preview && <div className="admin-thumb admin-thumb-lg" style={backgroundStyle(preview)} />}
       <div className="photo-field-controls">
-        <select
-          aria-label="Choose built-in gallery photo"
-          value={BUILTIN_GALLERY.some(g => g.url === value) ? value : ''}
-          onChange={e => {
-            if (e.target.value) onChange(e.target.value);
-          }}
-        >
-          <option value="">Built-in gallery...</option>
-          {BUILTIN_GALLERY.map(g => (
-            <option key={g.url} value={g.url}>
-              {g.label}
-            </option>
-          ))}
-        </select>
-        <input
-          type="text"
-          value={value.startsWith('data:image/') ? '' : value}
-          placeholder={value.startsWith('data:image/') ? 'Uploaded photo ready (or paste URL)' : '/section-pizza.jpg or https://...'}
-          onChange={e => onChange(e.target.value)}
-        />
         <label className="upload-chip-btn">
-          Upload photo
+          {value ? 'Change photo' : 'Upload photo'}
           <input type="file" accept="image/*" onChange={e => void handleFile(e)} />
         </label>
         {value && (
@@ -3902,6 +3869,7 @@ function AdminConsole({
                 <PhotoField
                   value={imagesDraft.hero ?? ''}
                   fallbackUrl="/hero-craft.jpg"
+                  showFallbackPreview
                   onChange={url => setImagesDraft(prev => ({ ...prev, hero: url }))}
                   onError={setError}
                 />
@@ -3911,6 +3879,7 @@ function AdminConsole({
                 <PhotoField
                   value={imagesDraft.defaultItem ?? ''}
                   fallbackUrl="/hero-craft.jpg"
+                  showFallbackPreview
                   onChange={url => setImagesDraft(prev => ({ ...prev, defaultItem: url }))}
                   onError={setError}
                 />
@@ -3921,6 +3890,7 @@ function AdminConsole({
                   <PhotoField
                     value={imagesDraft.categories?.[cat] ?? ''}
                     fallbackUrl="/hero-craft.jpg"
+                    showFallbackPreview
                     onChange={url =>
                       setImagesDraft(prev => ({
                         ...prev,
@@ -3956,6 +3926,7 @@ function AdminConsole({
                       <PhotoField
                         value={currentVal}
                         fallbackUrl={fallback}
+                        showFallbackPreview
                         onChange={url =>
                           setImagesDraft(prev => {
                             const nextItems = { ...(prev.items ?? {}) };
