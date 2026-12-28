@@ -1,3 +1,4 @@
+import { existsSync, readFileSync } from 'node:fs';
 import { networkInterfaces } from 'node:os';
 import QRCode from 'qrcode';
 
@@ -9,6 +10,7 @@ const REQUEST_TIMEOUT_MS = 5000;
 const args = new Set(process.argv.slice(2));
 const onlyLive = args.has('--live') && !args.has('--local');
 const onlyLocal = args.has('--local') && !args.has('--live');
+const skipQr = args.has('--no-qr');
 
 function getLanIp() {
   const nets = networkInterfaces();
@@ -25,15 +27,72 @@ function getLanIp() {
 const lanIp = getLanIp();
 const LAN_BASE = lanIp ? `http://${lanIp}:${PORT}` : null;
 
-function printBlock(title, base) {
+function loadCustomLinks() {
+  const customUrl = new URL('./custom-links.json', import.meta.url);
+  if (!existsSync(customUrl)) return [];
+  try {
+    const parsed = JSON.parse(readFileSync(customUrl, 'utf8'));
+    if (!Array.isArray(parsed)) return [];
+    return parsed
+      .filter(entry => entry && typeof entry.label === 'string' && typeof entry.pathOrUrl === 'string' && entry.label.trim() && entry.pathOrUrl.trim())
+      .map(entry => ({
+        label: entry.label.trim(),
+        pathOrUrl: entry.pathOrUrl.trim(),
+        qr: Boolean(entry.qr)
+      }));
+  } catch {
+    return [];
+  }
+}
+
+function resolveLink(base, pathOrUrl) {
+  if (/^https?:\/\//i.test(pathOrUrl)) return pathOrUrl;
+  return `${base}${pathOrUrl.startsWith('/') ? '' : '/'}${pathOrUrl}`;
+}
+
+function printBlock(title, base, state, customLinks) {
   console.log(`\n=== ${title} ===`);
-  console.log(`  Table 01 iPad (QR) : ${base}/ipad/table-01`);
-  console.log(`  Customer Menu      : ${base}/table/table-01`);
-  console.log(`  Kitchen Console    : ${base}/kitchen              (kitchen / kitchen123)`);
-  console.log(`  Chef Order Display : ${base}/kitchen/display      (or ${base}/chef)`);
-  console.log(`  Cashier Console    : ${base}/cashier              (cashier / cashier123)`);
-  console.log(`  Admin Console      : ${base}/admin                (admin / admin123)`);
-  console.log(`  Administration     : ${base}/administration       (director / director123)`);
+  console.log(`  Kitchen Console      : ${base}/kitchen                  (kitchen / kitchen123 · assistchef / kitchen123)`);
+  console.log(`  Chef Order Display   : ${base}/kitchen/display          (or ${base}/chef)`);
+  console.log(`  Cashier Console      : ${base}/cashier                  (cashier / cashier123 · waiter / cashier123)`);
+  console.log(`  Admin Console        : ${base}/admin                    (admin / admin123)`);
+  console.log(`    • Main Menu        : ${base}/admin/main-menu`);
+  console.log(`    • Craft Menu       : ${base}/admin/craft-menu`);
+  console.log(`    • Top Dishes/Pics  : ${base}/admin/top-dishes`);
+  console.log(`    • Tables & QRs     : ${base}/admin/tables`);
+  console.log(`    • Staff Accounts   : ${base}/admin/staff`);
+  console.log(`  Administration       : ${base}/administration           (director / director123)`);
+  console.log(`  Health Check         : ${base}/api/health`);
+
+  if (state?.attendanceQr?.token) {
+    const attUrl = `${base}/attendance/${encodeURIComponent(state.attendanceQr.token)}`;
+    const shift = state.attendanceQr.shiftStartTime ? ` (Shift start: ${state.attendanceQr.shiftStartTime})` : '';
+    console.log(`  Staff Attendance QR  : ${attUrl}${shift}`);
+  } else {
+    console.log(`  Staff Attendance QR  : (start server or check --live to load active attendance token)`);
+  }
+
+  if (state?.tables?.length) {
+    console.log(`  Active Table QRs (${state.tables.length}):`);
+    for (const table of state.tables) {
+      const token = table.current_qr_token || table.qr_slug;
+      console.log(`    • ${table.label} iPad (QR) : ${base}/ipad/${encodeURIComponent(table.qr_slug)}`);
+      console.log(`      ${table.label} Guest QR  : ${base}/table/${encodeURIComponent(token)}`);
+    }
+  } else {
+    console.log(`  Table 01 iPad (QR)   : ${base}/ipad/table-01`);
+    console.log(`  Customer Menu        : ${base}/table/table-01`);
+    if (!state) {
+      console.log(`    (run npm run api or pass --live to auto-load all active table QRs)`);
+    }
+  }
+
+  if (customLinks.length) {
+    console.log(`  Custom Links (${customLinks.length}):`);
+    for (const item of customLinks) {
+      console.log(`    • ${item.label} : ${resolveLink(base, item.pathOrUrl)}`);
+    }
+  }
 }
 
 async function fetchJson(url, options = {}) {
@@ -87,7 +146,7 @@ async function fetchLiveQrState(baseUrl) {
   return { tables, attendanceQr, notes };
 }
 
-async function printQrSection(title, apiBase, scanBase, state) {
+async function printQrSection(title, apiBase, scanBase, state, customLinks) {
   console.log(`\n============================================================`);
   console.log(`  QR CODES — ${title}`);
   if (scanBase !== apiBase) {
@@ -122,36 +181,52 @@ async function printQrSection(title, apiBase, scanBase, state) {
     const qr = await QRCode.toString(attendanceUrl, { type: 'terminal', small: true });
     console.log(qr.trimEnd());
   }
+
+  for (const item of customLinks.filter(c => c.qr)) {
+    const url = resolveLink(scanBase, item.pathOrUrl);
+    console.log(`\n--- ${item.label} ---`);
+    console.log(`  URL          : ${url}`);
+    const qr = await QRCode.toString(url, { type: 'terminal', small: true });
+    console.log(qr.trimEnd());
+  }
 }
 
 async function main() {
-  console.log('\nDineCraft — All View Links');
-  if (!onlyLocal) printBlock('Live (Render)', LIVE_BASE);
+  const customLinks = loadCustomLinks();
+  const [liveState, localState] = await Promise.all([
+    onlyLocal ? Promise.resolve(null) : fetchLiveQrState(LIVE_BASE),
+    onlyLive ? Promise.resolve(null) : fetchLiveQrState(LOCAL_BASE)
+  ]);
+
+  console.log('\nDineCraft — All View, Table QR & Staff QR Links');
+  if (!onlyLocal) printBlock('Live (Render)', LIVE_BASE, liveState, customLinks);
   if (!onlyLive) {
-    printBlock('Local (npm run api)', LOCAL_BASE);
-    if (LAN_BASE) printBlock('Local Wi-Fi / LAN (Phones & iPads)', LAN_BASE);
+    printBlock('Local (npm run api)', LOCAL_BASE, localState, customLinks);
+    if (LAN_BASE) printBlock('Local Wi-Fi / LAN (Phones & iPads)', LAN_BASE, localState, customLinks);
   }
 
   const targets = [];
-  if (!onlyLocal) targets.push({ title: 'Live (Render)', apiBase: LIVE_BASE, scanBase: LIVE_BASE });
-  if (!onlyLive) targets.push({ title: LAN_BASE ? 'Local / LAN Wi-Fi' : 'Local', apiBase: LOCAL_BASE, scanBase: LAN_BASE || LOCAL_BASE });
+  if (!onlyLocal) targets.push({ title: 'Live (Render)', apiBase: LIVE_BASE, scanBase: LIVE_BASE, state: liveState });
+  if (!onlyLive) targets.push({ title: LAN_BASE ? 'Local / LAN Wi-Fi' : 'Local', apiBase: LOCAL_BASE, scanBase: LAN_BASE || LOCAL_BASE, state: localState });
 
   let anyReachable = false;
   for (const target of targets) {
-    const state = await fetchLiveQrState(target.apiBase);
-    if (!state) {
+    if (!target.state) {
       console.log(`\n[!] ${target.title} (${target.apiBase}) is not reachable — skipping QR codes.`);
       continue;
     }
     anyReachable = true;
-    await printQrSection(target.title, target.apiBase, target.scanBase, state);
+    if (!skipQr) {
+      await printQrSection(target.title, target.apiBase, target.scanBase, target.state, customLinks);
+    }
   }
 
   if (!anyReachable) {
-    console.log('\nStart the local server with `npm run api` or pass `--live` when online to print scannable QR codes.');
+    console.log('\nStart the local server with `npm run api` or pass `--live` when online to load all live QR links & codes.');
   }
 
-  console.log('\nTip: pass `--live` (Render only) or `--local` (local/LAN only).\n');
+  console.log('\nTips: `--live` (Render only) · `--local` (local/LAN only) · `--no-qr` (links only).');
+  console.log('Add extra links in scripts/custom-links.json as [{"label":"My Link","pathOrUrl":"/path","qr":true}].\n');
 }
 
 main().catch(err => {

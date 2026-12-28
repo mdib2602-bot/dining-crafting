@@ -6224,18 +6224,33 @@ server.listen(PORT, HOST, () => {
   console.log(`DineCraft API listening on http://${HOST}:${PORT}`);
   if (DATABASE_URL !== 'pglite://memory') {
     const baseUrl = (process.env.RENDER_EXTERNAL_URL || process.env.PUBLIC_URL || `http://${HOST === '0.0.0.0' ? '127.0.0.1' : HOST}:${PORT}`).replace(/\/+$/, '');
-    console.log('\n=== DineCraft Links ===');
-    console.log(`  Table 01 iPad (QR) : ${baseUrl}/ipad/table-01`);
-    console.log(`  Customer Menu      : ${baseUrl}/table/table-01`);
-    console.log(`  Kitchen Console    : ${baseUrl}/kitchen              (kitchen / kitchen123)`);
-    console.log(`  Chef Order Display : ${baseUrl}/kitchen/display      (or ${baseUrl}/chef)`);
-    console.log(`  Cashier Console    : ${baseUrl}/cashier              (cashier / cashier123)`);
-    console.log(`  Admin Console      : ${baseUrl}/admin                (admin / admin123)`);
-    console.log(`  Administration     : ${baseUrl}/administration       (director / director123)`);
     const lanIp = getLanIp();
-    if (lanIp && !process.env.RENDER_EXTERNAL_URL) {
-      console.log(`  Phone/LAN iPad QR  : http://${lanIp}:${PORT}/ipad/table-01`);
-    }
-    console.log('=======================\n');
+    const scanBase = lanIp && !process.env.RENDER_EXTERNAL_URL ? `http://${lanIp}:${PORT}` : baseUrl;
+    void (async () => {
+      try {
+        const [tablesRes, attQr] = await Promise.all([
+          db.query('SELECT label, qr_slug, current_qr_token FROM dining_tables WHERE active = true ORDER BY id'),
+          getOrCreateAttendanceQr()
+        ]);
+        console.log('\n=== DineCraft Links ===');
+        console.log(`  Kitchen Console      : ${baseUrl}/kitchen                  (kitchen / kitchen123 · assistchef / kitchen123)`);
+        console.log(`  Chef Order Display   : ${baseUrl}/kitchen/display          (or ${baseUrl}/chef)`);
+        console.log(`  Cashier Console      : ${baseUrl}/cashier                  (cashier / cashier123 · waiter / cashier123)`);
+        console.log(`  Admin Console        : ${baseUrl}/admin                    (admin / admin123)`);
+        console.log(`  Administration       : ${baseUrl}/administration           (director / director123)`);
+        if (attQr?.token) {
+          console.log(`  Staff Attendance QR  : ${scanBase}/attendance/${encodeURIComponent(attQr.token)} (Shift start: ${attQr.shiftStartTime})`);
+        }
+        for (const t of tablesRes.rows) {
+          const tok = t.current_qr_token || t.qr_slug;
+          console.log(`  ${t.label} iPad (QR) : ${scanBase}/ipad/${encodeURIComponent(t.qr_slug)}`);
+          console.log(`  ${t.label} Guest QR  : ${scanBase}/table/${encodeURIComponent(tok)}`);
+        }
+        console.log('Run `npm run links` anytime to print all links + scannable terminal QR codes.');
+        console.log('=======================\n');
+      } catch {
+        // Keep startup quiet if link lookup fails
+      }
+    })();
   }
 });
