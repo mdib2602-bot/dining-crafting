@@ -2422,4 +2422,113 @@ describe('DineCraft Approved QR & Dining Session Acceptance Tests', () => {
     });
     assert.equal(tempBlocked.status, 403);
   });
+
+  test('AT-38: Project-wide duplicate prevention across menu, add-ons, tables, supplies, expenses, waitlist, and attendance', async () => {
+    const adminToken = await login('admin', 'admin123');
+    const dirToken = await login('director', 'director123');
+    const cashierToken = await login('cashier', 'cashier123');
+
+    // 1. Duplicate menu item + size (case-insensitive)
+    const dupMenu = await api('/api/admin/menu', {
+      method: 'POST',
+      token: adminToken,
+      body: {
+        category: 'Pizza',
+        name: '  wood-fired   margherita  ',
+        size: 'medium',
+        description: 'Duplicate test',
+        price: 56000,
+        calories: 680,
+        proteinG: 28,
+        fiberG: 5,
+        minutes: 9,
+        capacity: 2,
+        stock: 10,
+        mealRole: 'main'
+      }
+    });
+    assert.equal(dupMenu.status, 409);
+
+    // 2. Duplicate craft add-on (case-insensitive)
+    const dupAddon = await api('/api/admin/addons', {
+      method: 'POST',
+      token: adminToken,
+      body: {
+        name: 'extra   buffalo mozzarella',
+        section: 'cheese',
+        price: 3500,
+        calories: 110,
+        proteinG: 7,
+        fiberG: 0,
+        minutes: 0
+      }
+    });
+    assert.equal(dupAddon.status, 409);
+
+    // 3. Duplicate table label (case-insensitive) with new slug
+    const dupTable = await api('/api/admin/tables', {
+      method: 'POST',
+      token: adminToken,
+      body: { label: '  table   01 ', qrSlug: 'table-dup-99' }
+    });
+    assert.equal(dupTable.status, 409);
+
+    // 4. Duplicate raw supply name (case-insensitive)
+    const dupSupply = await api('/api/administration/inventory', {
+      method: 'POST',
+      token: dirToken,
+      body: {
+        name: 'cold-pressed   olive oil',
+        productType: 'Oils & Sauces',
+        unit: 'liters',
+        storageQuantity: 10,
+        reorderLevel: 2
+      }
+    });
+    assert.equal(dupSupply.status, 409);
+
+    // 5. Duplicate operating expense (case-insensitive name + category + monthly)
+    const dupExp = await api('/api/administration/expenses', {
+      method: 'POST',
+      token: dirToken,
+      body: {
+        name: '  restaurant   rent ',
+        category: 'rent',
+        amountMinor: 8500000,
+        recurrence: 'monthly'
+      }
+    });
+    assert.equal(dupExp.status, 409);
+
+    // 6. Duplicate waiting waitlist party (case-insensitive)
+    const wl1 = await api('/api/cashier/waitlist', {
+      method: 'POST',
+      token: cashierToken,
+      body: { partyName: 'Dup Party AT38', partySize: 2 }
+    });
+    assert.equal(wl1.status, 201);
+    const wl2 = await api('/api/cashier/waitlist', {
+      method: 'POST',
+      token: cashierToken,
+      body: { partyName: '  dup party   at38 ', partySize: 3 }
+    });
+    assert.equal(wl2.status, 409);
+
+    // 7. Duplicate simultaneous open shift via manual attendance
+    const staffList = (await api('/api/administration/overview', { token: dirToken })).data.staff;
+    const targetStaff = staffList.find(s => s.username === 'waiter') ?? staffList[0];
+    const att1 = await api('/api/administration/attendance', {
+      method: 'POST',
+      token: dirToken,
+      body: { staffId: targetStaff.id, status: 'present', notes: 'AT-38 shift 1' }
+    });
+    // Staff may already have an open shift from kitchen.sql seed; either 201 (newly opened) or 409 (already open)
+    assert.ok(att1.status === 201 || att1.status === 409);
+    const att2 = await api('/api/administration/attendance', {
+      method: 'POST',
+      token: dirToken,
+      body: { staffId: targetStaff.id, status: 'present', notes: 'AT-38 duplicate shift' }
+    });
+    assert.equal(att2.status, 409);
+  });
 });

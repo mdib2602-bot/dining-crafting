@@ -2743,10 +2743,21 @@ app.get('/api/cashier/waitlist', requireRole('cashier'), async (_, res) => {
 
 app.post('/api/cashier/waitlist', requireRole('cashier'), async (req, res) => {
   const { partyName, partySize } = req.body ?? {};
-  if (typeof partyName !== 'string' || !partyName.trim() || !Number.isInteger(partySize) || partySize < 1 || partySize > 30) {
+  const cleanParty = typeof partyName === 'string' ? partyName.trim().replace(/\s+/g, ' ').slice(0, 60) : '';
+  if (!cleanParty || !Number.isInteger(partySize) || partySize < 1 || partySize > 30) {
     fail(400, 'Enter a party name and size (1-30).');
   }
-  await db.query('INSERT INTO waitlist_entries(party_name, party_size) VALUES ($1, $2)', [partyName.trim().slice(0, 60), partySize]);
+  const { rowCount: dupWait } = await db.query(
+    `SELECT 1 FROM waitlist_entries
+     WHERE status = 'waiting'
+       AND LOWER(REGEXP_REPLACE(TRIM(party_name), '\\s+', ' ', 'g')) = LOWER($1)
+     LIMIT 1`,
+    [cleanParty]
+  );
+  if (dupWait) {
+    fail(409, `Party "${cleanParty}" is already waiting on the waitlist.`);
+  }
+  await db.query('INSERT INTO waitlist_entries(party_name, party_size) VALUES ($1, $2)', [cleanParty, partySize]);
   emitStaff('cashier');
   res.status(201).json({ ok: true });
 });
@@ -3771,16 +3782,35 @@ app.post('/api/admin/menu', requireRole('admin'), async (req, res) => {
   if (imageUrl !== undefined && !isValidImageUrl(imageUrl)) {
     fail(400, 'Image must be a valid /path, https:// URL, or uploaded JPG/PNG/WebP image (max ~600 KB).');
   }
+  const cleanName = name.trim().replace(/\s+/g, ' ');
+  const cleanSize = size.trim().replace(/\s+/g, ' ');
+  const { rows: [dupMenu] } = await db.query(
+    `SELECT id, deleted_at FROM menu_variants
+     WHERE LOWER(REGEXP_REPLACE(TRIM(name), '\\s+', ' ', 'g')) = LOWER($1)
+       AND LOWER(REGEXP_REPLACE(TRIM(size), '\\s+', ' ', 'g')) = LOWER($2)
+       AND COALESCE(craft_base, '') = COALESCE($3, '')
+     LIMIT 1`,
+    [cleanName, cleanSize, cleanCraftBase]
+  );
+  if (dupMenu) {
+    fail(
+      409,
+      dupMenu.deleted_at
+        ? `"${cleanName}" (${cleanSize}) is currently in Archived — restore it instead.`
+        : `"${cleanName}" (${cleanSize}) already exists.`
+    );
+  }
+
   const slugKey = (typeof itemKey === 'string' && itemKey.trim())
     ? itemKey.trim().toLowerCase().replace(/[^a-z0-9-]+/g, '-')
-    : name.trim().toLowerCase().replace(/[^a-z0-9]+/g, '-');
+    : cleanName.toLowerCase().replace(/[^a-z0-9]+/g, '-');
 
   const createdVariant = await transaction(async client => {
     const { rows: [variant] } = await client.query(
       `INSERT INTO menu_variants(item_key, category, name, description, size, price, calories, protein_g, fiber_g, minutes, capacity, stock, meal_role, craft_base, sort_order, dietary_tags, name_tr, description_tr)
        VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, COALESCE((SELECT MAX(sort_order) FROM menu_variants), 0) + 1, $15, $16, $17)
        RETURNING *`,
-      [slugKey, category, name.trim(), String(description ?? '').trim(), size.trim(), price, calories, proteinG, fiberG, minutes, capacity, stock, mealRole, cleanCraftBase, cleanDietaryTags, cleanNameTr, cleanDescTr]
+      [slugKey, category, cleanName, String(description ?? '').trim(), cleanSize, price, calories, proteinG, fiberG, minutes, capacity, stock, mealRole, cleanCraftBase, cleanDietaryTags, cleanNameTr, cleanDescTr]
     );
     const { rows: [inv] } = await client.query(
       `INSERT INTO inventory_items(name, sku, unit, storage_quantity, reorder_level, variant_id)
@@ -3845,6 +3875,26 @@ app.patch('/api/admin/menu/:id', requireRole('admin'), async (req, res) => {
     fail(400, 'Invalid menu update values.');
   }
 
+  const cleanName = name.trim().replace(/\s+/g, ' ');
+  const cleanSize = size.trim().replace(/\s+/g, ' ');
+  const { rows: [dupMenu] } = await db.query(
+    `SELECT id, deleted_at FROM menu_variants
+     WHERE id <> $4
+       AND LOWER(REGEXP_REPLACE(TRIM(name), '\\s+', ' ', 'g')) = LOWER($1)
+       AND LOWER(REGEXP_REPLACE(TRIM(size), '\\s+', ' ', 'g')) = LOWER($2)
+       AND COALESCE(craft_base, '') = COALESCE($3, (SELECT COALESCE(craft_base, '') FROM menu_variants WHERE id = $4))
+     LIMIT 1`,
+    [cleanName, cleanSize, cleanCraftBase, Number(req.params.id)]
+  );
+  if (dupMenu) {
+    fail(
+      409,
+      dupMenu.deleted_at
+        ? `Another item "${cleanName}" (${cleanSize}) exists in Archived.`
+        : `Another menu item named "${cleanName}" (${cleanSize}) already exists.`
+    );
+  }
+
   const { rows: [updated] } = await db.query(
     `UPDATE menu_variants
      SET category = $2, name = $3, description = $4, size = $5, price = $6,
@@ -3856,7 +3906,7 @@ app.patch('/api/admin/menu/:id', requireRole('admin'), async (req, res) => {
      WHERE id = $1
      RETURNING id, item_key`,
     [
-      Number(req.params.id), category, name.trim(), String(description ?? '').trim(), size.trim(), price,
+      Number(req.params.id), category, cleanName, String(description ?? '').trim(), cleanSize, price,
       calories, proteinG, fiberG, minutes, capacity, active, mealRole, cleanCraftBase,
       hasDietary, cleanDietaryTags, hasNameTr, cleanNameTr, hasDescTr, cleanDescTr
     ]
@@ -3996,6 +4046,20 @@ app.post('/api/admin/addons', requireRole('admin'), async (req, res) => {
   ) {
     fail(400, 'Enter valid ingredient name (2-60 chars), section, price, nutrition, and duration (0-60 min).');
   }
+  const { rows: [dupAddon] } = await db.query(
+    `SELECT id, deleted_at FROM menu_addons
+     WHERE LOWER(REGEXP_REPLACE(TRIM(name), '\\s+', ' ', 'g')) = LOWER($1)
+     LIMIT 1`,
+    [cleanName]
+  );
+  if (dupAddon) {
+    fail(
+      409,
+      dupAddon.deleted_at
+        ? `Ingredient "${cleanName}" is currently in Archived — restore it instead.`
+        : `An ingredient named "${cleanName}" already exists.`
+    );
+  }
   try {
     await db.query(
       `INSERT INTO menu_addons (name, section, price, calories, protein_g, fiber_g, minutes, craft_bases, sort_order, active)
@@ -4032,6 +4096,20 @@ app.patch('/api/admin/addons/:id', requireRole('admin'), async (req, res) => {
     || typeof active !== 'boolean'
   ) {
     fail(400, 'Invalid ingredient update values.');
+  }
+  const { rows: [dupAddon] } = await db.query(
+    `SELECT id, deleted_at FROM menu_addons
+     WHERE id <> $2 AND LOWER(REGEXP_REPLACE(TRIM(name), '\\s+', ' ', 'g')) = LOWER($1)
+     LIMIT 1`,
+    [cleanName, Number(req.params.id)]
+  );
+  if (dupAddon) {
+    fail(
+      409,
+      dupAddon.deleted_at
+        ? `Another ingredient "${cleanName}" exists in Archived.`
+        : `Another ingredient already uses the name "${cleanName}".`
+    );
   }
   try {
     const { rowCount } = await db.query(
@@ -4199,7 +4277,7 @@ app.put('/api/admin/images', requireRole('admin'), async (req, res) => {
 
 app.post('/api/admin/tables', requireRole('admin'), async (req, res) => {
   const { label, qrSlug } = req.body ?? {};
-  const cleanLabel = typeof label === 'string' ? label.trim() : '';
+  const cleanLabel = typeof label === 'string' ? label.trim().replace(/\s+/g, ' ') : '';
   const cleanSlug = typeof qrSlug === 'string' ? qrSlug.trim().toLowerCase() : '';
   if (
     cleanLabel.length < 2 || cleanLabel.length > 40
@@ -4210,6 +4288,16 @@ app.post('/api/admin/tables', requireRole('admin'), async (req, res) => {
   }
   if (RESERVED_TABLE_SLUGS.has(cleanSlug)) {
     fail(400, 'That QR slug is reserved for system routes.');
+  }
+  const { rowCount: dupTable } = await db.query(
+    `SELECT 1 FROM dining_tables
+     WHERE LOWER(REGEXP_REPLACE(TRIM(label), '\\s+', ' ', 'g')) = LOWER($1)
+        OR LOWER(qr_slug) = LOWER($2)
+     LIMIT 1`,
+    [cleanLabel, cleanSlug]
+  );
+  if (dupTable) {
+    fail(409, 'A table with that label or QR slug already exists.');
   }
   try {
     await transaction(async client => {
@@ -5407,6 +5495,19 @@ app.post('/api/administration/expenses', requireRole('administration'), async (r
   if (!EXPENSE_RECURRENCES.has(recurrence)) fail(400, 'Select monthly or one_time recurrence.');
   if (!Number.isInteger(cleanAmt) || cleanAmt < 0 || cleanAmt > 10_000_000_000) fail(400, 'Enter a valid expense amount.');
 
+  const { rowCount: dupExp } = await db.query(
+    `SELECT 1 FROM operating_expenses
+     WHERE LOWER(REGEXP_REPLACE(TRIM(name), '\\s+', ' ', 'g')) = LOWER($1)
+       AND category = $2
+       AND recurrence = $3
+       AND (recurrence = 'monthly' OR expense_date = $4::date)
+     LIMIT 1`,
+    [cleanName, category, recurrence, cleanDate]
+  );
+  if (dupExp) {
+    fail(409, `An operating expense named "${cleanName}" already exists in this category.`);
+  }
+
   const { rows: [created] } = await db.query(
     `INSERT INTO operating_expenses(name, category, amount_minor, recurrence, expense_date, include_in_pnl, notes)
      VALUES ($1, $2, $3, $4, $5::date, $6, $7)
@@ -5447,6 +5548,20 @@ app.patch('/api/administration/expenses/:id', requireRole('administration'), asy
   if (!EXPENSE_CATEGORIES.has(nextCat)) fail(400, 'Select a valid expense category.');
   if (!EXPENSE_RECURRENCES.has(nextRec)) fail(400, 'Select monthly or one_time recurrence.');
   if (!Number.isInteger(nextAmt) || nextAmt < 0 || nextAmt > 10_000_000_000) fail(400, 'Enter a valid expense amount.');
+
+  const { rowCount: dupExp } = await db.query(
+    `SELECT 1 FROM operating_expenses
+     WHERE id <> $5
+       AND LOWER(REGEXP_REPLACE(TRIM(name), '\\s+', ' ', 'g')) = LOWER($1)
+       AND category = $2
+       AND recurrence = $3
+       AND (recurrence = 'monthly' OR expense_date = $4::date)
+     LIMIT 1`,
+    [nextName, nextCat, nextRec, nextDate, existing.id]
+  );
+  if (dupExp) {
+    fail(409, `Another operating expense named "${nextName}" already exists in this category.`);
+  }
 
   const { rows: [updated] } = await db.query(
     `UPDATE operating_expenses
@@ -5688,6 +5803,21 @@ app.post('/api/administration/inventory', requireRole('administration'), async (
   const cleanQty = Math.round(qtyNum * 100) / 100;
   const cleanReorder = Math.round(reorderNum * 100) / 100;
   const cleanCost = Math.round(costNum);
+  const { rows: [dupInv] } = await db.query(
+    `SELECT id, deleted_at FROM inventory_items
+     WHERE variant_id IS NULL
+       AND (LOWER(REGEXP_REPLACE(TRIM(name), '\\s+', ' ', 'g')) = LOWER($1) OR LOWER(sku) = LOWER($2))
+     LIMIT 1`,
+    [cleanName, cleanSku]
+  );
+  if (dupInv) {
+    fail(
+      409,
+      dupInv.deleted_at
+        ? `Supply "${cleanName}" is currently in Archived — restore it instead.`
+        : `A supply product named "${cleanName}" or SKU "${cleanSku}" already exists.`
+    );
+  }
   try {
     await transaction(async client => {
       const { rows: [item] } = await client.query(
@@ -5729,6 +5859,22 @@ app.patch('/api/administration/inventory/:id', requireRole('administration'), as
     fail(400, 'Provide valid supply details.');
   }
   const cleanReorder = Math.round(reorderNum * 100) / 100;
+  const { rows: [dupInv] } = await db.query(
+    `SELECT id, deleted_at FROM inventory_items
+     WHERE variant_id IS NULL
+       AND id <> $2
+       AND LOWER(REGEXP_REPLACE(TRIM(name), '\\s+', ' ', 'g')) = LOWER($1)
+     LIMIT 1`,
+    [cleanName, req.params.id]
+  );
+  if (dupInv) {
+    fail(
+      409,
+      dupInv.deleted_at
+        ? `Another supply "${cleanName}" exists in Archived.`
+        : `Another supply product already uses the name "${cleanName}".`
+    );
+  }
   const { rowCount } = await db.query(
     `UPDATE inventory_items
      SET name = $2, product_type = $3, unit = $4, reorder_level = $5,
@@ -5899,6 +6045,13 @@ app.post('/api/administration/attendance', requireRole('administration'), async 
   if (!staffRow) fail(404, 'Staff account not found.');
   if (staffRow.deleted_at || !staffRow.active) {
     fail(403, 'This staff account is disabled or deleted and cannot start a shift.');
+  }
+  const { rowCount: alreadyOpen } = await db.query(
+    'SELECT 1 FROM staff_attendance WHERE staff_id = $1 AND clock_out IS NULL LIMIT 1',
+    [staffId]
+  );
+  if (alreadyOpen) {
+    fail(409, 'This staff member already has an active open shift. Clock them out first.');
   }
   await db.query(
     'INSERT INTO staff_attendance(staff_id, status, notes) VALUES ($1, $2, $3)',
