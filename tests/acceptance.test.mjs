@@ -760,11 +760,20 @@ describe('DineCraft Approved QR & Dining Session Acceptance Tests', () => {
     assert.equal(secRes.status, 201);
     const salsaSec = secRes.data;
 
-    // Customer config exposes all three live
-    const cfg1 = (await api('/api/customer-config')).data;
+    // Customer config exposes all three live immediately (even before items are added) with Cache-Control: no-store
+    const cfgRawRes = await fetch(`${API_BASE}/api/customer-config`);
+    assert.equal(cfgRawRes.status, 200);
+    assert.equal(cfgRawRes.headers.get('cache-control'), 'no-store');
+    const cfg1 = await cfgRawRes.json();
     assert.ok(cfg1.categories.some(c => c.key === 'Desserts'));
     assert.ok(cfg1.craftStyles.some(s => s.key === tacoStyle.key));
     assert.ok(cfg1.addonSections.some(s => s.key === salsaSec.key));
+
+    // Customer hub views must never hide newly added empty styles or categories
+    const mealBuilderSrc = readFileSync(new URL('../src/features/customer/MealBuilder.tsx', import.meta.url), 'utf8');
+    const menuViewSrc = readFileSync(new URL('../src/features/customer/MenuView.tsx', import.meta.url), 'utf8');
+    assert.ok(!mealBuilderSrc.includes('if (!list.length) return null;'));
+    assert.ok(!menuViewSrc.includes('if (!list.length) return null;'));
 
     // Create dish in new Desserts category (verifies DB CHECK drop) + Craft base & addon in new style/section
     assert.equal((await api('/api/admin/menu', {

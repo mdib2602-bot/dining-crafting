@@ -18,8 +18,7 @@ type Props = {
 
 export function HomeView({ tableLabel, images, dishes, categoryMeta = CATEGORY_META, topDishKeys, hasSession, billTotalMinor, go }: Props) {
   const [lang] = useLang();
-  const liveCategoryCount =
-    categoryMeta.filter(cat => dishes.some(d => d.category === cat.category)).length || categoryMeta.length;
+  const liveCategoryCount = categoryMeta.length;
   const popular =
     topDishKeys && topDishKeys.length > 0
       ? topDishKeys

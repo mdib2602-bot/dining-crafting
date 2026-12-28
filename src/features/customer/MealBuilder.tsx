@@ -103,19 +103,22 @@ function resolveAddonSection(addon: MenuAddon): string {
   return hit ? hit.section : addon.section || 'extra';
 }
 
-function groupAddons(addons: MenuAddon[], sectionList?: CategoryConfig[]): { title: string; items: MenuAddon[] }[] {
+function groupAddons(addons: MenuAddon[], allAddons: MenuAddon[], sectionList?: CategoryConfig[]): { title: string; items: MenuAddon[] }[] {
   const specs: { section: string; title: string }[] =
     sectionList && sectionList.length > 0
       ? sectionList.map(s => ({ section: s.key, title: s.label }))
       : DEFAULT_ADDON_GROUPS.map(g => ({ section: g.section, title: g.title }));
+  const hasExplicitSections = Boolean(sectionList && sectionList.length > 0);
   const used = new Set<number>();
   const groups = specs
     .map(g => {
       const items = addons.filter(a => !used.has(a.id) && resolveAddonSection(a) === g.section);
       items.forEach(a => used.add(a.id));
-      return { title: g.title, items };
+      const existsAnywhere = allAddons.some(a => resolveAddonSection(a) === g.section);
+      return { title: g.title, items, keepEmpty: hasExplicitSections && !existsAnywhere };
     })
-    .filter(g => g.items.length > 0);
+    .filter(g => g.items.length > 0 || g.keepEmpty)
+    .map(({ title, items }) => ({ title, items }));
   const rest = addons.filter(a => !used.has(a.id));
   if (rest.length > 0) groups.push({ title: 'Other Ingredients', items: rest });
   return groups;
@@ -144,8 +147,8 @@ export function MealBuilder({ menu, addons, craftStyles, addonSections, images, 
   const styleDefs = useMemo(
     () =>
       craftStyles && craftStyles.length > 0
-        ? craftStyles.map(s => ({ key: s.key, label: s.label, blurb: s.blurb || '' }))
-        : DEFAULT_BASE_TABS.map(s => ({ ...s, blurb: '' })),
+        ? craftStyles.map(s => ({ key: s.key, label: s.label, blurb: s.blurb || '', defaultCategory: s.default_category || '' }))
+        : DEFAULT_BASE_TABS.map(s => ({ ...s, blurb: '', defaultCategory: '' })),
     [craftStyles]
   );
 
@@ -171,6 +174,8 @@ export function MealBuilder({ menu, addons, craftStyles, addonSections, images, 
             ? prev
             : (nextMains.find(m => m.stock > 0) ?? nextMains[0])?.id ?? null
         );
+      } else {
+        setMainId(null);
       }
     } else {
       setBaseFilter('all');
@@ -222,7 +227,10 @@ export function MealBuilder({ menu, addons, craftStyles, addonSections, images, 
     }
   }
 
-  const activeBaseStyle = useMemo(() => selected.find(v => Boolean(v.craft_base))?.craft_base ?? null, [selected]);
+  const activeBaseStyle = useMemo(
+    () => selected.find(v => Boolean(v.craft_base))?.craft_base ?? (styleKey || null),
+    [selected, styleKey]
+  );
   const activeBaseLabel = useMemo(
     () => (activeBaseStyle ? baseTabs.find(t => t.key === activeBaseStyle)?.label ?? activeBaseStyle : null),
     [activeBaseStyle, baseTabs]
@@ -299,7 +307,7 @@ export function MealBuilder({ menu, addons, craftStyles, addonSections, images, 
     });
   }
 
-  const addonGroups = useMemo(() => groupAddons(visibleAddons, addonSections), [visibleAddons, addonSections]);
+  const addonGroups = useMemo(() => groupAddons(visibleAddons, addons, addonSections), [visibleAddons, addons, addonSections]);
 
   function handleAdd() {
     onAddMeal(selected, chosenAddonSelections, 'Custom Meal');
@@ -323,9 +331,12 @@ export function MealBuilder({ menu, addons, craftStyles, addonSections, images, 
         <div className="cx-hub-grid">
           {styleDefs.map(st => {
             const list = mains.filter(m => m.craft_base === st.key);
-            if (!list.length) return null;
-            const minPrice = Math.min(...list.map(v => v.price));
-            const img = resolveItemImage(images, list[0]) ?? images.hero ?? '/hero-craft.jpg';
+            const minPrice = list.length > 0 ? Math.min(...list.map(v => v.price)) : null;
+            const img =
+              (list[0] ? resolveItemImage(images, list[0]) : undefined)
+              ?? (st.defaultCategory ? images.categories?.[st.defaultCategory] : undefined)
+              ?? images.hero
+              ?? '/hero-craft.jpg';
             return (
               <button
                 key={st.key}
@@ -339,7 +350,7 @@ export function MealBuilder({ menu, addons, craftStyles, addonSections, images, 
                   {st.blurb && <small>{localizeCategoryBlurb(st.blurb, lang)}</small>}
                   <span className="cx-hub-meta">
                     <span>{list.length} {lang === 'tr' ? 'taban' : (list.length === 1 ? 'base' : 'bases')}</span>
-                    <span>{t(lang, 'from')} {money(minPrice)}</span>
+                    <span>{minPrice !== null ? `${t(lang, 'from')} ${money(minPrice)}` : (lang === 'tr' ? 'Yakında' : 'Coming soon')}</span>
                   </span>
                 </span>
               </button>
@@ -432,7 +443,11 @@ export function MealBuilder({ menu, addons, craftStyles, addonSections, images, 
             ))}
           </div>
         )}
-        {filteredMains.map(item => {
+        {filteredMains.length === 0 ? (
+          <p className="cx-muted small" style={{ marginTop: 8 }}>
+            {lang === 'tr' ? 'Bu stile henüz taban eklenmedi.' : 'No bases added to this style yet.'}
+          </p>
+        ) : filteredMains.map(item => {
           const on = item.id === mainId;
           const out = item.stock <= 0;
           return (
@@ -506,7 +521,11 @@ export function MealBuilder({ menu, addons, craftStyles, addonSections, images, 
                     {groupCount > 0 ? `${groupCount} · ${groupGrams}g` : 'Optional'}
                   </span>
                 </div>
-                {group.items.map(addon => {
+                {group.items.length === 0 ? (
+                  <p className="cx-muted small" style={{ marginTop: 6 }}>
+                    {lang === 'tr' ? 'Bu bölüme henüz malzeme eklenmedi.' : 'No ingredients added to this section yet.'}
+                  </p>
+                ) : group.items.map(addon => {
                   const grams = addonGrams[addon.id] ?? 0;
                   const unitGrams = addonServingGrams(addon);
                   const ratio = grams > 0 ? grams / unitGrams : 1;

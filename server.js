@@ -1279,6 +1279,7 @@ app.get('/api/menu', async (_, res) => {
     );
     return rows;
   });
+  res.set('Cache-Control', 'no-store');
   res.set('X-Cache', hit ? 'HIT' : 'MISS');
   res.json(data);
 });
@@ -1293,12 +1294,14 @@ app.get('/api/addons', async (_, res) => {
     );
     return rows;
   });
+  res.set('Cache-Control', 'no-store');
   res.set('X-Cache', hit ? 'HIT' : 'MISS');
   res.json(data);
 });
 
 app.get('/api/customer-config', async (_, res) => {
   const { data, hit } = await fetchCatalogCached('customerConfig', loadCustomerConfigFromDb);
+  res.set('Cache-Control', 'no-store');
   res.set('X-Cache', hit ? 'HIT' : 'MISS');
   res.json(data);
 });

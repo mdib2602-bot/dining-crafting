@@ -137,8 +137,7 @@ export function MenuView({ dishes, images, categoryMeta = CATEGORY_META, topDish
 
   // Dedicated Category Hub (/menu): click any category card to open its own page (/menu/:slug)
   if (!activeCat) {
-    const visibleCategories = activeMeta.filter(cat => dishes.some(d => d.category === cat.category));
-    const liveCategoryCount = visibleCategories.length || activeMeta.length;
+    const liveCategoryCount = activeMeta.length;
     const globalMatches = dietFilter === 'all'
       ? []
       : dishes.filter(d => d.variants.some(v => (v.dietary_tags ?? []).includes(dietFilter)));
@@ -216,9 +215,12 @@ export function MenuView({ dishes, images, categoryMeta = CATEGORY_META, topDish
           <div className="cx-hub-grid">
             {activeMeta.map(cat => {
               const list = dishes.filter(d => d.category === cat.category);
-              if (!list.length) return null;
-              const minPrice = Math.min(...list.flatMap(d => d.variants.map(v => v.price)));
-              const img = images.categories?.[cat.category] ?? resolveItemImage(images, list[0].variants[0]) ?? images.hero ?? '/hero-craft.jpg';
+              const minPrice = list.length > 0 ? Math.min(...list.flatMap(d => d.variants.map(v => v.price))) : null;
+              const img =
+                images.categories?.[cat.category]
+                ?? (list[0] ? resolveItemImage(images, list[0].variants[0]) : undefined)
+                ?? images.hero
+                ?? '/hero-craft.jpg';
               return (
                 <button
                   key={cat.slug}
@@ -232,7 +234,7 @@ export function MenuView({ dishes, images, categoryMeta = CATEGORY_META, topDish
                     {cat.blurb && <small>{localizeCategoryBlurb(cat.blurb, lang)}</small>}
                     <span className="cx-hub-meta">
                       <span>{list.length} {lang === 'tr' ? 'tabak' : (list.length === 1 ? 'plate' : 'plates')}</span>
-                      <span>{t(lang, 'from')} {money(minPrice)}</span>
+                      <span>{minPrice !== null ? `${t(lang, 'from')} ${money(minPrice)}` : (lang === 'tr' ? 'Yakında' : 'Coming soon')}</span>
                     </span>
                   </span>
                 </button>
