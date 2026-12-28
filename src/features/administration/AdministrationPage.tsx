@@ -20,7 +20,10 @@ import type {
   CategoryConfig,
   ConsumptionLogRow,
   ConsumptionRow,
+  ExpenseCategory,
+  ExpenseRecurrence,
   InventoryItem,
+  PnlSettings,
   ReviewRow
 } from '../../shared/types';
 import { DateRangeFilterBar } from '../staff/DateRangeFilterBar';
@@ -28,6 +31,7 @@ import { SessionBillModal, useSessionBillModal } from '../staff/SessionBillModal
 import { SocketStatusPill } from '../staff/SocketStatusPill';
 import { RecipeEditor } from '../staff/RecipeEditor';
 import { StaffLayout } from '../staff/StaffLayout';
+import { PayrollPanel } from './PayrollPanel';
 import { TaxBillingPanel, formatBillingSummaryBadge } from './TaxBillingPanel';
 
 const DEFAULT_UNITS = ['kg', 'g', 'liters', 'pcs', 'boxes', 'packs'];
@@ -43,7 +47,7 @@ const WASTE_CAT_LABELS: Record<string, string> = {
 };
 
 function AdministrationConsole({ token }: { token: string }) {
-  const [tab, setTab] = useState<'inventory' | 'recipes' | 'consumption' | 'pnl' | 'tax' | 'attendance' | 'reviews'>('inventory');
+  const [tab, setTab] = useState<'inventory' | 'recipes' | 'consumption' | 'pnl' | 'payroll' | 'tax' | 'attendance' | 'reviews'>('inventory');
   const [data, setData] = useState<AdministrationOverview | null>(null);
   const [error, setError] = useState('');
   const [notice, setNotice] = useState('');
@@ -96,6 +100,9 @@ function AdministrationConsole({ token }: { token: string }) {
   const [historyToDate, setHistoryToDate] = useState('');
   const [pnlReport, setPnlReport] = useState<{
     profitAndLoss: AdministrationOverview['profitAndLoss'];
+    pnlSettings?: AdministrationOverview['pnlSettings'];
+    payroll?: AdministrationOverview['payroll'];
+    operatingExpenses?: AdministrationOverview['operatingExpenses'];
     orderHistory: AdministrationOverview['orderHistory'];
     refunds?: AdministrationOverview['refunds'];
     voids?: AdministrationOverview['voids'];
@@ -106,9 +113,16 @@ function AdministrationConsole({ token }: { token: string }) {
     paymentBreakdown?: AdministrationOverview['paymentBreakdown'];
   } | null>(null);
   const [pnlLoading, setPnlLoading] = useState(false);
-  const [deductKdvFromProfit, setDeductKdvFromProfit] = useState(true);
-  const [includeWasteInProfit, setIncludeWasteInProfit] = useState(true);
   const [extraExpensesInput, setExtraExpensesInput] = useState('');
+  const [expName, setExpName] = useState('');
+  const [expCategory, setExpCategory] = useState<ExpenseCategory>('rent');
+  const [expAmountTry, setExpAmountTry] = useState('');
+  const [expRecurrence, setExpRecurrence] = useState<ExpenseRecurrence>('monthly');
+  const [expDate, setExpDate] = useState(() => toLocalYmd());
+  const [expNotes, setExpNotes] = useState('');
+  const [editingExpId, setEditingExpId] = useState<string | null>(null);
+  const [editExpAmtTry, setEditExpAmtTry] = useState('');
+  const [editExpCat, setEditExpCat] = useState<ExpenseCategory>('other');
 
   const [attDatePreset, setAttDatePreset] = useState<DateFilterPreset>('all');
   const [attSelectedDay, setAttSelectedDay] = useState(() => toLocalYmd());
@@ -483,7 +497,7 @@ function AdministrationConsole({ token }: { token: string }) {
   );
 
   useEffect(() => {
-    if (tab !== 'pnl') return;
+    if (tab !== 'pnl' && tab !== 'payroll') return;
     if (!pnlRange.fromIso && !pnlRange.toIso) {
       setPnlReport(null);
       setPnlLoading(false);
@@ -496,6 +510,9 @@ function AdministrationConsole({ token }: { token: string }) {
     if (pnlRange.toIso) params.set('to', pnlRange.toIso);
     apiFetch<{
       profitAndLoss: AdministrationOverview['profitAndLoss'];
+      pnlSettings?: AdministrationOverview['pnlSettings'];
+      payroll?: AdministrationOverview['payroll'];
+      operatingExpenses?: AdministrationOverview['operatingExpenses'];
       orderHistory: AdministrationOverview['orderHistory'];
       refunds?: AdministrationOverview['refunds'];
       voids?: AdministrationOverview['voids'];
@@ -518,6 +535,104 @@ function AdministrationConsole({ token }: { token: string }) {
       cancelled = true;
     };
   }, [tab, pnlRange.fromIso, pnlRange.toIso, token, data]);
+
+  async function savePnlSettingPatch(patch: Partial<PnlSettings>) {
+    const current: PnlSettings = data?.pnlSettings ?? {
+      deductKdv: true,
+      includeWaste: true,
+      includePayroll: true,
+      includeOperatingExpenses: true,
+      prorateMonthly: true,
+      includeOpenShifts: false
+    };
+    const next = { ...current, ...patch };
+    setBusy(true);
+    setError('');
+    try {
+      await apiFetch<PnlSettings>('/api/administration/pnl-settings', {
+        method: 'PUT',
+        token,
+        body: next
+      });
+      await loadOverview();
+      setNotice('Updated Profit & Loss calculation settings.');
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Could not update P&L settings.');
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function addOperatingExpense(e: FormEvent) {
+    e.preventDefault();
+    const amt = Number(expAmountTry);
+    if (!expName.trim() || !Number.isFinite(amt) || amt < 0) {
+      setError('Enter a valid expense name and amount.');
+      return;
+    }
+    setBusy(true);
+    setError('');
+    try {
+      await apiFetch('/api/administration/expenses', {
+        method: 'POST',
+        token,
+        body: {
+          name: expName.trim(),
+          category: expCategory,
+          amountMinor: Math.round(amt * 100),
+          recurrence: expRecurrence,
+          expenseDate: expDate,
+          includeInPnl: true,
+          notes: expNotes.trim()
+        }
+      });
+      setExpName('');
+      setExpAmountTry('');
+      setExpNotes('');
+      await loadOverview();
+      setNotice('Added operating expense to Profit & Loss.');
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Could not add expense.');
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function patchExpense(id: string, body: Record<string, unknown>, msg: string) {
+    setBusy(true);
+    setError('');
+    try {
+      await apiFetch(`/api/administration/expenses/${encodeURIComponent(id)}`, {
+        method: 'PATCH',
+        token,
+        body
+      });
+      setEditingExpId(null);
+      await loadOverview();
+      setNotice(msg);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Could not update expense.');
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function deleteExpense(id: string) {
+    setBusy(true);
+    setError('');
+    try {
+      await apiFetch(`/api/administration/expenses/${encodeURIComponent(id)}`, {
+        method: 'DELETE',
+        token
+      });
+      await loadOverview();
+      setNotice('Removed operating expense.');
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Could not delete expense.');
+    } finally {
+      setBusy(false);
+    }
+  }
 
   useEffect(() => {
     const attToken = data?.attendanceQr?.token;
@@ -794,6 +909,9 @@ function AdministrationConsole({ token }: { token: string }) {
         </button>
         <button type="button" aria-pressed={tab === 'pnl'} onClick={() => setTab('pnl')}>
           Order History & Profit/Loss
+        </button>
+        <button type="button" aria-pressed={tab === 'payroll'} onClick={() => setTab('payroll')}>
+          Staff Salaries &amp; Payroll
         </button>
         <button type="button" aria-pressed={tab === 'tax'} onClick={() => setTab('tax')}>
           Tax & Billing ({formatBillingSummaryBadge(data?.billingSettings)})
@@ -1619,10 +1737,66 @@ function AdministrationConsole({ token }: { token: string }) {
           }}
           onError={msg => setError(msg)}
         />
+      ) : tab === 'payroll' ? (
+        (() => {
+          const hasFilter = Boolean(pnlRange.fromIso || pnlRange.toIso);
+          const effectivePayroll = (hasFilter && pnlReport?.payroll) ? pnlReport.payroll : (data.payroll ?? {
+            totalPayrollMinor: 0,
+            monthlySalariesMinor: 0,
+            hourlyWagesMinor: 0,
+            liveOpenShiftWagesMinor: 0,
+            bonusesMinor: 0,
+            totalQrHours: 0,
+            clockedInCount: 0,
+            periodDays: 30,
+            sections: []
+          });
+          const settings = data.pnlSettings ?? {
+            deductKdv: true,
+            includeWaste: true,
+            includePayroll: true,
+            includeOperatingExpenses: true,
+            prorateMonthly: true,
+            includeOpenShifts: false
+          };
+          return (
+            <PayrollPanel
+              token={token}
+              payroll={effectivePayroll}
+              loading={pnlLoading}
+              includeOpenShifts={settings.includeOpenShifts}
+              onToggleOpenShifts={next => void savePnlSettingPatch({ includeOpenShifts: next })}
+              preset={historyDatePreset}
+              selectedDay={historySelectedDay}
+              fromDate={historyFromDate}
+              toDate={historyToDate}
+              periodLabel={pnlRange.label}
+              onPresetChange={setHistoryDatePreset}
+              onSelectedDayChange={setHistorySelectedDay}
+              onFromChange={setHistoryFromDate}
+              onToChange={setHistoryToDate}
+              onSaved={async msg => {
+                await loadOverview();
+                setNotice(msg);
+              }}
+              onError={msg => setError(msg)}
+            />
+          );
+        })()
       ) : tab === 'pnl' ? (
         (() => {
           const hasPnlFilter = Boolean(pnlRange.fromIso || pnlRange.toIso);
           const effectivePnl = hasPnlFilter && pnlReport ? pnlReport.profitAndLoss : data.profitAndLoss;
+          const effectivePayroll = (hasPnlFilter && pnlReport?.payroll) ? pnlReport.payroll : (data.payroll ?? null);
+          const effectiveExpenses = (hasPnlFilter && pnlReport?.operatingExpenses) ? pnlReport.operatingExpenses : (data.operatingExpenses ?? []);
+          const settings: PnlSettings = data.pnlSettings ?? {
+            deductKdv: true,
+            includeWaste: true,
+            includePayroll: true,
+            includeOperatingExpenses: true,
+            prorateMonthly: true,
+            includeOpenShifts: false
+          };
           const effectiveHistory = hasPnlFilter && pnlReport ? pnlReport.orderHistory : data.orderHistory;
           const effectiveRefunds = hasPnlFilter && pnlReport ? (pnlReport.refunds ?? []) : (data.refunds ?? []);
           const effectiveVoids = hasPnlFilter && pnlReport ? (pnlReport.voids ?? []) : (data.voids ?? []);
@@ -1637,14 +1811,22 @@ function AdministrationConsole({ token }: { token: string }) {
           const voidTotalCount = effectivePnl.voidCount ?? effectiveVoids.length;
           const maxHourOrders = Math.max(1, ...effectivePeakHours.map(h => h.orderCount));
           const taxMinor = effectivePnl.taxCollectedMinor ?? 0;
-          const baseRevenue = deductKdvFromProfit
-            ? (effectivePnl.netRevenueMinor ?? Math.max(0, effectivePnl.revenueMinor - taxMinor))
-            : effectivePnl.revenueMinor;
-          const wasteApplied = includeWasteInProfit ? effectivePnl.wasteCostMinor : 0;
+          const netRevenueMinor = effectivePnl.netRevenueMinor ?? Math.max(0, effectivePnl.revenueMinor - taxMinor);
+          const baseRevenue = settings.deductKdv ? netRevenueMinor : effectivePnl.revenueMinor;
+          const wasteApplied = settings.includeWaste ? effectivePnl.wasteCostMinor : 0;
+          const grossProfitVal = baseRevenue - effectivePnl.cogsMinor - wasteApplied;
+          const grossMarginVal = baseRevenue > 0 ? Math.round((grossProfitVal / baseRevenue) * 1000) / 10 : 0;
+          const payrollTotalMinor = effectivePayroll?.totalPayrollMinor ?? effectivePnl.payrollMinor ?? 0;
+          const payrollApplied = settings.includePayroll ? payrollTotalMinor : 0;
+          const opExpTotalMinor = effectiveExpenses.reduce((s, e) => s + e.appliedMinor, 0);
+          const opExpApplied = settings.includeOperatingExpenses ? opExpTotalMinor : 0;
           const extraParsed = Number(extraExpensesInput);
           const extraMinor = Number.isFinite(extraParsed) && extraParsed > 0 ? Math.round(extraParsed * 100) : 0;
-          const adjustedProfitMinor = baseRevenue - effectivePnl.cogsMinor - wasteApplied - extraMinor;
-          const adjustedMarginPct = baseRevenue > 0 ? Math.round((adjustedProfitMinor / baseRevenue) * 1000) / 10 : 0;
+          const totalDeductionsMinor = effectivePnl.cogsMinor + wasteApplied + payrollApplied + opExpApplied + extraMinor;
+          const netProfitVal = baseRevenue - totalDeductionsMinor;
+          const netMarginVal = baseRevenue > 0 ? Math.round((netProfitVal / baseRevenue) * 1000) / 10 : 0;
+          const foodPct = baseRevenue > 0 ? Math.round(((effectivePnl.cogsMinor + wasteApplied) / baseRevenue) * 1000) / 10 : 0;
+          const laborPct = baseRevenue > 0 ? Math.round((payrollApplied / baseRevenue) * 1000) / 10 : 0;
           const histTotals = effectiveHistory.reduce(
             (acc, r) => ({
               billed: acc.billed + r.totalMinor,
@@ -1671,119 +1853,453 @@ function AdministrationConsole({ token }: { token: string }) {
                 summary={`Period: ${pnlRange.label}${pnlLoading ? ' · Updating...' : ''} · Billed: ${money(histTotals.billed)} · KDV: ${money(histTotals.tax)} · Paid: ${money(histTotals.paid)}`}
               />
 
+              {/* Executive 5-Card KPI Strip */}
               <div className="kpi-row">
                 <article className="kpi-card">
-                  <p className="eyebrow">REVENUE (COLLECTED)</p>
+                  <p className="eyebrow">1. REVENUE (COLLECTED)</p>
                   <strong>{money(effectivePnl.revenueMinor)}</strong>
                   <div className="muted small">
-                    Billed in period: {money(effectivePnl.billedMinor ?? histTotals.billed)}
+                    {settings.deductKdv ? `Net excl. KDV: ${money(netRevenueMinor)}` : 'Including KDV'} · Tips: {money(effectivePnl.tipsMinor ?? 0)}
                   </div>
                 </article>
                 <article className="kpi-card">
-                  <p className="eyebrow">KDV / TAX COLLECTED</p>
-                  <strong>{money(taxMinor)}</strong>
+                  <p className="eyebrow">2. FOOD COST &amp; GROSS PROFIT</p>
+                  <strong>{money(grossProfitVal)} ({grossMarginVal}%)</strong>
                   <div className="muted small">
-                    Net revenue: {money(effectivePnl.netRevenueMinor ?? Math.max(0, effectivePnl.revenueMinor - taxMinor))}
+                    COGS {money(effectivePnl.cogsMinor)} + Waste {money(wasteApplied)} ({foodPct}%)
                   </div>
                 </article>
                 <article className="kpi-card">
-                  <p className="eyebrow">COST OF GOODS (COGS)</p>
-                  <strong>{money(effectivePnl.cogsMinor)}</strong>
+                  <p className="eyebrow">3. STAFF PAYROLL</p>
+                  <strong>{money(payrollApplied)} ({laborPct}%)</strong>
+                  <div className="muted small">
+                    {settings.includePayroll ? `${(effectivePayroll?.totalQrHours ?? 0).toFixed(1)}h QR · Bonuses ${money(effectivePayroll?.bonusesMinor ?? 0)}` : 'Excluded from Net P&L'}
+                  </div>
                 </article>
                 <article className="kpi-card">
-                  <p className="eyebrow">WASTE COST</p>
-                  <strong>{money(effectivePnl.wasteCostMinor)}</strong>
+                  <p className="eyebrow">4. OPERATING EXPENSES</p>
+                  <strong>{money(opExpApplied + extraMinor)}</strong>
+                  <div className="muted small">
+                    {settings.includeOperatingExpenses ? `${effectiveExpenses.filter(e => e.includeInPnl).length} active items` : 'Excluded from Net P&L'}
+                  </div>
                 </article>
-                <article className="kpi-card">
-                  <p className="eyebrow">REFUNDS</p>
-                  <strong style={refundedTotalMinor > 0 ? { color: '#ff8a80' } : undefined}>
-                    {money(refundedTotalMinor)}
+                <article className="kpi-card" style={{ borderColor: netProfitVal >= 0 ? 'rgba(63,185,132,0.55)' : 'rgba(255,138,128,0.55)' }}>
+                  <p className="eyebrow">5. NET PROFIT / LOSS</p>
+                  <strong style={{ color: netProfitVal >= 0 ? '#4ade80' : '#ff8a80' }}>
+                    {money(netProfitVal)} ({netMarginVal}%)
                   </strong>
                   <div className="muted small">
-                    {refundedCount} refund{refundedCount === 1 ? '' : 's'} in period
-                  </div>
-                </article>
-                <article className="kpi-card">
-                  <p className="eyebrow">VOIDS &amp; COMPS</p>
-                  <strong style={voidedAndCompedMinor > 0 ? { color: '#fde68a' } : undefined}>
-                    {money(voidedAndCompedMinor)}
-                  </strong>
-                  <div className="muted small">
-                    {voidTotalCount} item{voidTotalCount === 1 ? '' : 's'} (Void {money(effectivePnl.voidedMinor ?? 0)} · Comp {money(effectivePnl.compedMinor ?? 0)})
-                  </div>
-                </article>
-                <article className="kpi-card">
-                  <p className="eyebrow">TIPS COLLECTED</p>
-                  <strong>{money(effectivePnl.tipsMinor ?? 0)}</strong>
-                  <div className="muted small">Tracked separately from food revenue</div>
-                </article>
-                <article className="kpi-card">
-                  <p className="eyebrow">FLEXIBLE PROFIT / LOSS</p>
-                  <strong>
-                    {money(adjustedProfitMinor)} ({adjustedMarginPct}%)
-                  </strong>
-                  <div className="muted small">
-                    {deductKdvFromProfit ? 'Excl. KDV' : 'Incl. KDV'}
-                    {includeWasteInProfit ? ' · Incl. waste' : ' · Excl. waste'}
-                    {extraMinor > 0 ? ` · -${money(extraMinor)} exp.` : ''}
+                    {settings.prorateMonthly ? `Pro-rated (${effectivePnl.periodDays ?? 30}d)` : 'Full monthly amounts'}
                   </div>
                 </article>
               </div>
 
+              {/* P&L Flexible Controls */}
               <article className="panel-card">
                 <div className="catalog-head">
                   <div>
-                    <p className="eyebrow">FLEXIBLE P&amp;L CONTROLS</p>
-                    <h2>Adjust profit calculation</h2>
+                    <p className="eyebrow">FLEXIBLE P&amp;L CONTROLS (SAVED)</p>
+                    <h2>Customize how Profit &amp; Loss is calculated</h2>
                   </div>
-                  <button type="button" className="ghost-btn" onClick={() => setTab('tax')}>
-                    Tax &amp; Billing: {formatBillingSummaryBadge(data.billingSettings)}
-                  </button>
+                  <div className="form-inline" style={{ gap: 8 }}>
+                    <button type="button" className="ghost-btn" onClick={() => setTab('tax')}>
+                      Tax: {formatBillingSummaryBadge(data.billingSettings)}
+                    </button>
+                    <button
+                      type="button"
+                      className="ghost-btn"
+                      onClick={() =>
+                        downloadCsv(
+                          `dinecraft-income-statement-${toLocalYmd()}.csv`,
+                          ['Section', 'Line Item', 'Amount (TRY)', 'Included in Net P&L'],
+                          [
+                            ['Revenue', 'Collected Revenue', (effectivePnl.revenueMinor / 100).toFixed(2), 'Yes'],
+                            ['Revenue', 'KDV / Tax Collected', (taxMinor / 100).toFixed(2), settings.deductKdv ? 'Deducted' : 'Kept'],
+                            ['Revenue', 'Tips (Separate)', ((effectivePnl.tipsMinor ?? 0) / 100).toFixed(2), 'No'],
+                            ['Food Cost', 'Recipe COGS', (effectivePnl.cogsMinor / 100).toFixed(2), 'Yes'],
+                            ['Food Cost', 'Food Waste Cost', (effectivePnl.wasteCostMinor / 100).toFixed(2), settings.includeWaste ? 'Yes' : 'No'],
+                            ['Food Cost', 'Gross Profit', (grossProfitVal / 100).toFixed(2), 'Subtotal'],
+                            ...(effectivePayroll?.sections ?? []).map(sec => [
+                              'Payroll',
+                              `${sec.label} (${sec.hoursWorked.toFixed(2)}h QR)`,
+                              (sec.totalPayMinor / 100).toFixed(2),
+                              settings.includePayroll ? 'Yes' : 'No'
+                            ]),
+                            ...effectiveExpenses.map(e => [
+                              'Operating Expense',
+                              `${e.name} (${e.category}, ${e.recurrence})`,
+                              (e.appliedMinor / 100).toFixed(2),
+                              settings.includeOperatingExpenses && e.includeInPnl ? 'Yes' : 'No'
+                            ]),
+                            ['Adjustment', 'Extra Ad-hoc Adjustment', (extraMinor / 100).toFixed(2), extraMinor > 0 ? 'Yes' : 'No'],
+                            ['Summary', 'Net Operating Profit / Loss', (netProfitVal / 100).toFixed(2), `${netMarginVal}%`]
+                          ]
+                        )
+                      }
+                    >
+                      Export Full P&amp;L CSV
+                    </button>
+                  </div>
                 </div>
-                <div className="form-inline" style={{ marginTop: 10, flexWrap: 'wrap', gap: 14 }}>
+                <div className="form-inline" style={{ marginTop: 12, flexWrap: 'wrap', gap: 12 }}>
                   <label className="check-pill">
-                    <input
-                      type="checkbox"
-                      checked={deductKdvFromProfit}
-                      onChange={e => setDeductKdvFromProfit(e.target.checked)}
-                    />
-                    <span>Deduct KDV (tax) from profit</span>
+                    <input type="checkbox" checked={settings.deductKdv} onChange={e => void savePnlSettingPatch({ deductKdv: e.target.checked })} />
+                    <span>Deduct KDV (tax)</span>
                   </label>
                   <label className="check-pill">
-                    <input
-                      type="checkbox"
-                      checked={includeWasteInProfit}
-                      onChange={e => setIncludeWasteInProfit(e.target.checked)}
-                    />
+                    <input type="checkbox" checked={settings.includeWaste} onChange={e => void savePnlSettingPatch({ includeWaste: e.target.checked })} />
                     <span>Include waste cost</span>
                   </label>
+                  <label className="check-pill">
+                    <input type="checkbox" checked={settings.includePayroll} onChange={e => void savePnlSettingPatch({ includePayroll: e.target.checked })} />
+                    <span>Include staff payroll</span>
+                  </label>
+                  <label className="check-pill">
+                    <input type="checkbox" checked={settings.includeOperatingExpenses} onChange={e => void savePnlSettingPatch({ includeOperatingExpenses: e.target.checked })} />
+                    <span>Include operating expenses</span>
+                  </label>
+                  <label className="check-pill">
+                    <input type="checkbox" checked={settings.prorateMonthly} onChange={e => void savePnlSettingPatch({ prorateMonthly: e.target.checked })} />
+                    <span>Pro-rate monthly costs to period</span>
+                  </label>
+                  <label className="check-pill">
+                    <input type="checkbox" checked={settings.includeOpenShifts} onChange={e => void savePnlSettingPatch({ includeOpenShifts: e.target.checked })} />
+                    <span>Include live open QR shifts</span>
+                  </label>
                   <label className="range-field">
-                    <span className="muted small">Extra expenses (TRY)</span>
+                    <span className="muted small">Ad-hoc adjustment (TRY)</span>
                     <input
                       type="number"
                       min="0"
                       step="any"
                       placeholder="0.00"
-                      style={{ width: 130 }}
+                      style={{ width: 120 }}
                       value={extraExpensesInput}
                       onChange={e => setExtraExpensesInput(e.target.value)}
                     />
                   </label>
                 </div>
+              </article>
+
+              {/* Section 1: Revenue, KDV, Refunds, Voids & Payment Breakdown */}
+              <article className="panel-card">
+                <p className="eyebrow">SECTION 1 · REVENUE, TAX &amp; ADJUSTMENTS</p>
+                <h2>Income &amp; payment methods</h2>
+                <div className="kpi-row" style={{ marginTop: 10 }}>
+                  <div className="kpi-card" style={{ padding: '12px 14px' }}>
+                    <p className="eyebrow">BILLED REVENUE</p>
+                    <strong style={{ fontSize: '1.05rem' }}>{money(effectivePnl.billedMinor ?? histTotals.billed)}</strong>
+                  </div>
+                  <div className="kpi-card" style={{ padding: '12px 14px' }}>
+                    <p className="eyebrow">KDV / TAX COLLECTED</p>
+                    <strong style={{ fontSize: '1.05rem' }}>{money(taxMinor)}</strong>
+                  </div>
+                  <div className="kpi-card" style={{ padding: '12px 14px' }}>
+                    <p className="eyebrow">REFUNDS</p>
+                    <strong style={{ fontSize: '1.05rem', color: refundedTotalMinor > 0 ? '#ff8a80' : undefined }}>
+                      {money(refundedTotalMinor)} ({refundedCount})
+                    </strong>
+                  </div>
+                  <div className="kpi-card" style={{ padding: '12px 14px' }}>
+                    <p className="eyebrow">VOIDS &amp; COMPS</p>
+                    <strong style={{ fontSize: '1.05rem', color: voidedAndCompedMinor > 0 ? '#fde68a' : undefined }}>
+                      {money(voidedAndCompedMinor)} ({voidTotalCount})
+                    </strong>
+                  </div>
+                  <div className="kpi-card" style={{ padding: '12px 14px' }}>
+                    <p className="eyebrow">TIPS COLLECTED</p>
+                    <strong style={{ fontSize: '1.05rem' }}>{money(effectivePnl.tipsMinor ?? 0)}</strong>
+                  </div>
+                </div>
                 {effectivePayBreakdown.length > 0 && (
-                  <div className="kpi-row" style={{ marginTop: 14 }}>
+                  <div className="kpi-row" style={{ marginTop: 12 }}>
                     {effectivePayBreakdown.map(pm => (
-                      <div key={pm.method} className="kpi-card" style={{ padding: '12px 14px' }}>
+                      <div key={pm.method} className="kpi-card" style={{ padding: '10px 14px' }}>
                         <p className="eyebrow">{pm.method.replace('_', ' ').toUpperCase()}</p>
-                        <strong style={{ fontSize: '1.05rem' }}>{money(pm.netMinor)}</strong>
+                        <strong style={{ fontSize: '1rem' }}>{money(pm.netMinor)}</strong>
                         <div className="muted small">
                           {pm.count} paid ({money(pm.collectedMinor)})
-                          {pm.refundCount > 0 ? ` · ${pm.refundCount} refunded (-${money(pm.refundedMinor)})` : ''}
+                          {pm.refundCount > 0 ? ` · ${pm.refundCount} ref. (-${money(pm.refundedMinor)})` : ''}
                         </div>
                       </div>
                     ))}
                   </div>
                 )}
+              </article>
+
+              {/* Section 2: Food Cost & Gross Profit */}
+              <article className="panel-card">
+                <p className="eyebrow">SECTION 2 · FOOD COST &amp; GROSS PROFIT</p>
+                <h2>Kitchen direct costs</h2>
+                <div className="table-wrap">
+                  <table>
+                    <tbody>
+                      <tr>
+                        <td>Effective Revenue ({settings.deductKdv ? 'Excl. KDV' : 'Incl. KDV'})</td>
+                        <td style={{ textAlign: 'right' }}><strong>{money(baseRevenue)}</strong></td>
+                      </tr>
+                      <tr>
+                        <td>− Recipe Cost of Goods Sold (COGS)</td>
+                        <td style={{ textAlign: 'right' }}>{money(effectivePnl.cogsMinor)}</td>
+                      </tr>
+                      <tr>
+                        <td>− Food Waste Loss {settings.includeWaste ? '' : '(Excluded)'}</td>
+                        <td style={{ textAlign: 'right' }}>{money(wasteApplied)}</td>
+                      </tr>
+                      <tr style={{ background: 'rgba(212,175,99,0.08)' }}>
+                        <td><strong>= Gross Profit</strong></td>
+                        <td style={{ textAlign: 'right' }}><strong>{money(grossProfitVal)} ({grossMarginVal}%)</strong></td>
+                      </tr>
+                    </tbody>
+                  </table>
+                </div>
+              </article>
+
+              {/* Section 3: Staff Payroll by Department Section */}
+              <article className="panel-card">
+                <div className="catalog-head">
+                  <div>
+                    <p className="eyebrow">SECTION 3 · STAFF PAYROLL (MONTHLY + QR HOURLY + BONUSES)</p>
+                    <h2>Labor costs by department</h2>
+                  </div>
+                  <button type="button" className="ghost-btn" onClick={() => setTab('payroll')}>
+                    Edit Salaries &amp; Bonuses →
+                  </button>
+                </div>
+                <div className="table-wrap">
+                  <table>
+                    <thead>
+                      <tr>
+                        <th>Department Section</th>
+                        <th>Staff</th>
+                        <th>QR Hours</th>
+                        <th>Monthly Base</th>
+                        <th>Hourly (QR)</th>
+                        <th>Bonuses</th>
+                        <th style={{ textAlign: 'right' }}>Subtotal</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {(effectivePayroll?.sections ?? []).map(sec => (
+                        <tr key={sec.key}>
+                          <td>
+                            <strong>{sec.label}</strong>
+                            <div className="muted small">{sec.subtitle}</div>
+                          </td>
+                          <td>{sec.staffCount}</td>
+                          <td>{sec.hoursWorked.toFixed(2)}h</td>
+                          <td>{money(sec.monthlySalariesMinor)}</td>
+                          <td>{money(sec.hourlyWagesMinor)}</td>
+                          <td>{money(sec.bonusesMinor)}</td>
+                          <td style={{ textAlign: 'right' }}><strong>{money(sec.totalPayMinor)}</strong></td>
+                        </tr>
+                      ))}
+                      <tr style={{ background: 'rgba(212,175,99,0.08)' }}>
+                        <td colSpan={6}><strong>Total Staff Payroll {settings.includePayroll ? '' : '(Excluded from Net P&L)'}</strong></td>
+                        <td style={{ textAlign: 'right' }}><strong>{money(payrollTotalMinor)}</strong></td>
+                      </tr>
+                    </tbody>
+                  </table>
+                </div>
+              </article>
+
+              {/* Section 4: Flexible Operating Expenses Editor */}
+              <article className="panel-card">
+                <p className="eyebrow">SECTION 4 · OPERATING EXPENSES (EDITABLE)</p>
+                <h2>Rent, utilities &amp; overhead</h2>
+                <form className="form-inline" style={{ marginTop: 10, flexWrap: 'wrap', gap: 8 }} onSubmit={e => void addOperatingExpense(e)}>
+                  <input
+                    placeholder="Expense name (e.g. Rent)"
+                    required
+                    value={expName}
+                    onChange={e => setExpName(e.target.value)}
+                  />
+                  <select value={expCategory} onChange={e => setExpCategory(e.target.value as ExpenseCategory)}>
+                    <option value="rent">Rent</option>
+                    <option value="utilities">Utilities</option>
+                    <option value="marketing">Marketing</option>
+                    <option value="maintenance">Maintenance</option>
+                    <option value="cleaning">Cleaning</option>
+                    <option value="other">Other</option>
+                  </select>
+                  <input
+                    type="number"
+                    min="0"
+                    step="any"
+                    required
+                    placeholder="Amount (TRY)"
+                    style={{ width: 120 }}
+                    value={expAmountTry}
+                    onChange={e => setExpAmountTry(e.target.value)}
+                  />
+                  <select value={expRecurrence} onChange={e => setExpRecurrence(e.target.value as ExpenseRecurrence)}>
+                    <option value="monthly">Monthly</option>
+                    <option value="one_time">One-time</option>
+                  </select>
+                  <input
+                    type="date"
+                    value={expDate}
+                    onChange={e => setExpDate(e.target.value)}
+                  />
+                  <input
+                    placeholder="Notes (optional)"
+                    value={expNotes}
+                    onChange={e => setExpNotes(e.target.value)}
+                  />
+                  <button type="submit" disabled={busy}>+ Add Expense</button>
+                </form>
+
+                <div className="table-wrap" style={{ marginTop: 12 }}>
+                  <table>
+                    <thead>
+                      <tr>
+                        <th>Include</th>
+                        <th>Expense</th>
+                        <th>Category</th>
+                        <th>Schedule</th>
+                        <th>Full Amount</th>
+                        <th>Applied ({effectivePnl.periodDays ?? 30}d)</th>
+                        <th>Actions</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {effectiveExpenses.length === 0 ? (
+                        <tr>
+                          <td colSpan={7} className="muted">No operating expenses recorded yet.</td>
+                        </tr>
+                      ) : (
+                        effectiveExpenses.map(exp => (
+                          <tr key={exp.id}>
+                            <td>
+                              <input
+                                type="checkbox"
+                                aria-label={`Include ${exp.name}`}
+                                checked={exp.includeInPnl}
+                                onChange={e => void patchExpense(exp.id, { includeInPnl: e.target.checked }, `${exp.name} ${e.target.checked ? 'included in' : 'excluded from'} P&L.`)}
+                              />
+                            </td>
+                            <td>
+                              <strong>{exp.name}</strong>
+                              {exp.notes && <div className="muted small">{exp.notes}</div>}
+                            </td>
+                            <td style={{ textTransform: 'capitalize' }}>
+                              {editingExpId === exp.id ? (
+                                <select value={editExpCat} onChange={e => setEditExpCat(e.target.value as ExpenseCategory)}>
+                                  <option value="rent">Rent</option>
+                                  <option value="utilities">Utilities</option>
+                                  <option value="marketing">Marketing</option>
+                                  <option value="maintenance">Maintenance</option>
+                                  <option value="cleaning">Cleaning</option>
+                                  <option value="other">Other</option>
+                                </select>
+                              ) : (
+                                exp.category
+                              )}
+                            </td>
+                            <td>{exp.recurrence === 'monthly' ? 'Monthly' : `One-time (${exp.expenseDate})`}</td>
+                            <td>
+                              {editingExpId === exp.id ? (
+                                <input
+                                  type="number"
+                                  min="0"
+                                  step="any"
+                                  style={{ width: 110 }}
+                                  value={editExpAmtTry}
+                                  onChange={e => setEditExpAmtTry(e.target.value)}
+                                />
+                              ) : (
+                                money(exp.amountMinor)
+                              )}
+                            </td>
+                            <td><strong>{money(exp.appliedMinor)}</strong></td>
+                            <td>
+                              <div style={{ display: 'flex', gap: 6 }}>
+                                {editingExpId === exp.id ? (
+                                  <>
+                                    <button
+                                      type="button"
+                                      onClick={() => {
+                                        const val = Number(editExpAmtTry);
+                                        if (!Number.isFinite(val) || val < 0) return;
+                                        void patchExpense(exp.id, { category: editExpCat, amountMinor: Math.round(val * 100) }, `Updated ${exp.name}.`);
+                                      }}
+                                    >
+                                      Save
+                                    </button>
+                                    <button type="button" className="ghost-btn" onClick={() => setEditingExpId(null)}>Cancel</button>
+                                  </>
+                                ) : (
+                                  <>
+                                    <button
+                                      type="button"
+                                      className="ghost-btn"
+                                      onClick={() => {
+                                        setEditingExpId(exp.id);
+                                        setEditExpAmtTry((exp.amountMinor / 100).toFixed(2));
+                                        setEditExpCat(exp.category);
+                                      }}
+                                    >
+                                      Edit
+                                    </button>
+                                    <button
+                                      type="button"
+                                      className="ghost-btn"
+                                      onClick={() => void deleteExpense(exp.id)}
+                                    >
+                                      Delete
+                                    </button>
+                                  </>
+                                )}
+                              </div>
+                            </td>
+                          </tr>
+                        ))
+                      )}
+                      <tr style={{ background: 'rgba(212,175,99,0.08)' }}>
+                        <td colSpan={5}><strong>Total Operating Expenses {settings.includeOperatingExpenses ? '' : '(Excluded from Net P&L)'}</strong></td>
+                        <td colSpan={2}><strong>{money(opExpTotalMinor)}</strong></td>
+                      </tr>
+                    </tbody>
+                  </table>
+                </div>
+              </article>
+
+              {/* Section 5: Final Net Operating Profit / Loss Summary */}
+              <article className="panel-card" style={{ borderColor: netProfitVal >= 0 ? 'rgba(63,185,132,0.55)' : 'rgba(255,138,128,0.55)' }}>
+                <p className="eyebrow">SECTION 5 · FINAL SUMMARY</p>
+                <h2>Net Operating Profit / Loss</h2>
+                <div className="table-wrap">
+                  <table>
+                    <tbody>
+                      <tr>
+                        <td>Gross Profit (Revenue − COGS − Waste)</td>
+                        <td style={{ textAlign: 'right' }}>{money(grossProfitVal)}</td>
+                      </tr>
+                      <tr>
+                        <td>− Staff Payroll ({effectivePayroll?.sections.length ?? 3} sections)</td>
+                        <td style={{ textAlign: 'right' }}>{money(payrollApplied)}</td>
+                      </tr>
+                      <tr>
+                        <td>− Operating Expenses</td>
+                        <td style={{ textAlign: 'right' }}>{money(opExpApplied)}</td>
+                      </tr>
+                      {extraMinor > 0 && (
+                        <tr>
+                          <td>− Ad-hoc Adjustment</td>
+                          <td style={{ textAlign: 'right' }}>{money(extraMinor)}</td>
+                        </tr>
+                      )}
+                      <tr style={{ background: 'rgba(212,175,99,0.12)' }}>
+                        <td><strong>= Net Operating Profit / Loss</strong></td>
+                        <td style={{ textAlign: 'right' }}>
+                          <strong style={{ color: netProfitVal >= 0 ? '#4ade80' : '#ff8a80', fontSize: '1.15rem' }}>
+                            {money(netProfitVal)} ({netMarginVal}%)
+                          </strong>
+                        </td>
+                      </tr>
+                    </tbody>
+                  </table>
+                </div>
               </article>
 
               <article className="panel-card">

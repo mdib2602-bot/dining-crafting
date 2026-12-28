@@ -21,6 +21,42 @@ const LOGIN_WINDOW_MS = 5 * 60 * 1000;
 const LOGIN_MAX_FAILURES = 5;
 const LOGIN_CACHE_MAX = 2000;
 const STAFF_ROLES = new Set(['kitchen', 'cashier', 'admin', 'administration']);
+const STAFF_DEPARTMENTS = new Set(['kitchen', 'service', 'management']);
+const PAY_TYPES = new Set(['monthly', 'hourly']);
+const EXPENSE_CATEGORIES = new Set(['rent', 'utilities', 'marketing', 'maintenance', 'cleaning', 'other']);
+const EXPENSE_RECURRENCES = new Set(['monthly', 'one_time']);
+const DEFAULT_PNL_SETTINGS = {
+  deductKdv: true,
+  includeWaste: true,
+  includePayroll: true,
+  includeOperatingExpenses: true,
+  prorateMonthly: true,
+  includeOpenShifts: false
+};
+const PAYROLL_SECTIONS = [
+  { key: 'kitchen', label: 'Kitchen Team', subtitle: 'Chef & Assistant Chef' },
+  { key: 'service', label: 'Service Team', subtitle: 'Waiters & Cashier' },
+  { key: 'management', label: 'Management', subtitle: 'Admin & Administration' }
+];
+
+function defaultStaffProfileForRole(role) {
+  if (role === 'kitchen') return { department: 'kitchen', jobTitle: 'Kitchen Staff', payType: 'hourly' };
+  if (role === 'cashier') return { department: 'service', jobTitle: 'Cashier', payType: 'hourly' };
+  if (role === 'admin') return { department: 'management', jobTitle: 'Admin Manager', payType: 'monthly' };
+  return { department: 'management', jobTitle: 'Administration Director', payType: 'monthly' };
+}
+
+function normalizePnlSettings(raw) {
+  const src = raw && typeof raw === 'object' ? raw : {};
+  return {
+    deductKdv: typeof src.deductKdv === 'boolean' ? src.deductKdv : DEFAULT_PNL_SETTINGS.deductKdv,
+    includeWaste: typeof src.includeWaste === 'boolean' ? src.includeWaste : DEFAULT_PNL_SETTINGS.includeWaste,
+    includePayroll: typeof src.includePayroll === 'boolean' ? src.includePayroll : DEFAULT_PNL_SETTINGS.includePayroll,
+    includeOperatingExpenses: typeof src.includeOperatingExpenses === 'boolean' ? src.includeOperatingExpenses : DEFAULT_PNL_SETTINGS.includeOperatingExpenses,
+    prorateMonthly: typeof src.prorateMonthly === 'boolean' ? src.prorateMonthly : DEFAULT_PNL_SETTINGS.prorateMonthly,
+    includeOpenShifts: typeof src.includeOpenShifts === 'boolean' ? src.includeOpenShifts : DEFAULT_PNL_SETTINGS.includeOpenShifts
+  };
+}
 const RESERVED_USERNAMES = new Set(['system', 'root', 'guest', 'customer', 'table', 'staff', 'null', 'undefined', 'all']);
 const RESERVED_TABLE_SLUGS = new Set(['admin', 'administration', 'cashier', 'kitchen', 'api', 'ipad', 'table', 'assets', 'attendance']);
 const MEAL_ROLES = new Set(['main', 'side', 'drink', 'extra']);
@@ -36,6 +72,24 @@ const APPLE_PAY_DEMO = process.env.APPLE_PAY_DEMO !== 'false';
 const SCHEMA_COLUMNS_SQL = `
   ALTER TABLE staff_accounts ADD COLUMN IF NOT EXISTS deleted_at timestamptz;
   ALTER TABLE staff_accounts ADD COLUMN IF NOT EXISTS token_version integer NOT NULL DEFAULT 1;
+  ALTER TABLE staff_accounts ADD COLUMN IF NOT EXISTS department text NOT NULL DEFAULT 'service';
+  ALTER TABLE staff_accounts ADD COLUMN IF NOT EXISTS job_title text NOT NULL DEFAULT '';
+  ALTER TABLE staff_accounts ADD COLUMN IF NOT EXISTS pay_type text NOT NULL DEFAULT 'hourly';
+  ALTER TABLE staff_accounts ADD COLUMN IF NOT EXISTS monthly_salary_minor bigint NOT NULL DEFAULT 0;
+  ALTER TABLE staff_accounts ADD COLUMN IF NOT EXISTS hourly_rate_minor integer NOT NULL DEFAULT 0;
+  ALTER TABLE staff_accounts ADD COLUMN IF NOT EXISTS bonus_minor bigint NOT NULL DEFAULT 0;
+  CREATE TABLE IF NOT EXISTS operating_expenses (
+    id bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+    name text NOT NULL,
+    category text NOT NULL DEFAULT 'other' CHECK (category IN ('rent', 'utilities', 'marketing', 'maintenance', 'cleaning', 'other')),
+    amount_minor bigint NOT NULL CHECK (amount_minor >= 0),
+    recurrence text NOT NULL DEFAULT 'monthly' CHECK (recurrence IN ('monthly', 'one_time')),
+    expense_date date NOT NULL DEFAULT CURRENT_DATE,
+    include_in_pnl boolean NOT NULL DEFAULT true,
+    notes text NOT NULL DEFAULT '',
+    created_at timestamptz NOT NULL DEFAULT now(),
+    updated_at timestamptz NOT NULL DEFAULT now()
+  );
   ALTER TABLE menu_variants ADD COLUMN IF NOT EXISTS dietary_tags text[] NOT NULL DEFAULT '{}';
   ALTER TABLE menu_variants ADD COLUMN IF NOT EXISTS name_tr text NOT NULL DEFAULT '';
   ALTER TABLE menu_variants ADD COLUMN IF NOT EXISTS description_tr text NOT NULL DEFAULT '';
@@ -325,6 +379,60 @@ const CRAFT_BASES_SQL = `
   );
 `;
 
+async function ensurePayrollSeeded(targetDb) {
+  const { rowCount } = await targetDb.query(
+    "SELECT 1 FROM app_settings WHERE key = 'seeded_payroll_v1'"
+  );
+  if (rowCount > 0) return;
+
+  const defaults = [
+    ['kitchen', 'kitchen', 'Head Chef', 'monthly', 6500000, 45000, 500000],
+    ['cashier', 'service', 'Cashier', 'hourly', 3500000, 28000, 120000],
+    ['admin', 'management', 'Admin Manager', 'monthly', 5500000, 40000, 350000],
+    ['director', 'management', 'Administration Director', 'monthly', 7500000, 50000, 600000]
+  ];
+  for (const [username, department, jobTitle, payType, monthlyMinor, hourlyMinor, bonusMinor] of defaults) {
+    await targetDb.query(
+      `UPDATE staff_accounts
+       SET department = $2,
+           job_title = CASE WHEN job_title = '' THEN $3 ELSE job_title END,
+           pay_type = $4,
+           monthly_salary_minor = CASE WHEN monthly_salary_minor = 0 THEN $5 ELSE monthly_salary_minor END,
+           hourly_rate_minor = CASE WHEN hourly_rate_minor = 0 THEN $6 ELSE hourly_rate_minor END,
+           bonus_minor = CASE WHEN bonus_minor = 0 THEN $7 ELSE bonus_minor END
+       WHERE LOWER(username) = $1`,
+      [username, department, jobTitle, payType, monthlyMinor, hourlyMinor, bonusMinor]
+    );
+  }
+
+  await targetDb.query(
+    `INSERT INTO staff_accounts (name, username, role, passcode_hash, department, job_title, pay_type, monthly_salary_minor, hourly_rate_minor, bonus_minor)
+     VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)
+     ON CONFLICT (username) DO NOTHING`,
+    ['Kerem Sous', 'assistchef', 'kitchen', hashPasscode('kitchen123'), 'kitchen', 'Assistant Chef', 'hourly', 0, 32000, 150000]
+  );
+  await targetDb.query(
+    `INSERT INTO staff_accounts (name, username, role, passcode_hash, department, job_title, pay_type, monthly_salary_minor, hourly_rate_minor, bonus_minor)
+     VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)
+     ON CONFLICT (username) DO NOTHING`,
+    ['Deniz Server', 'waiter', 'cashier', hashPasscode('cashier123'), 'service', 'Waiter', 'hourly', 0, 26000, 100000]
+  );
+
+  const { rows: [expCount] } = await targetDb.query('SELECT COUNT(*)::int AS cnt FROM operating_expenses');
+  if ((expCount?.cnt ?? 0) === 0) {
+    await targetDb.query(
+      `INSERT INTO operating_expenses (name, category, amount_minor, recurrence, expense_date, include_in_pnl, notes)
+       VALUES
+         ('Restaurant Rent', 'rent', 8500000, 'monthly', CURRENT_DATE, true, 'Main dining hall & kitchen lease'),
+         ('Electricity, Gas & Water', 'utilities', 1800000, 'monthly', CURRENT_DATE, true, 'Monthly utility estimate')`
+    );
+  }
+
+  await targetDb.query(
+    "INSERT INTO app_settings(key, value) VALUES ('seeded_payroll_v1', 'true'::jsonb) ON CONFLICT (key) DO NOTHING"
+  );
+}
+
 function createDatabase(connectionString) {
   if (!connectionString.startsWith('pglite://')) {
     const pool = new pg.Pool({
@@ -367,6 +475,7 @@ function createDatabase(connectionString) {
         await ensureSupplyCostsSeeded(pool);
         await ensureDietaryTagsSeeded(pool);
         await ensureTurkishCatalogSeeded(pool);
+        await ensurePayrollSeeded(pool);
       },
       query: (sql, params) => pool.query(sql, params),
       connect: () => pool.connect()
@@ -506,6 +615,7 @@ function createDatabase(connectionString) {
     await ensureSupplyCostsSeeded({ query });
     await ensureDietaryTagsSeeded({ query });
     await ensureTurkishCatalogSeeded({ query });
+    await ensurePayrollSeeded({ query });
   }
 
   return { init, query, connect };
@@ -3305,7 +3415,7 @@ app.get('/api/admin/overview', requireRole('admin'), async (_, res) => {
     db.query('SELECT * FROM menu_variants WHERE deleted_at IS NULL ORDER BY category, meal_role, sort_order, id'),
     db.query('SELECT * FROM menu_variants WHERE deleted_at IS NOT NULL ORDER BY deleted_at DESC, id DESC'),
     db.query('SELECT id, label, qr_slug, current_qr_token, qr_rotated_at, active FROM dining_tables ORDER BY id'),
-    db.query('SELECT id, name, username, role, active, created_at FROM staff_accounts WHERE deleted_at IS NULL ORDER BY id'),
+    db.query('SELECT id, name, username, role, active, created_at, department, job_title, pay_type, monthly_salary_minor, hourly_rate_minor, bonus_minor FROM staff_accounts WHERE deleted_at IS NULL ORDER BY id'),
     db.query('SELECT id, name, username, role, deleted_at, created_at FROM staff_accounts WHERE deleted_at IS NOT NULL ORDER BY deleted_at DESC, id DESC'),
     db.query('SELECT id, name, price, calories, protein_g, fiber_g, section, minutes, craft_bases, sort_order, active FROM menu_addons WHERE deleted_at IS NULL ORDER BY section, sort_order, id'),
     db.query('SELECT id, name, price, calories, protein_g, fiber_g, section, minutes, craft_bases, deleted_at FROM menu_addons WHERE deleted_at IS NOT NULL ORDER BY deleted_at DESC, id DESC'),
@@ -4192,9 +4302,29 @@ app.post('/api/admin/staff', requireRole('admin'), async (req, res) => {
   assertValidPasscode(passcode, cleanUsername);
 
   try {
+    const profile = defaultStaffProfileForRole(role);
+    const cleanDept = typeof req.body?.department === 'string' && STAFF_DEPARTMENTS.has(req.body.department)
+      ? req.body.department
+      : profile.department;
+    const cleanTitle = typeof req.body?.jobTitle === 'string' && req.body.jobTitle.trim()
+      ? req.body.jobTitle.trim().slice(0, 60)
+      : profile.jobTitle;
+    const cleanPayType = typeof req.body?.payType === 'string' && PAY_TYPES.has(req.body.payType)
+      ? req.body.payType
+      : profile.payType;
+    const cleanMonthly = Number.isInteger(req.body?.monthlySalaryMinor) && req.body.monthlySalaryMinor >= 0 && req.body.monthlySalaryMinor <= 1_000_000_000
+      ? req.body.monthlySalaryMinor
+      : 0;
+    const cleanHourly = Number.isInteger(req.body?.hourlyRateMinor) && req.body.hourlyRateMinor >= 0 && req.body.hourlyRateMinor <= 100_000_000
+      ? req.body.hourlyRateMinor
+      : 0;
+    const cleanBonus = Number.isInteger(req.body?.bonusMinor) && req.body.bonusMinor >= 0 && req.body.bonusMinor <= 1_000_000_000
+      ? req.body.bonusMinor
+      : 0;
     await db.query(
-      'INSERT INTO staff_accounts(name, username, role, passcode_hash) VALUES ($1, $2, $3, $4)',
-      [cleanName, cleanUsername, role, hashPasscode(passcode)]
+      `INSERT INTO staff_accounts(name, username, role, passcode_hash, department, job_title, pay_type, monthly_salary_minor, hourly_rate_minor, bonus_minor)
+       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)`,
+      [cleanName, cleanUsername, role, hashPasscode(passcode), cleanDept, cleanTitle, cleanPayType, cleanMonthly, cleanHourly, cleanBonus]
     );
   } catch (err) {
     if (err.code === '23505') fail(409, 'Username already exists (including archived accounts kept in the database).');
@@ -4401,8 +4531,200 @@ app.get('/api/administration/consumption', requireRole('administration'), async 
   res.json({ ...report, from: fromIso, to: toIso });
 });
 
+async function getPnlSettings() {
+  const { rows: [row] } = await db.query("SELECT value FROM app_settings WHERE key = 'pnl_settings'");
+  return normalizePnlSettings(row?.value);
+}
+
+async function computePayrollAndExpenses(fromIso, toIso, pnlSettings) {
+  let periodDays = 30;
+  if (fromIso && toIso) {
+    periodDays = Math.max(1, (new Date(toIso).getTime() - new Date(fromIso).getTime()) / 86_400_000);
+  } else if (fromIso) {
+    periodDays = Math.max(1, (Date.now() - new Date(fromIso).getTime()) / 86_400_000);
+  }
+  const roundedDays = Math.round(periodDays * 10) / 10;
+  const monthlyFactor = pnlSettings.prorateMonthly ? (periodDays / 30) : 1;
+
+  const [staffRes, attAggRes, expRes] = await Promise.all([
+    db.query(
+      `SELECT id, name, username, role, active, department, job_title, pay_type,
+              monthly_salary_minor, hourly_rate_minor, bonus_minor
+       FROM staff_accounts
+       WHERE deleted_at IS NULL
+       ORDER BY department, id`
+    ),
+    db.query(
+      `SELECT staff_id,
+              COUNT(*)::int AS shift_count,
+              COALESCE(SUM(GREATEST(0, EXTRACT(EPOCH FROM (clock_out - clock_in)) / 60.0)) FILTER (WHERE clock_out IS NOT NULL), 0)::double precision AS completed_minutes,
+              COALESCE(SUM(GREATEST(0, EXTRACT(EPOCH FROM (now() - clock_in)) / 60.0)) FILTER (WHERE clock_out IS NULL), 0)::double precision AS open_minutes,
+              BOOL_OR(clock_out IS NULL) AS is_clocked_in,
+              MAX(clock_in) AS last_clock_in
+       FROM staff_attendance
+       WHERE ($1::timestamptz IS NULL OR clock_in >= $1)
+         AND ($2::timestamptz IS NULL OR clock_in <= $2)
+       GROUP BY staff_id`,
+      [fromIso, toIso]
+    ),
+    db.query(
+      `SELECT id, name, category, amount_minor, recurrence, expense_date, include_in_pnl, notes, created_at, updated_at
+       FROM operating_expenses
+       ORDER BY id DESC`
+    )
+  ]);
+
+  const attMap = new Map(attAggRes.rows.map(r => [String(r.staff_id), r]));
+  const sectionBuckets = new Map(
+    PAYROLL_SECTIONS.map(sec => [
+      sec.key,
+      {
+        key: sec.key,
+        label: sec.label,
+        subtitle: sec.subtitle,
+        staffCount: 0,
+        hoursWorked: 0,
+        monthlySalariesMinor: 0,
+        hourlyWagesMinor: 0,
+        bonusesMinor: 0,
+        totalPayMinor: 0,
+        clockedInCount: 0,
+        members: []
+      }
+    ])
+  );
+
+  let monthlySalariesMinor = 0;
+  let hourlyWagesMinor = 0;
+  let liveOpenShiftWagesMinor = 0;
+  let bonusesMinor = 0;
+  let totalQrHours = 0;
+  let clockedInCount = 0;
+
+  for (const s of staffRes.rows) {
+    const profile = defaultStaffProfileForRole(s.role);
+    const deptKey = STAFF_DEPARTMENTS.has(s.department) ? s.department : profile.department;
+    const payType = PAY_TYPES.has(s.pay_type) ? s.pay_type : profile.payType;
+    const jobTitle = s.job_title && String(s.job_title).trim() ? String(s.job_title).trim() : profile.jobTitle;
+    const monthlySalaryMinor = Number(s.monthly_salary_minor ?? 0);
+    const hourlyRateMinor = Number(s.hourly_rate_minor ?? 0);
+    const bonusMinor = Number(s.bonus_minor ?? 0);
+
+    const agg = attMap.get(String(s.id));
+    const completedMinutes = Number(agg?.completed_minutes ?? 0);
+    const openMinutes = Number(agg?.open_minutes ?? 0);
+    const shiftCount = Number(agg?.shift_count ?? 0);
+    const isClockedIn = Boolean(agg?.is_clocked_in);
+    const countedMinutes = completedMinutes + (pnlSettings.includeOpenShifts ? openMinutes : 0);
+    const hoursWorked = Math.round((countedMinutes / 60) * 100) / 100;
+    const openHours = Math.round((openMinutes / 60) * 100) / 100;
+
+    let basePayMinor = 0;
+    let bonusAppliedMinor = 0;
+    let openWageMinor = 0;
+    if (s.active) {
+      if (payType === 'monthly') {
+        basePayMinor = Math.round(monthlySalaryMinor * monthlyFactor);
+        bonusAppliedMinor = Math.round(bonusMinor * monthlyFactor);
+        monthlySalariesMinor += basePayMinor;
+      } else {
+        basePayMinor = Math.round((countedMinutes / 60) * hourlyRateMinor);
+        openWageMinor = Math.round((openMinutes / 60) * hourlyRateMinor);
+        bonusAppliedMinor = bonusMinor;
+        hourlyWagesMinor += basePayMinor;
+        liveOpenShiftWagesMinor += openWageMinor;
+      }
+      bonusesMinor += bonusAppliedMinor;
+      totalQrHours += hoursWorked;
+      if (isClockedIn) clockedInCount += 1;
+    }
+
+    const totalPayMinor = basePayMinor + bonusAppliedMinor;
+    const bucket = sectionBuckets.get(deptKey) ?? sectionBuckets.get('service');
+    bucket.staffCount += 1;
+    bucket.hoursWorked = Math.round((bucket.hoursWorked + hoursWorked) * 100) / 100;
+    if (payType === 'monthly') bucket.monthlySalariesMinor += basePayMinor;
+    else bucket.hourlyWagesMinor += basePayMinor;
+    bucket.bonusesMinor += bonusAppliedMinor;
+    bucket.totalPayMinor += totalPayMinor;
+    if (isClockedIn) bucket.clockedInCount += 1;
+    bucket.members.push({
+      id: String(s.id),
+      name: s.name,
+      username: s.username,
+      role: s.role,
+      active: Boolean(s.active),
+      department: deptKey,
+      jobTitle,
+      payType,
+      monthlySalaryMinor,
+      hourlyRateMinor,
+      bonusMinor,
+      bonusAppliedMinor,
+      shiftCount,
+      completedMinutes: Math.round(completedMinutes),
+      openMinutes: Math.round(openMinutes),
+      hoursWorked,
+      openHours,
+      isClockedIn,
+      lastClockIn: agg?.last_clock_in ?? null,
+      liveOpenWageMinor: openWageMinor,
+      basePayMinor,
+      totalPayMinor
+    });
+  }
+
+  const fromDateStr = fromIso ? new Date(fromIso).toISOString().slice(0, 10) : null;
+  const toDateStr = toIso ? new Date(toIso).toISOString().slice(0, 10) : null;
+  const operatingExpenses = expRes.rows.map(e => {
+    const rawDate = e.expense_date instanceof Date
+      ? e.expense_date.toISOString().slice(0, 10)
+      : String(e.expense_date ?? '').slice(0, 10);
+    const amountMinor = Number(e.amount_minor ?? 0);
+    const includeInPnl = Boolean(e.include_in_pnl);
+    const recurrence = e.recurrence === 'one_time' ? 'one_time' : 'monthly';
+    let appliedMinor = 0;
+    if (includeInPnl) {
+      if (recurrence === 'monthly') {
+        appliedMinor = Math.round(amountMinor * monthlyFactor);
+      } else {
+        const inRange = (!fromDateStr || rawDate >= fromDateStr) && (!toDateStr || rawDate <= toDateStr);
+        appliedMinor = inRange ? amountMinor : 0;
+      }
+    }
+    return {
+      id: String(e.id),
+      name: e.name,
+      category: EXPENSE_CATEGORIES.has(e.category) ? e.category : 'other',
+      amountMinor,
+      appliedMinor,
+      recurrence,
+      expenseDate: rawDate,
+      includeInPnl,
+      notes: e.notes ?? ''
+    };
+  });
+
+  const totalPayrollMinor = monthlySalariesMinor + hourlyWagesMinor + bonusesMinor;
+  return {
+    periodDays: roundedDays,
+    operatingExpenses,
+    payroll: {
+      totalPayrollMinor,
+      monthlySalariesMinor,
+      hourlyWagesMinor,
+      liveOpenShiftWagesMinor,
+      bonusesMinor,
+      totalQrHours: Math.round(totalQrHours * 100) / 100,
+      clockedInCount,
+      periodDays: roundedDays,
+      sections: PAYROLL_SECTIONS.map(sec => sectionBuckets.get(sec.key))
+    }
+  };
+}
+
 async function loadPnlReport(fromIso = null, toIso = null) {
-  const [pnlRes, histRes, refundsRes, payBreakRes, voidsRes, peakHoursRes, dishMarginsRes, wasteLogRes] = await Promise.all([
+  const [pnlRes, histRes, refundsRes, payBreakRes, voidsRes, peakHoursRes, dishMarginsRes, wasteLogRes, pnlSettings] = await Promise.all([
     db.query(
       `SELECT
          COALESCE((SELECT SUM(p.amount_minor) FROM payments p
@@ -4613,7 +4935,8 @@ async function loadPnlReport(fromIso = null, toIso = null) {
        ORDER BY m.created_at DESC, m.id DESC
        LIMIT 100`,
       [fromIso, toIso]
-    )
+    ),
+    getPnlSettings()
   ]);
 
   const pnlRow = pnlRes.rows[0] ?? {};
@@ -4633,6 +4956,18 @@ async function loadPnlReport(fromIso = null, toIso = null) {
   const grossProfitMinor = netRevenueMinor - cogsMinor - wasteCostMinor;
   const grossMarginPct = netRevenueMinor > 0 ? Math.round((grossProfitMinor / netRevenueMinor) * 1000) / 10 : 0;
 
+  const { payroll, operatingExpenses, periodDays } = await computePayrollAndExpenses(fromIso, toIso, pnlSettings);
+  const effectiveBaseRevenue = pnlSettings.deductKdv ? netRevenueMinor : revenueMinor;
+  const appliedWasteMinor = pnlSettings.includeWaste ? wasteCostMinor : 0;
+  const appliedPayrollMinor = pnlSettings.includePayroll ? payroll.totalPayrollMinor : 0;
+  const operatingExpensesMinor = operatingExpenses.reduce((sum, e) => sum + e.appliedMinor, 0);
+  const appliedOperatingExpensesMinor = pnlSettings.includeOperatingExpenses ? operatingExpensesMinor : 0;
+  const totalExpensesMinor = appliedPayrollMinor + appliedOperatingExpensesMinor;
+  const netProfitMinor = effectiveBaseRevenue - cogsMinor - appliedWasteMinor - totalExpensesMinor;
+  const netMarginPct = effectiveBaseRevenue > 0 ? Math.round((netProfitMinor / effectiveBaseRevenue) * 1000) / 10 : 0;
+  const foodCostPct = effectiveBaseRevenue > 0 ? Math.round(((cogsMinor + appliedWasteMinor) / effectiveBaseRevenue) * 1000) / 10 : 0;
+  const laborCostPct = effectiveBaseRevenue > 0 ? Math.round((appliedPayrollMinor / effectiveBaseRevenue) * 1000) / 10 : 0;
+
   const payMap = new Map(payBreakRes.rows.map(r => [r.method, r]));
   const paymentBreakdown = ['cash', 'card', 'mobile', 'apple_pay'].map(method => {
     const r = payMap.get(method);
@@ -4650,6 +4985,9 @@ async function loadPnlReport(fromIso = null, toIso = null) {
   });
 
   return {
+    pnlSettings,
+    payroll,
+    operatingExpenses,
     profitAndLoss: {
       revenueMinor,
       tipsMinor,
@@ -4665,7 +5003,22 @@ async function loadPnlReport(fromIso = null, toIso = null) {
       cogsMinor,
       wasteCostMinor,
       grossProfitMinor,
-      grossMarginPct
+      grossMarginPct,
+      payrollMinor: payroll.totalPayrollMinor,
+      monthlySalariesMinor: payroll.monthlySalariesMinor,
+      hourlyWagesMinor: payroll.hourlyWagesMinor,
+      liveOpenShiftWagesMinor: payroll.liveOpenShiftWagesMinor,
+      bonusesMinor: payroll.bonusesMinor,
+      totalQrHours: payroll.totalQrHours,
+      operatingExpensesMinor,
+      appliedPayrollMinor,
+      appliedOperatingExpensesMinor,
+      totalExpensesMinor,
+      netProfitMinor,
+      netMarginPct,
+      foodCostPct,
+      laborCostPct,
+      periodDays
     },
     refunds: refundsRes.rows.map(r => ({
       id: String(r.id),
@@ -4832,7 +5185,7 @@ app.get('/api/administration/overview', requireRole('administration'), async (_,
        ORDER BY a.id DESC
        LIMIT 60`
     ),
-    db.query('SELECT id, name, username, role, active FROM staff_accounts WHERE active = true AND deleted_at IS NULL ORDER BY id'),
+    db.query('SELECT id, name, username, role, active, department, job_title, pay_type, monthly_salary_minor, hourly_rate_minor, bonus_minor FROM staff_accounts WHERE active = true AND deleted_at IS NULL ORDER BY id'),
     db.query(
       `SELECT r.id, r.rating, r.food_rating, r.service_rating, r.comment, r.status, r.created_at,
               t.label AS table_label
@@ -4904,6 +5257,9 @@ app.get('/api/administration/overview', requireRole('administration'), async (_,
     consumptionLog: consumptionReport.consumptionLog,
     orderHistory: pnlReport.orderHistory,
     profitAndLoss: pnlReport.profitAndLoss,
+    pnlSettings: pnlReport.pnlSettings,
+    payroll: pnlReport.payroll,
+    operatingExpenses: pnlReport.operatingExpenses,
     refunds: pnlReport.refunds,
     voids: pnlReport.voids,
     wasteAlerts: (pnlReport.wasteLog ?? []).filter(w => !w.acknowledgedAt),
@@ -4925,9 +5281,149 @@ app.get('/api/administration/overview', requireRole('administration'), async (_,
       billing: mapSessionBilling(r)
     })),
     attendance: attRes.rows.map(r => ({ ...r, id: String(r.id), staff_id: String(r.staff_id) })),
-    staff: staffRes.rows.map(r => ({ ...r, id: String(r.id) })),
+    staff: staffRes.rows.map(r => ({
+      ...r,
+      id: String(r.id),
+      monthly_salary_minor: Number(r.monthly_salary_minor ?? 0),
+      hourly_rate_minor: Number(r.hourly_rate_minor ?? 0),
+      bonus_minor: Number(r.bonus_minor ?? 0)
+    })),
     reviews: revRes.rows.map(r => ({ ...r, id: String(r.id) }))
   });
+});
+
+app.put('/api/administration/pnl-settings', requireRole('administration'), async (req, res) => {
+  const next = normalizePnlSettings(req.body);
+  await db.query(
+    `INSERT INTO app_settings(key, value, updated_at)
+     VALUES ('pnl_settings', $1::jsonb, now())
+     ON CONFLICT (key) DO UPDATE SET value = $1::jsonb, updated_at = now()`,
+    [JSON.stringify(next)]
+  );
+  emitStaff('administration');
+  res.json(next);
+});
+
+app.patch('/api/administration/staff/:id/compensation', requireRole('administration'), async (req, res) => {
+  if (!/^\d+$/.test(req.params.id)) fail(400, 'Invalid staff id.');
+  const { department, jobTitle, payType, monthlySalaryMinor, hourlyRateMinor, bonusMinor } = req.body ?? {};
+  const { rows: [existing] } = await db.query(
+    'SELECT id, department, job_title, pay_type, monthly_salary_minor, hourly_rate_minor, bonus_minor FROM staff_accounts WHERE id = $1 AND deleted_at IS NULL',
+    [req.params.id]
+  );
+  if (!existing) fail(404, 'Staff account not found.');
+
+  const nextDept = department !== undefined ? department : existing.department;
+  const nextPayType = payType !== undefined ? payType : existing.pay_type;
+  const nextTitle = jobTitle !== undefined ? String(jobTitle).trim().slice(0, 60) : existing.job_title;
+  const nextMonthly = monthlySalaryMinor !== undefined ? Number(monthlySalaryMinor) : Number(existing.monthly_salary_minor ?? 0);
+  const nextHourly = hourlyRateMinor !== undefined ? Number(hourlyRateMinor) : Number(existing.hourly_rate_minor ?? 0);
+  const nextBonus = bonusMinor !== undefined ? Number(bonusMinor) : Number(existing.bonus_minor ?? 0);
+
+  if (!STAFF_DEPARTMENTS.has(nextDept)) fail(400, 'Select a valid department: kitchen, service, or management.');
+  if (!PAY_TYPES.has(nextPayType)) fail(400, 'Select a valid pay type: monthly or hourly.');
+  if (!Number.isInteger(nextMonthly) || nextMonthly < 0 || nextMonthly > 1_000_000_000) fail(400, 'Enter a valid monthly salary.');
+  if (!Number.isInteger(nextHourly) || nextHourly < 0 || nextHourly > 100_000_000) fail(400, 'Enter a valid hourly rate.');
+  if (!Number.isInteger(nextBonus) || nextBonus < 0 || nextBonus > 1_000_000_000) fail(400, 'Enter a valid bonus amount.');
+
+  const { rows: [updated] } = await db.query(
+    `UPDATE staff_accounts
+     SET department = $2, job_title = $3, pay_type = $4,
+         monthly_salary_minor = $5, hourly_rate_minor = $6, bonus_minor = $7
+     WHERE id = $1
+     RETURNING id, name, username, role, active, department, job_title, pay_type, monthly_salary_minor, hourly_rate_minor, bonus_minor`,
+    [existing.id, nextDept, nextTitle, nextPayType, nextMonthly, nextHourly, nextBonus]
+  );
+  emitStaff('administration');
+  emitStaff('admin');
+  res.json({
+    ...updated,
+    id: String(updated.id),
+    monthly_salary_minor: Number(updated.monthly_salary_minor),
+    hourly_rate_minor: Number(updated.hourly_rate_minor),
+    bonus_minor: Number(updated.bonus_minor)
+  });
+});
+
+app.post('/api/administration/expenses', requireRole('administration'), async (req, res) => {
+  const { name, category = 'other', amountMinor, recurrence = 'monthly', expenseDate, includeInPnl = true, notes = '' } = req.body ?? {};
+  const cleanName = typeof name === 'string' ? name.trim().replace(/\s+/g, ' ').slice(0, 80) : '';
+  const cleanAmt = Number(amountMinor);
+  const cleanDate = typeof expenseDate === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(expenseDate.trim())
+    ? expenseDate.trim()
+    : new Date().toISOString().slice(0, 10);
+  if (cleanName.length < 2) fail(400, 'Enter an expense name (at least 2 characters).');
+  if (!EXPENSE_CATEGORIES.has(category)) fail(400, 'Select a valid expense category.');
+  if (!EXPENSE_RECURRENCES.has(recurrence)) fail(400, 'Select monthly or one_time recurrence.');
+  if (!Number.isInteger(cleanAmt) || cleanAmt < 0 || cleanAmt > 10_000_000_000) fail(400, 'Enter a valid expense amount.');
+
+  const { rows: [created] } = await db.query(
+    `INSERT INTO operating_expenses(name, category, amount_minor, recurrence, expense_date, include_in_pnl, notes)
+     VALUES ($1, $2, $3, $4, $5::date, $6, $7)
+     RETURNING id, name, category, amount_minor, recurrence, expense_date, include_in_pnl, notes`,
+    [cleanName, category, cleanAmt, recurrence, cleanDate, Boolean(includeInPnl), String(notes ?? '').trim().slice(0, 160)]
+  );
+  emitStaff('administration');
+  res.status(201).json({
+    id: String(created.id),
+    name: created.name,
+    category: created.category,
+    amountMinor: Number(created.amount_minor),
+    recurrence: created.recurrence,
+    expenseDate: created.expense_date instanceof Date ? created.expense_date.toISOString().slice(0, 10) : String(created.expense_date).slice(0, 10),
+    includeInPnl: Boolean(created.include_in_pnl),
+    notes: created.notes ?? ''
+  });
+});
+
+app.patch('/api/administration/expenses/:id', requireRole('administration'), async (req, res) => {
+  if (!/^\d+$/.test(req.params.id)) fail(400, 'Invalid expense id.');
+  const { rows: [existing] } = await db.query(
+    'SELECT id, name, category, amount_minor, recurrence, expense_date, include_in_pnl, notes FROM operating_expenses WHERE id = $1',
+    [req.params.id]
+  );
+  if (!existing) fail(404, 'Operating expense not found.');
+  const body = req.body ?? {};
+  const nextName = body.name !== undefined ? String(body.name).trim().replace(/\s+/g, ' ').slice(0, 80) : existing.name;
+  const nextCat = body.category !== undefined ? body.category : existing.category;
+  const nextAmt = body.amountMinor !== undefined ? Number(body.amountMinor) : Number(existing.amount_minor);
+  const nextRec = body.recurrence !== undefined ? body.recurrence : existing.recurrence;
+  const existingDate = existing.expense_date instanceof Date ? existing.expense_date.toISOString().slice(0, 10) : String(existing.expense_date).slice(0, 10);
+  const nextDate = typeof body.expenseDate === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(body.expenseDate.trim()) ? body.expenseDate.trim() : existingDate;
+  const nextInclude = body.includeInPnl !== undefined ? Boolean(body.includeInPnl) : Boolean(existing.include_in_pnl);
+  const nextNotes = body.notes !== undefined ? String(body.notes).trim().slice(0, 160) : (existing.notes ?? '');
+
+  if (nextName.length < 2) fail(400, 'Enter an expense name (at least 2 characters).');
+  if (!EXPENSE_CATEGORIES.has(nextCat)) fail(400, 'Select a valid expense category.');
+  if (!EXPENSE_RECURRENCES.has(nextRec)) fail(400, 'Select monthly or one_time recurrence.');
+  if (!Number.isInteger(nextAmt) || nextAmt < 0 || nextAmt > 10_000_000_000) fail(400, 'Enter a valid expense amount.');
+
+  const { rows: [updated] } = await db.query(
+    `UPDATE operating_expenses
+     SET name = $2, category = $3, amount_minor = $4, recurrence = $5, expense_date = $6::date, include_in_pnl = $7, notes = $8, updated_at = now()
+     WHERE id = $1
+     RETURNING id, name, category, amount_minor, recurrence, expense_date, include_in_pnl, notes`,
+    [existing.id, nextName, nextCat, nextAmt, nextRec, nextDate, nextInclude, nextNotes]
+  );
+  emitStaff('administration');
+  res.json({
+    id: String(updated.id),
+    name: updated.name,
+    category: updated.category,
+    amountMinor: Number(updated.amount_minor),
+    recurrence: updated.recurrence,
+    expenseDate: updated.expense_date instanceof Date ? updated.expense_date.toISOString().slice(0, 10) : String(updated.expense_date).slice(0, 10),
+    includeInPnl: Boolean(updated.include_in_pnl),
+    notes: updated.notes ?? ''
+  });
+});
+
+app.delete('/api/administration/expenses/:id', requireRole('administration'), async (req, res) => {
+  if (!/^\d+$/.test(req.params.id)) fail(400, 'Invalid expense id.');
+  const { rowCount } = await db.query('DELETE FROM operating_expenses WHERE id = $1', [req.params.id]);
+  if (!rowCount) fail(404, 'Operating expense not found.');
+  emitStaff('administration');
+  res.sendStatus(204);
 });
 
 app.put('/api/administration/billing-settings', requireRole('administration'), async (req, res) => {

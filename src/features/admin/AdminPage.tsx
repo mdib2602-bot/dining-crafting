@@ -17,6 +17,8 @@ import type {
   MenuImages,
   MenuVariant,
   StaffRole,
+  StaffDepartment,
+  PayType,
   StaffUser,
   TaxonomyKind
 } from '../../shared/types';
@@ -829,6 +831,11 @@ function AdminConsole({
   const [staffUser, setStaffUser] = useState('');
   const [staffRole, setStaffRole] = useState<StaffRole>('kitchen');
   const [staffPasscode, setStaffPasscode] = useState('');
+  const [staffDept, setStaffDept] = useState<StaffDepartment>('kitchen');
+  const [staffJobTitle, setStaffJobTitle] = useState('Kitchen Staff');
+  const [staffPayType, setStaffPayType] = useState<PayType>('hourly');
+  const [staffRateTry, setStaffRateTry] = useState('0');
+  const [staffBonusTry, setStaffBonusTry] = useState('0');
   const [resetTarget, setResetTarget] = useState<{ id: string; username: string; role: StaffRole; active: boolean } | null>(null);
   const [resetPasscode, setResetPasscode] = useState('');
   const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
@@ -1423,15 +1430,32 @@ function AdminConsole({
     setError('');
     setNotice('');
     try {
+      const rateNum = Number(staffRateTry);
+      const bonusNum = Number(staffBonusTry);
+      const rateMinor = Number.isFinite(rateNum) && rateNum >= 0 ? Math.round(rateNum * 100) : 0;
+      const bonusMinor = Number.isFinite(bonusNum) && bonusNum >= 0 ? Math.round(bonusNum * 100) : 0;
       await apiFetch<void>('/api/admin/staff', {
         method: 'POST',
         token,
-        body: { name: cleanName, username: cleanUser, role: staffRole, passcode: staffPasscode }
+        body: {
+          name: cleanName,
+          username: cleanUser,
+          role: staffRole,
+          passcode: staffPasscode,
+          department: staffDept,
+          jobTitle: staffJobTitle.trim(),
+          payType: staffPayType,
+          monthlySalaryMinor: staffPayType === 'monthly' ? rateMinor : 0,
+          hourlyRateMinor: staffPayType === 'hourly' ? rateMinor : 0,
+          bonusMinor
+        }
       });
       setNotice(`Created ${staffRole} account @${cleanUser} for ${cleanName}.`);
       setStaffName('');
       setStaffUser('');
       setStaffPasscode('');
+      setStaffRateTry('0');
+      setStaffBonusTry('0');
       await loadOverview();
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Could not create staff account.');
@@ -3733,12 +3757,66 @@ function AdminConsole({
               </label>
               <label>
                 Role
-                <select value={staffRole} onChange={e => setStaffRole(e.target.value as StaffRole)}>
+                <select
+                  value={staffRole}
+                  onChange={e => {
+                    const next = e.target.value as StaffRole;
+                    setStaffRole(next);
+                    if (next === 'kitchen') { setStaffDept('kitchen'); setStaffJobTitle('Assistant Chef'); setStaffPayType('hourly'); }
+                    else if (next === 'cashier') { setStaffDept('service'); setStaffJobTitle('Cashier'); setStaffPayType('hourly'); }
+                    else if (next === 'admin') { setStaffDept('management'); setStaffJobTitle('Admin Manager'); setStaffPayType('monthly'); }
+                    else { setStaffDept('management'); setStaffJobTitle('Administration Director'); setStaffPayType('monthly'); }
+                  }}
+                >
                   <option value="kitchen">kitchen</option>
                   <option value="cashier">cashier</option>
                   <option value="admin">admin</option>
                   <option value="administration">administration</option>
                 </select>
+              </label>
+              <label>
+                Department
+                <select value={staffDept} onChange={e => setStaffDept(e.target.value as StaffDepartment)}>
+                  <option value="kitchen">Kitchen (Chef &amp; Assistant)</option>
+                  <option value="service">Service (Waiters &amp; Cashier)</option>
+                  <option value="management">Management (Admin &amp; Director)</option>
+                </select>
+              </label>
+              <label>
+                Job title
+                <input
+                  value={staffJobTitle}
+                  maxLength={60}
+                  placeholder="Head Chef, Waiter, etc."
+                  onChange={e => setStaffJobTitle(e.target.value)}
+                />
+              </label>
+              <label>
+                Pay type
+                <select value={staffPayType} onChange={e => setStaffPayType(e.target.value as PayType)}>
+                  <option value="hourly">Hourly (QR Timer) + Bonus</option>
+                  <option value="monthly">Monthly Salary + Bonus</option>
+                </select>
+              </label>
+              <label>
+                {staffPayType === 'monthly' ? 'Monthly salary (TRY)' : 'Hourly rate (TRY/hr)'}
+                <input
+                  type="number"
+                  min="0"
+                  step="any"
+                  value={staffRateTry}
+                  onChange={e => setStaffRateTry(e.target.value)}
+                />
+              </label>
+              <label>
+                Bonus (TRY)
+                <input
+                  type="number"
+                  min="0"
+                  step="any"
+                  value={staffBonusTry}
+                  onChange={e => setStaffBonusTry(e.target.value)}
+                />
               </label>
               <label>
                 Passcode
@@ -3811,6 +3889,12 @@ function AdminConsole({
                       <tr key={acc.id}>
                         <td>
                           {acc.name} {isSelf && <span className="muted small">(You)</span>}
+                          {(acc.job_title || acc.pay_type) && (
+                            <div className="muted small" style={{ textTransform: 'capitalize' }}>
+                              {acc.department ?? '—'} · {acc.job_title || acc.role} ·{' '}
+                              {acc.pay_type === 'monthly' ? 'Monthly' : 'Hourly QR'}
+                            </div>
+                          )}
                         </td>
                         <td>
                           <code>{acc.username}</code>

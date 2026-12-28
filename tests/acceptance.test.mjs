@@ -2132,4 +2132,128 @@ describe('DineCraft Approved QR & Dining Session Acceptance Tests', () => {
     restoreEnTextNode(bridgeNode);
     assert.equal(bridgeNode.nodeValue, 'Unlock console');
   });
+
+  test('AT-37: Sectioned staff salaries, QR-timed hourly pay, editable bonuses, operating expenses, and flexible P&L', async () => {
+    const dirToken = await login('director', 'director123');
+
+    // 1. Payroll returns all 3 sections: kitchen, service, management
+    const initialPnl = (await api('/api/administration/pnl', { token: dirToken })).data;
+    assert.ok(initialPnl.payroll, 'expected payroll object in /api/administration/pnl');
+    const sectionKeys = initialPnl.payroll.sections.map(s => s.key);
+    assert.deepEqual(sectionKeys, ['kitchen', 'service', 'management']);
+
+    const kitchenSec = initialPnl.payroll.sections.find(s => s.key === 'kitchen');
+    const assistChef = kitchenSec.members.find(m => m.username === 'assistchef');
+    assert.ok(assistChef, 'expected seeded assistchef in kitchen section');
+    assert.equal(assistChef.payType, 'hourly');
+
+    // 2. Edit hourly rate & bonus for assistchef
+    const compRes = await api(`/api/administration/staff/${assistChef.id}/compensation`, {
+      method: 'PATCH',
+      token: dirToken,
+      body: {
+        department: 'kitchen',
+        jobTitle: 'Assistant Chef',
+        payType: 'hourly',
+        hourlyRateMinor: 40000, // TRY 400/hr
+        bonusMinor: 150000      // TRY 1,500 bonus
+      }
+    });
+    assert.equal(compRes.status, 200);
+    assert.equal(compRes.data.hourly_rate_minor, 40000);
+    assert.equal(compRes.data.bonus_minor, 150000);
+
+    // 3. Clock in & check live QR open shift wage toggle (includeOpenShifts)
+    const attQr = (await api('/api/administration/attendance-qr', { token: dirToken })).data;
+    const scanIn = await api(`/api/attendance-qr/${attQr.token}/scan`, {
+      method: 'POST',
+      body: { username: 'assistchef', passcode: 'kitchen123', notes: 'AT-37 shift' }
+    });
+    assert.ok(scanIn.status === 200 || scanIn.status === 201);
+
+    const openOff = (await api('/api/administration/pnl', { token: dirToken })).data;
+    const acOff = openOff.payroll.sections.find(s => s.key === 'kitchen').members.find(m => m.username === 'assistchef');
+    assert.equal(acOff.isClockedIn, true);
+    assert.equal(acOff.bonusAppliedMinor, 150000);
+
+    // Clock out cleanly
+    const scanOut = await api(`/api/attendance-qr/${attQr.token}/scan`, {
+      method: 'POST',
+      body: { username: 'assistchef', passcode: 'kitchen123' }
+    });
+    assert.equal(scanOut.status, 200);
+    assert.equal(scanOut.data.action, 'clock_out');
+
+    // 4. Operating Expenses CRUD + toggle includeInPnl
+    const addExp = await api('/api/administration/expenses', {
+      method: 'POST',
+      token: dirToken,
+      body: {
+        name: 'AT-37 Linen & Cleaning',
+        category: 'cleaning',
+        amountMinor: 500000, // TRY 5,000
+        recurrence: 'monthly',
+        includeInPnl: true
+      }
+    });
+    assert.equal(addExp.status, 201);
+    const expId = addExp.data.id;
+
+    const pnlWithExp = (await api('/api/administration/pnl', { token: dirToken })).data;
+    assert.ok(pnlWithExp.operatingExpenses.some(e => e.id === expId && e.appliedMinor === 500000));
+
+    const toggleOffExp = await api(`/api/administration/expenses/${expId}`, {
+      method: 'PATCH',
+      token: dirToken,
+      body: { includeInPnl: false }
+    });
+    assert.equal(toggleOffExp.status, 200);
+    const pnlWithoutThisExp = (await api('/api/administration/pnl', { token: dirToken })).data;
+    assert.equal(
+      pnlWithoutThisExp.profitAndLoss.operatingExpensesMinor,
+      pnlWithExp.profitAndLoss.operatingExpensesMinor - 500000
+    );
+
+    const delExp = await api(`/api/administration/expenses/${expId}`, {
+      method: 'DELETE',
+      token: dirToken
+    });
+    assert.equal(delExp.status, 204);
+
+    // 5. Flexible P&L settings toggle (exclude payroll & operating expenses -> netProfit matches grossProfit)
+    const setOff = await api('/api/administration/pnl-settings', {
+      method: 'PUT',
+      token: dirToken,
+      body: {
+        deductKdv: true,
+        includeWaste: true,
+        includePayroll: false,
+        includeOperatingExpenses: false,
+        prorateMonthly: true,
+        includeOpenShifts: false
+      }
+    });
+    assert.equal(setOff.status, 200);
+    const pnlMinimal = (await api('/api/administration/pnl', { token: dirToken })).data;
+    assert.equal(pnlMinimal.profitAndLoss.appliedPayrollMinor, 0);
+    assert.equal(pnlMinimal.profitAndLoss.appliedOperatingExpensesMinor, 0);
+    assert.equal(pnlMinimal.profitAndLoss.netProfitMinor, pnlMinimal.profitAndLoss.grossProfitMinor);
+
+    // Restore default P&L settings
+    await api('/api/administration/pnl-settings', {
+      method: 'PUT',
+      token: dirToken,
+      body: {
+        deductKdv: true,
+        includeWaste: true,
+        includePayroll: true,
+        includeOperatingExpenses: true,
+        prorateMonthly: true,
+        includeOpenShifts: false
+      }
+    });
+    const pnlFull = (await api('/api/administration/pnl', { token: dirToken })).data;
+    assert.ok(pnlFull.profitAndLoss.appliedPayrollMinor > 0);
+    assert.ok(pnlFull.profitAndLoss.netProfitMinor < pnlFull.profitAndLoss.grossProfitMinor);
+  });
 });

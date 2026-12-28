@@ -1,6 +1,82 @@
 export type Category = string;
 export type MealRole = 'main' | 'side' | 'drink' | 'extra';
 export type StaffRole = 'kitchen' | 'cashier' | 'admin' | 'administration';
+export type StaffDepartment = 'kitchen' | 'service' | 'management';
+export type PayType = 'monthly' | 'hourly';
+export type ExpenseCategory = 'rent' | 'utilities' | 'marketing' | 'maintenance' | 'cleaning' | 'other';
+export type ExpenseRecurrence = 'monthly' | 'one_time';
+
+export type PnlSettings = {
+  deductKdv: boolean;
+  includeWaste: boolean;
+  includePayroll: boolean;
+  includeOperatingExpenses: boolean;
+  prorateMonthly: boolean;
+  includeOpenShifts: boolean;
+};
+
+export type PayrollMember = {
+  id: string;
+  name: string;
+  username: string;
+  role: StaffRole;
+  active: boolean;
+  department: StaffDepartment;
+  jobTitle: string;
+  payType: PayType;
+  monthlySalaryMinor: number;
+  hourlyRateMinor: number;
+  bonusMinor: number;
+  bonusAppliedMinor: number;
+  shiftCount: number;
+  completedMinutes: number;
+  openMinutes: number;
+  hoursWorked: number;
+  openHours: number;
+  isClockedIn: boolean;
+  lastClockIn: string | null;
+  liveOpenWageMinor: number;
+  basePayMinor: number;
+  totalPayMinor: number;
+};
+
+export type PayrollSection = {
+  key: StaffDepartment;
+  label: string;
+  subtitle: string;
+  staffCount: number;
+  hoursWorked: number;
+  monthlySalariesMinor: number;
+  hourlyWagesMinor: number;
+  bonusesMinor: number;
+  totalPayMinor: number;
+  clockedInCount: number;
+  members: PayrollMember[];
+};
+
+export type PayrollSummary = {
+  totalPayrollMinor: number;
+  monthlySalariesMinor: number;
+  hourlyWagesMinor: number;
+  liveOpenShiftWagesMinor: number;
+  bonusesMinor: number;
+  totalQrHours: number;
+  clockedInCount: number;
+  periodDays: number;
+  sections: PayrollSection[];
+};
+
+export type OperatingExpense = {
+  id: string;
+  name: string;
+  category: ExpenseCategory;
+  amountMinor: number;
+  appliedMinor: number;
+  recurrence: ExpenseRecurrence;
+  expenseDate: string;
+  includeInPnl: boolean;
+  notes: string;
+};
 export type PaymentMethod = 'cash' | 'card' | 'mobile' | 'apple_pay';
 export type AddonSection = string;
 export type CraftBaseType = string;
@@ -409,6 +485,12 @@ export type AdminStaffAccount = {
   role: StaffRole;
   active: boolean;
   created_at: string;
+  department?: StaffDepartment;
+  job_title?: string;
+  pay_type?: PayType;
+  monthly_salary_minor?: number;
+  hourly_rate_minor?: number;
+  bonus_minor?: number;
 };
 
 export type ArchivedStaffAccount = {
@@ -632,7 +714,25 @@ export type AdministrationOverview = {
     wasteCostMinor: number;
     grossProfitMinor: number;
     grossMarginPct: number;
+    payrollMinor?: number;
+    monthlySalariesMinor?: number;
+    hourlyWagesMinor?: number;
+    liveOpenShiftWagesMinor?: number;
+    bonusesMinor?: number;
+    totalQrHours?: number;
+    operatingExpensesMinor?: number;
+    appliedPayrollMinor?: number;
+    appliedOperatingExpensesMinor?: number;
+    totalExpensesMinor?: number;
+    netProfitMinor?: number;
+    netMarginPct?: number;
+    foodCostPct?: number;
+    laborCostPct?: number;
+    periodDays?: number;
   };
+  pnlSettings?: PnlSettings;
+  payroll?: PayrollSummary;
+  operatingExpenses?: OperatingExpense[];
   refunds?: RefundAuditRow[];
   voids?: VoidAuditRow[];
   wasteAlerts?: WasteAuditRow[];
@@ -654,7 +754,19 @@ export type AdministrationOverview = {
     billing: SessionBilling;
   }[];
   attendance: AttendanceRow[];
-  staff: { id: string; name: string; username: string; role: StaffRole; active: boolean }[];
+  staff: {
+    id: string;
+    name: string;
+    username: string;
+    role: StaffRole;
+    active: boolean;
+    department?: StaffDepartment;
+    job_title?: string;
+    pay_type?: PayType;
+    monthly_salary_minor?: number;
+    hourly_rate_minor?: number;
+    bonus_minor?: number;
+  }[];
   reviews: ReviewRow[];
 };
 
