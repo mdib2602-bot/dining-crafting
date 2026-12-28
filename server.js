@@ -3434,7 +3434,13 @@ app.get('/api/admin/overview', requireRole('admin'), async (_, res) => {
     menu: menuRes.rows,
     archivedMenu: archivedMenuRes.rows,
     tables: tablesRes.rows.map(t => ({ ...t, id: String(t.id) })),
-    staff: staffRes.rows.map(s => ({ ...s, id: String(s.id) })),
+    staff: staffRes.rows.map(s => ({
+      ...s,
+      id: String(s.id),
+      monthly_salary_minor: Number(s.monthly_salary_minor ?? 0),
+      hourly_rate_minor: Number(s.hourly_rate_minor ?? 0),
+      bonus_minor: Number(s.bonus_minor ?? 0)
+    })),
     archivedStaff: archivedStaffRes.rows.map(s => ({ ...s, id: String(s.id) })),
     addons: addonsRes.rows,
     archivedAddons: archivedAddonsRes.rows,
@@ -4371,6 +4377,16 @@ app.patch('/api/admin/staff/:id', requireRole('admin'), async (req, res) => {
         [req.params.id, role, active, shouldBump]
       );
     }
+    if (!active) {
+      await client.query(
+        `UPDATE staff_attendance
+         SET clock_out = now(),
+             status = 'off_duty',
+             notes = LEFT(CASE WHEN notes = '' THEN 'Auto clock-out: account disabled' ELSE notes || ' | Auto clock-out: account disabled' END, 140)
+         WHERE staff_id = $1 AND clock_out IS NULL`,
+        [req.params.id]
+      );
+    }
   });
   emitStaff('admin');
   emitStaff('administration');
@@ -4395,9 +4411,17 @@ app.delete('/api/admin/staff/:id', requireRole('admin'), async (req, res) => {
       );
       if (countRow.cnt <= 1) fail(409, 'Keep at least one active admin account.');
     }
-    // Soft delete: disables login access and immediately revokes active tokens while keeping record in DB.
+    // Soft delete: disables login access, revokes active tokens, and auto-closes any open shift while keeping record in DB.
     await client.query(
       'UPDATE staff_accounts SET active = false, deleted_at = now(), token_version = token_version + 1 WHERE id = $1',
+      [target.id]
+    );
+    await client.query(
+      `UPDATE staff_attendance
+       SET clock_out = now(),
+           status = 'off_duty',
+           notes = LEFT(CASE WHEN notes = '' THEN 'Auto clock-out: account deleted' ELSE notes || ' | Auto clock-out: account deleted' END, 140)
+       WHERE staff_id = $1 AND clock_out IS NULL`,
       [target.id]
     );
   });
@@ -5305,7 +5329,7 @@ app.put('/api/administration/pnl-settings', requireRole('administration'), async
   res.json(next);
 });
 
-app.patch('/api/administration/staff/:id/compensation', requireRole('administration'), async (req, res) => {
+async function handleUpdateStaffCompensation(req, res) {
   if (!/^\d+$/.test(req.params.id)) fail(400, 'Invalid staff id.');
   const { department, jobTitle, payType, monthlySalaryMinor, hourlyRateMinor, bonusMinor } = req.body ?? {};
   const { rows: [existing] } = await db.query(
@@ -5344,7 +5368,10 @@ app.patch('/api/administration/staff/:id/compensation', requireRole('administrat
     hourly_rate_minor: Number(updated.hourly_rate_minor),
     bonus_minor: Number(updated.bonus_minor)
   });
-});
+}
+
+app.patch('/api/administration/staff/:id/compensation', requireRole('administration', 'admin'), handleUpdateStaffCompensation);
+app.patch('/api/admin/staff/:id/compensation', requireRole('admin', 'administration'), handleUpdateStaffCompensation);
 
 app.post('/api/administration/expenses', requireRole('administration'), async (req, res) => {
   const { name, category = 'other', amountMinor, recurrence = 'monthly', expenseDate, includeInPnl = true, notes = '' } = req.body ?? {};
@@ -5843,6 +5870,14 @@ app.post('/api/administration/attendance', requireRole('administration'), async 
   if (!/^\d+$/.test(String(staffId ?? '')) || !['present', 'late'].includes(status ?? 'present')) {
     fail(400, 'Select a valid staff member and shift status.');
   }
+  const { rows: [staffRow] } = await db.query(
+    'SELECT id, active, deleted_at FROM staff_accounts WHERE id = $1',
+    [staffId]
+  );
+  if (!staffRow) fail(404, 'Staff account not found.');
+  if (staffRow.deleted_at || !staffRow.active) {
+    fail(403, 'This staff account is disabled or deleted and cannot start a shift.');
+  }
   await db.query(
     'INSERT INTO staff_attendance(staff_id, status, notes) VALUES ($1, $2, $3)',
     [staffId, status ?? 'present', typeof notes === 'string' ? notes.trim().slice(0, 140) : '']
@@ -5920,12 +5955,17 @@ app.post('/api/attendance-qr/:token/scan', async (req, res) => {
       'SELECT id, name, username, role, passcode_hash, active, deleted_at FROM staff_accounts WHERE LOWER(username) = LOWER($1)',
       [cleanUsername]
     );
-    if (!found || found.deleted_at || !found.active || !verifyPasscode(passcode, found.passcode_hash)) {
+    if (!found || !verifyPasscode(passcode, found.passcode_hash)) {
       recordLoginFailure(throttleKey);
       fail(401, 'Invalid username or passcode.');
     }
+    if (found.deleted_at || !found.active) {
+      fail(403, 'This staff account is disabled or deleted and cannot start or end a shift.');
+    }
     loginFailures.delete(throttleKey);
     account = found;
+  } else if (account.deleted_at || !account.active) {
+    fail(403, 'This staff account is disabled or deleted and cannot start or end a shift.');
   }
 
   const cleanNote = typeof req.body?.notes === 'string' ? req.body.notes.trim().slice(0, 120) : '';

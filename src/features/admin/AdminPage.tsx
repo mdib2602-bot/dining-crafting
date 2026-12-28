@@ -8,6 +8,7 @@ import { DIETARY_LABELS } from '../../shared/i18n';
 import type {
   AddonSection,
   AdminOverview,
+  AdminStaffAccount,
   Category,
   CategoryConfig,
   CraftBaseType,
@@ -839,6 +840,13 @@ function AdminConsole({
   const [staffBonusTry, setStaffBonusTry] = useState('0');
   const [resetTarget, setResetTarget] = useState<{ id: string; username: string; role: StaffRole; active: boolean } | null>(null);
   const [resetPasscode, setResetPasscode] = useState('');
+  const [editingPayStaff, setEditingPayStaff] = useState<AdminStaffAccount | null>(null);
+  const [editPayDept, setEditPayDept] = useState<StaffDepartment>('kitchen');
+  const [editPayTitle, setEditPayTitle] = useState('');
+  const [editPayType, setEditPayType] = useState<PayType>('hourly');
+  const [editPayMonthlyTry, setEditPayMonthlyTry] = useState('0');
+  const [editPayHourlyTry, setEditPayHourlyTry] = useState('0');
+  const [editPayBonusTry, setEditPayBonusTry] = useState('0');
   const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
   const [showArchived, setShowArchived] = useState(false);
 
@@ -1488,6 +1496,55 @@ function AdminConsole({
       await loadOverview();
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Could not update passcode.');
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  function startEditStaffPay(acc: AdminStaffAccount) {
+    setError('');
+    setNotice('');
+    setResetTarget(null);
+    setEditingPayStaff(acc);
+    setEditPayDept(acc.department ?? (acc.role === 'kitchen' ? 'kitchen' : acc.role === 'cashier' ? 'service' : 'management'));
+    setEditPayTitle(acc.job_title ?? '');
+    setEditPayType(acc.pay_type ?? (acc.role === 'admin' || acc.role === 'administration' ? 'monthly' : 'hourly'));
+    setEditPayMonthlyTry(((acc.monthly_salary_minor ?? 0) / 100).toFixed(2));
+    setEditPayHourlyTry(((acc.hourly_rate_minor ?? 0) / 100).toFixed(2));
+    setEditPayBonusTry(((acc.bonus_minor ?? 0) / 100).toFixed(2));
+  }
+
+  async function submitEditStaffPay(e: FormEvent) {
+    e.preventDefault();
+    if (!editingPayStaff) return;
+    const mNum = Number(editPayMonthlyTry);
+    const hNum = Number(editPayHourlyTry);
+    const bNum = Number(editPayBonusTry);
+    if (!Number.isFinite(mNum) || mNum < 0 || !Number.isFinite(hNum) || hNum < 0 || !Number.isFinite(bNum) || bNum < 0) {
+      setError('Enter valid non-negative salary, hourly rate, and bonus amounts.');
+      return;
+    }
+    setBusy(true);
+    setError('');
+    setNotice('');
+    try {
+      await apiFetch(`/api/admin/staff/${editingPayStaff.id}/compensation`, {
+        method: 'PATCH',
+        token,
+        body: {
+          department: editPayDept,
+          jobTitle: editPayTitle.trim(),
+          payType: editPayType,
+          monthlySalaryMinor: Math.round(mNum * 100),
+          hourlyRateMinor: Math.round(hNum * 100),
+          bonusMinor: Math.round(bNum * 100)
+        }
+      });
+      setNotice(`Updated salary & compensation for ${editingPayStaff.name} (@${editingPayStaff.username}).`);
+      setEditingPayStaff(null);
+      await loadOverview();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Could not update staff salary.');
     } finally {
       setBusy(false);
     }
@@ -3893,6 +3950,79 @@ function AdminConsole({
             </article>
           )}
 
+          {editingPayStaff && (
+            <article className="panel-card alert-panel">
+              <p className="eyebrow">EDIT SALARY &amp; COMPENSATION</p>
+              <h2>
+                {editingPayStaff.name} (<code>@{editingPayStaff.username}</code>)
+              </h2>
+              <form className="form-grid" style={{ marginTop: 10 }} onSubmit={e => void submitEditStaffPay(e)}>
+                <label>
+                  Department
+                  <select value={editPayDept} onChange={e => setEditPayDept(e.target.value as StaffDepartment)}>
+                    <option value="kitchen">Kitchen (Chef &amp; Assistant Chef)</option>
+                    <option value="service">Service (Waiters &amp; Cashier)</option>
+                    <option value="management">Management (Admin &amp; Director)</option>
+                  </select>
+                </label>
+                <label>
+                  Job title
+                  <input
+                    value={editPayTitle}
+                    maxLength={60}
+                    placeholder="Head Chef, Waiter, etc."
+                    onChange={e => setEditPayTitle(e.target.value)}
+                  />
+                </label>
+                <label>
+                  Pay type
+                  <select value={editPayType} onChange={e => setEditPayType(e.target.value as PayType)}>
+                    <option value="monthly">Monthly Salary + Bonus</option>
+                    <option value="hourly">Hourly (QR Timer) + Bonus</option>
+                  </select>
+                </label>
+                <label>
+                  Monthly salary (TRY/mo)
+                  <input
+                    type="number"
+                    min="0"
+                    step="any"
+                    value={editPayMonthlyTry}
+                    onChange={e => setEditPayMonthlyTry(e.target.value)}
+                  />
+                </label>
+                <label>
+                  Hourly pay (TRY/hr)
+                  <input
+                    type="number"
+                    min="0"
+                    step="any"
+                    value={editPayHourlyTry}
+                    onChange={e => setEditPayHourlyTry(e.target.value)}
+                  />
+                </label>
+                <label>
+                  Bonus (TRY)
+                  <input
+                    type="number"
+                    min="0"
+                    step="any"
+                    value={editPayBonusTry}
+                    onChange={e => setEditPayBonusTry(e.target.value)}
+                  />
+                </label>
+                <div className="inline-actions" style={{ alignItems: 'flex-end' }}>
+                  <button type="submit" disabled={busy}>
+                    {busy ? 'Saving...' : 'Save Salary & Bonus'}
+                  </button>
+                  <button type="button" className="ghost-btn" onClick={() => setEditingPayStaff(null)}>
+                    Cancel
+                  </button>
+                </div>
+              </form>
+            </article>
+          )}
+
           <article className="panel-card">
             <p className="eyebrow">STAFF DIRECTORY</p>
             <h2>Accounts ({data.staff.length})</h2>
@@ -3918,7 +4048,10 @@ function AdminConsole({
                           {(acc.job_title || acc.pay_type) && (
                             <div className="muted small" style={{ textTransform: 'capitalize' }}>
                               {acc.department ?? '—'} · {acc.job_title || acc.role} ·{' '}
-                              {acc.pay_type === 'monthly' ? 'Monthly' : 'Hourly QR'}
+                              {acc.pay_type === 'monthly'
+                                ? `Monthly · ${money(acc.monthly_salary_minor ?? 0)}/mo`
+                                : `Hourly QR · ${money(acc.hourly_rate_minor ?? 0)}/hr`}
+                              {(acc.bonus_minor ?? 0) > 0 ? ` · Bonus ${money(acc.bonus_minor ?? 0)}` : ''}
                             </div>
                           )}
                         </td>
@@ -3956,6 +4089,14 @@ function AdminConsole({
                         <td style={{ whiteSpace: 'nowrap' }}>{formatDateTime(acc.created_at)}</td>
                         <td>
                           <div className="inline-actions">
+                            <button
+                              type="button"
+                              className="ghost-btn"
+                              disabled={busy}
+                              onClick={() => startEditStaffPay(acc)}
+                            >
+                              Edit salary
+                            </button>
                             <button
                               type="button"
                               className="ghost-btn"

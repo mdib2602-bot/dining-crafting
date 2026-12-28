@@ -2327,5 +2327,85 @@ describe('DineCraft Approved QR & Dining Session Acceptance Tests', () => {
     const pnlFull = (await api('/api/administration/pnl', { token: dirToken })).data;
     assert.ok(pnlFull.profitAndLoss.appliedPayrollMinor > 0);
     assert.ok(pnlFull.profitAndLoss.netProfitMinor < pnlFull.profitAndLoss.grossProfitMinor);
+
+    // 6. Admin can also edit salary via /api/admin/staff/:id/compensation
+    const adminToken = await login('admin', 'admin123');
+    const adminEditPay = await api(`/api/admin/staff/${assistChef.id}/compensation`, {
+      method: 'PATCH',
+      token: adminToken,
+      body: {
+        department: 'kitchen',
+        jobTitle: 'Assistant Chef',
+        payType: 'hourly',
+        hourlyRateMinor: 42000,
+        bonusMinor: 160000
+      }
+    });
+    assert.equal(adminEditPay.status, 200);
+    assert.equal(adminEditPay.data.hourly_rate_minor, 42000);
+    assert.equal(adminEditPay.data.bonus_minor, 160000);
+
+    // 7. Disabling a clocked-in employee auto-closes their open shift and blocks QR + manual clock-in
+    const clockInBeforeDisable = await api(`/api/attendance-qr/${attQr.token}/scan`, {
+      method: 'POST',
+      body: { username: 'assistchef', passcode: 'kitchen123', notes: 'Before disable' }
+    });
+    assert.ok(clockInBeforeDisable.status === 200 || clockInBeforeDisable.status === 201);
+
+    const disableRes = await api(`/api/admin/staff/${assistChef.id}`, {
+      method: 'PATCH',
+      token: adminToken,
+      body: { role: 'kitchen', active: false }
+    });
+    assert.equal(disableRes.status, 204);
+
+    // Verify open shift was auto-closed
+    const afterDisablePnl = (await api('/api/administration/pnl', { token: dirToken })).data;
+    const acDisabled = afterDisablePnl.payroll.sections.find(s => s.key === 'kitchen').members.find(m => m.username === 'assistchef');
+    assert.equal(acDisabled.isClockedIn, false, 'disabled employee open shift must be auto-closed');
+
+    // QR clock-in blocked with 403
+    const blockedQr = await api(`/api/attendance-qr/${attQr.token}/scan`, {
+      method: 'POST',
+      body: { username: 'assistchef', passcode: 'kitchen123' }
+    });
+    assert.equal(blockedQr.status, 403);
+
+    // Manual clock-in blocked with 403
+    const blockedManual = await api('/api/administration/attendance', {
+      method: 'POST',
+      token: dirToken,
+      body: { staffId: assistChef.id, status: 'present', notes: 'Should fail' }
+    });
+    assert.equal(blockedManual.status, 403);
+
+    // Re-enable restores clock-in capability
+    const enableRes = await api(`/api/admin/staff/${assistChef.id}`, {
+      method: 'PATCH',
+      token: adminToken,
+      body: { role: 'kitchen', active: true }
+    });
+    assert.equal(enableRes.status, 204);
+
+    // 8. Soft-deleting a clocked-in employee also auto-closes open shift and blocks QR clock-in
+    const tempCreate = await api('/api/admin/staff', {
+      method: 'POST',
+      token: adminToken,
+      body: { name: 'Temp Shift', username: 'tempshift1', role: 'cashier', passcode: 'shift123' }
+    });
+    assert.equal(tempCreate.status, 201);
+    const tempRow = (await api('/api/admin/overview', { token: adminToken })).data.staff.find(s => s.username === 'tempshift1');
+    const tempIn = await api(`/api/attendance-qr/${attQr.token}/scan`, {
+      method: 'POST',
+      body: { username: 'tempshift1', passcode: 'shift123' }
+    });
+    assert.ok(tempIn.status === 200 || tempIn.status === 201);
+    const tempDel = await api(`/api/admin/staff/${tempRow.id}`, { method: 'DELETE', token: adminToken });
+    assert.equal(tempDel.status, 204);
+    const tempBlocked = await api(`/api/attendance-qr/${attQr.token}/scan`, {
+      method: 'POST',
+      body: { username: 'tempshift1', passcode: 'shift123' }
+    });
+    assert.equal(tempBlocked.status, 403);
   });
 });
