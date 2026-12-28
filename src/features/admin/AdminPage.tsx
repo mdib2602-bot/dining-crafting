@@ -833,6 +833,7 @@ function AdminConsole({
   const [staffUser, setStaffUser] = useState('');
   const [staffRole, setStaffRole] = useState<StaffRole>('kitchen');
   const [staffPasscode, setStaffPasscode] = useState('');
+  const [staffFormUnlocked, setStaffFormUnlocked] = useState(false);
   const [staffDept, setStaffDept] = useState<StaffDepartment>('kitchen');
   const [staffJobTitle, setStaffJobTitle] = useState('Kitchen Staff');
   const [staffPayType, setStaffPayType] = useState<PayType>('hourly');
@@ -1477,6 +1478,7 @@ function AdminConsole({
       setStaffName('');
       setStaffUser('');
       setStaffPasscode('');
+      setStaffFormUnlocked(false);
       setStaffRateTry('0');
       setStaffBonusTry('0');
       await loadOverview();
@@ -3778,28 +3780,35 @@ function AdminConsole({
           <article className="panel-card">
             <p className="eyebrow">ADD STAFF ACCOUNT</p>
             <h2>Create role-scoped login</h2>
-            <form className="form-grid" onSubmit={e => void createStaff(e)}>
+            <form className="form-grid" autoComplete="off" onSubmit={e => void createStaff(e)}>
               <label>
                 Full name
                 <input
+                  name="new-staff-fullname"
+                  autoComplete="off"
                   value={staffName}
                   minLength={2}
                   maxLength={60}
                   required
-                  placeholder="Mahmoud Dib"
+                  placeholder="Enter full name"
                   onChange={e => setStaffName(e.target.value)}
                 />
               </label>
               <label>
                 Username
                 <input
+                  name="new-staff-username"
+                  autoComplete="off"
+                  readOnly={!staffFormUnlocked}
+                  onFocus={() => setStaffFormUnlocked(true)}
+                  onPointerDown={() => setStaffFormUnlocked(true)}
                   value={staffUser}
                   minLength={3}
                   maxLength={30}
                   pattern="[a-z0-9][a-z0-9._-]{2,29}"
                   title="3-30 lowercase characters: letters, numbers, ., _, or -"
                   required
-                  placeholder="mahmoud111"
+                  placeholder="e.g. chef.ali"
                   onChange={e => setStaffUser(e.target.value.toLowerCase())}
                 />
               </label>
@@ -3870,6 +3879,11 @@ function AdminConsole({
                 Passcode
                 <input
                   type="password"
+                  name="new-staff-passcode"
+                  autoComplete="new-password"
+                  readOnly={!staffFormUnlocked}
+                  onFocus={() => setStaffFormUnlocked(true)}
+                  onPointerDown={() => setStaffFormUnlocked(true)}
                   minLength={6}
                   maxLength={64}
                   value={staffPasscode}
@@ -3888,9 +3902,11 @@ function AdminConsole({
             <article className="panel-card alert-panel">
               <p className="eyebrow">RESET PASSCODE</p>
               <h2>New passcode for @{resetTarget.username}</h2>
-              <form className="form-inline" onSubmit={e => void submitResetPasscode(e)}>
+              <form className="form-inline" autoComplete="off" onSubmit={e => void submitResetPasscode(e)}>
                 <input
                   type="password"
+                  name="reset-staff-passcode"
+                  autoComplete="new-password"
                   minLength={6}
                   maxLength={64}
                   required
