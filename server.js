@@ -4308,6 +4308,28 @@ app.post('/api/admin/staff', requireRole('admin'), async (req, res) => {
   }
   assertValidPasscode(passcode, cleanUsername);
 
+  const { rows: dupRows } = await db.query(
+    `SELECT name, username, deleted_at
+     FROM staff_accounts
+     WHERE LOWER(username) = LOWER($1)
+        OR LOWER(REGEXP_REPLACE(TRIM(name), '\\s+', ' ', 'g')) = LOWER($2)
+     LIMIT 1`,
+    [cleanUsername, cleanName]
+  );
+  if (dupRows.length > 0) {
+    const dup = dupRows[0];
+    const sameUser = String(dup.username).toLowerCase() === cleanUsername;
+    const sameName = String(dup.name).trim().replace(/\s+/g, ' ').toLowerCase() === cleanName.toLowerCase();
+    const archivedNote = dup.deleted_at ? ' (in archived accounts — restore it instead)' : '';
+    if (sameUser && sameName) {
+      fail(409, `A staff account with the same full name and username already exists${archivedNote}.`);
+    }
+    if (sameUser) {
+      fail(409, `Username "${cleanUsername}" is already used${archivedNote}.`);
+    }
+    fail(409, `A staff account named "${cleanName}" already exists${archivedNote}.`);
+  }
+
   try {
     const profile = defaultStaffProfileForRole(role);
     const cleanDept = typeof req.body?.department === 'string' && STAFF_DEPARTMENTS.has(req.body.department)

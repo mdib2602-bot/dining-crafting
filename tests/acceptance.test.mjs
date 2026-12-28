@@ -518,6 +518,20 @@ describe('DineCraft Approved QR & Dining Session Acceptance Tests', () => {
     assert.equal(created.status, 201);
     assert.deepEqual(created.data, { ok: true });
 
+    // Reject duplicate full name, duplicate username, or both (case-insensitive)
+    assert.equal((await api('/api/admin/staff', {
+      method: 'POST', token: adminToken,
+      body: { name: 'mahmoud dib', username: 'mahmoud222', role: 'cashier', passcode: 'Cashier123' }
+    })).status, 409);
+    assert.equal((await api('/api/admin/staff', {
+      method: 'POST', token: adminToken,
+      body: { name: 'Other Person', username: 'mahmoud111', role: 'cashier', passcode: 'Cashier123' }
+    })).status, 409);
+    assert.equal((await api('/api/admin/staff', {
+      method: 'POST', token: adminToken,
+      body: { name: 'MAHMOUD DIB', username: 'mahmoud111', role: 'cashier', passcode: 'Cashier123' }
+    })).status, 409);
+
     // New cashier can sign in cleanly, and cannot access /api/admin/overview
     const newCashierToken = await login('mahmoud111', 'Cashier123');
     assert.equal((await api('/api/cashier/tables', { token: newCashierToken })).status, 200);

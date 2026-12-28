@@ -1435,6 +1435,27 @@ function AdminConsole({
       setError(passcodeErr);
       return;
     }
+    const normName = (s: string) => s.trim().replace(/\s+/g, ' ').toLowerCase();
+    const existingPool = [
+      ...(data?.staff ?? []).map(s => ({ ...s, archived: false })),
+      ...(data?.archivedStaff ?? []).map(s => ({ ...s, archived: true }))
+    ];
+    const dupAcc = existingPool.find(
+      s => s.username.toLowerCase() === cleanUser || normName(s.name) === normName(cleanName)
+    );
+    if (dupAcc) {
+      const sameUser = dupAcc.username.toLowerCase() === cleanUser;
+      const sameName = normName(dupAcc.name) === normName(cleanName);
+      const hint = dupAcc.archived ? ' (in archived accounts — restore it instead)' : '';
+      if (sameUser && sameName) {
+        setError(`A staff account with the same full name and username already exists${hint}.`);
+      } else if (sameUser) {
+        setError(`Username "${cleanUser}" is already used${hint}.`);
+      } else {
+        setError(`A staff account named "${cleanName}" already exists${hint}.`);
+      }
+      return;
+    }
     setBusy(true);
     setError('');
     setNotice('');
