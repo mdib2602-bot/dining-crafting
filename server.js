@@ -3240,7 +3240,8 @@ app.get('/api/cashier/z-report', requireRole('cashier', 'administration'), async
       tipMinor: Number(r?.tip_minor ?? 0),
       refundCount: Number(r?.refund_count ?? 0),
       refundedMinor,
-      netMinor: collectedMinor - refundedMinor
+      // collected_minor already filters status = 'completed', so refunded payments are already excluded.
+      netMinor: collectedMinor
     };
   });
   const totalCollectedMinor = methods.reduce((s, m) => s + m.collectedMinor, 0);
@@ -3256,7 +3257,7 @@ app.get('/api/cashier/z-report', requireRole('cashier', 'administration'), async
     totalTipMinor,
     totalRefundedMinor,
     refundCount,
-    netTotalMinor: totalCollectedMinor - totalRefundedMinor
+    netTotalMinor: totalCollectedMinor
   });
 });
 
@@ -4912,7 +4913,7 @@ async function computePayrollAndExpenses(fromIso, toIso, pnlSettings) {
 }
 
 async function loadPnlReport(fromIso = null, toIso = null) {
-  const [pnlRes, histRes, refundsRes, payBreakRes, voidsRes, peakHoursRes, dishMarginsRes, wasteLogRes, pnlSettings] = await Promise.all([
+  const [pnlRes, histRes, refundsRes, payBreakRes, voidsRes, peakHoursRes, dishMarginsRes, addonCogsRes, wasteLogRes, pnlSettings] = await Promise.all([
     db.query(
       `SELECT
          COALESCE((SELECT SUM(p.amount_minor) FROM payments p
@@ -5104,6 +5105,27 @@ async function loadPnlReport(fromIso = null, toIso = null) {
       [fromIso, toIso]
     ),
     db.query(
+      `SELECT oi.item_name,
+              COALESCE(mv.category, 'Other') AS category,
+              oi.quantity AS item_qty,
+              oia.grams,
+              ma.name AS addon_name,
+              ma.section AS addon_section,
+              rl.quantity AS line_qty,
+              i2.unit_cost_minor
+       FROM order_item_addons oia
+       JOIN order_items oi ON oi.id = oia.order_item_id
+       JOIN orders o ON o.id = oi.order_id
+       LEFT JOIN menu_variants mv ON mv.id = oi.variant_id
+       JOIN menu_addons ma ON ma.id = oia.addon_id
+       JOIN recipe_lines rl ON rl.addon_id = oia.addon_id
+       JOIN inventory_items i2 ON i2.id = rl.inventory_item_id
+       WHERE oi.voided_at IS NULL
+         AND ($1::timestamptz IS NULL OR o.placed_at >= $1)
+         AND ($2::timestamptz IS NULL OR o.placed_at <= $2)`,
+      [fromIso, toIso]
+    ),
+    db.query(
       `SELECT m.id, m.variant_id, m.storage_delta, m.kitchen_delta,
               m.reason, m.performed_by, m.created_at, m.acknowledged_at,
               m.waste_category,
@@ -5127,6 +5149,17 @@ async function loadPnlReport(fromIso = null, toIso = null) {
     getPnlSettings()
   ]);
 
+  const addonCogsByDish = new Map();
+  let addonCogsRaw = 0;
+  for (const r of addonCogsRes.rows) {
+    const servingGrams = addonServingGrams({ name: r.addon_name, section: r.addon_section });
+    const cost = Number(r.item_qty) * (Number(r.grams) / servingGrams) * Number(r.line_qty) * Number(r.unit_cost_minor ?? 0);
+    addonCogsRaw += cost;
+    const dishKey = `${r.item_name}\0${r.category}`;
+    addonCogsByDish.set(dishKey, (addonCogsByDish.get(dishKey) ?? 0) + cost);
+  }
+  const addonCogsMinor = Math.round(addonCogsRaw);
+
   const pnlRow = pnlRes.rows[0] ?? {};
   const revenueMinor = Number(pnlRow.revenue_minor ?? 0);
   const tipsMinor = Number(pnlRow.tips_minor ?? 0);
@@ -5139,7 +5172,7 @@ async function loadPnlReport(fromIso = null, toIso = null) {
   const taxCollectedMinor = Number(pnlRow.tax_collected_minor ?? 0);
   const serviceCollectedMinor = Number(pnlRow.service_collected_minor ?? 0);
   const netRevenueMinor = Math.max(0, revenueMinor - taxCollectedMinor);
-  const cogsMinor = Number(pnlRow.cogs_minor ?? 0);
+  const cogsMinor = Number(pnlRow.cogs_minor ?? 0) + addonCogsMinor;
   const wasteCostMinor = Number(pnlRow.waste_cost_minor ?? 0);
   const grossProfitMinor = netRevenueMinor - cogsMinor - wasteCostMinor;
   const grossMarginPct = netRevenueMinor > 0 ? Math.round((grossProfitMinor / netRevenueMinor) * 1000) / 10 : 0;
@@ -5168,7 +5201,8 @@ async function loadPnlReport(fromIso = null, toIso = null) {
       tipMinor: Number(r?.tip_minor ?? 0),
       refundCount: Number(r?.refund_count ?? 0),
       refundedMinor: refMinor,
-      netMinor: collectedMinor - refMinor
+      // collected_minor already filters status = 'completed', so refunded payments are already excluded.
+      netMinor: collectedMinor
     };
   });
 
@@ -5241,7 +5275,8 @@ async function loadPnlReport(fromIso = null, toIso = null) {
     })),
     dishMargins: dishMarginsRes.rows.map(r => {
       const rev = Number(r.revenue_minor);
-      const cogs = Number(r.cogs_minor);
+      const addonCogs = Math.round(addonCogsByDish.get(`${r.item_name}\0${r.category}`) ?? 0);
+      const cogs = Number(r.cogs_minor) + addonCogs;
       const profit = rev - cogs;
       return {
         itemName: r.item_name,
