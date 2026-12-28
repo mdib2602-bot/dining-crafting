@@ -63,11 +63,7 @@ function DishRow({
           {!inStock && <span className="cx-tag out">{t(lang, 'outOfStock')}</span>}
           {popularSet.has(dish.itemKey) && <span className="cx-tag hot">{t(lang, 'popular')}</span>}
           {tags.slice(0, 3).map(tag => (
-            <span
-              key={tag}
-              className="cx-tag"
-              style={{ background: 'rgba(180,148,96,0.14)', color: '#6b4e1e' }}
-            >
+            <span key={tag} className="cx-tag diet">
               {DIETARY_LABELS[tag]?.[lang] ?? tag}
             </span>
           ))}
@@ -213,11 +209,11 @@ export function MenuView({ dishes, images, categoryMeta = CATEGORY_META, topDish
         </div>
       </div>
 
-      <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6, margin: '10px 0 8px' }} aria-label="Dietary filters">
+      <div className="cx-diet-bar" role="group" aria-label="Dietary filters">
         <button
           type="button"
-          className={dietFilter === 'all' ? 'cx-tag hot' : 'cx-tag'}
-          style={{ border: 'none', cursor: 'pointer', padding: '5px 10px' }}
+          aria-pressed={dietFilter === 'all'}
+          className={dietFilter === 'all' ? 'cx-diet-pill is-active' : 'cx-diet-pill'}
           onClick={() => setDietFilter('all')}
         >
           {t(lang, 'all')}
@@ -226,8 +222,8 @@ export function MenuView({ dishes, images, categoryMeta = CATEGORY_META, topDish
           <button
             key={tag}
             type="button"
-            className={dietFilter === tag ? 'cx-tag hot' : 'cx-tag'}
-            style={{ border: 'none', cursor: 'pointer', padding: '5px 10px' }}
+            aria-pressed={dietFilter === tag}
+            className={dietFilter === tag ? 'cx-diet-pill is-active' : 'cx-diet-pill'}
             onClick={() => setDietFilter(prev => (prev === tag ? 'all' : tag))}
           >
             {DIETARY_LABELS[tag][lang]}

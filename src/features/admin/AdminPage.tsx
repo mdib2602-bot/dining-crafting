@@ -768,6 +768,7 @@ function AdminConsole({
   const [newImageUrl, setNewImageUrl] = useState('');
   const [newPinTop, setNewPinTop] = useState(false);
   const [newDietaryTags, setNewDietaryTags] = useState<DietaryTag[]>([]);
+  const [catalogDietary, setCatalogDietary] = useState<'all' | DietaryTag>('all');
   const [newNameTr, setNewNameTr] = useState('');
   const [newDescTr, setNewDescTr] = useState('');
   const [socketConnected, setSocketConnected] = useState(false);
@@ -2137,6 +2138,20 @@ function AdminConsole({
               })}
             </div>
 
+            <div className="catalog-filters" role="group" aria-label="Filter menu variants by dietary tag" style={{ marginTop: 8 }}>
+              <button type="button" aria-pressed={catalogDietary === 'all'} onClick={() => setCatalogDietary('all')}>
+                All Dietary
+              </button>
+              {ALL_DIETARY_TAGS.map(tag => {
+                const count = regularMenu.filter(m => (m.dietary_tags ?? []).includes(tag)).length;
+                return (
+                  <button key={tag} type="button" aria-pressed={catalogDietary === tag} onClick={() => setCatalogDietary(prev => (prev === tag ? 'all' : tag))}>
+                    {DIETARY_LABELS[tag]?.en ?? tag} ({count})
+                  </button>
+                );
+              })}
+            </div>
+
             <div className="catalog-category-list">
               {categoryOrder.filter(cat => catalogCategory === 'all' || catalogCategory === cat).map(cat => {
                 const q = menuSearch.trim().toLowerCase();
@@ -2144,6 +2159,7 @@ function AdminConsole({
                   m =>
                     m.category === cat &&
                     (catalogSection === 'all' || m.meal_role === catalogSection) &&
+                    (catalogDietary === 'all' || (m.dietary_tags ?? []).includes(catalogDietary)) &&
                     (!q ||
                       m.name.toLowerCase().includes(q) ||
                       m.size.toLowerCase().includes(q) ||
@@ -2197,10 +2213,20 @@ function AdminConsole({
                                       <div>
                                         <span>{item.name}</span>
                                         {(item.dietary_tags?.length ?? 0) > 0 && (
-                                          <div style={{ display: 'flex', flexWrap: 'wrap', gap: 4, marginTop: 3 }}>
-                                            {(item.dietary_tags ?? []).slice(0, 3).map(tag => (
-                                              <span key={tag} className="badge gray" style={{ fontSize: 10, padding: '1px 6px' }}>
-                                                {DIETARY_LABELS[tag]?.short ?? tag}
+                                          <div style={{ display: 'flex', flexWrap: 'wrap', gap: 4, marginTop: 4 }}>
+                                            {(item.dietary_tags ?? []).map(tag => (
+                                              <span
+                                                key={tag}
+                                                className="badge"
+                                                style={{
+                                                  fontSize: 10.5,
+                                                  padding: '2px 7px',
+                                                  background: 'rgba(212, 175, 99, 0.16)',
+                                                  border: '1px solid rgba(212, 175, 99, 0.42)',
+                                                  color: '#f3d9a4'
+                                                }}
+                                              >
+                                                {DIETARY_LABELS[tag]?.en ?? tag}
                                               </span>
                                             ))}
                                           </div>
