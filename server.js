@@ -4244,14 +4244,23 @@ app.post('/api/admin/top-dishes/sync-ordered', requireRole('admin'), async (_, r
 
 app.put('/api/admin/images', requireRole('admin'), async (req, res) => {
   const body = req.body ?? {};
-  const next = { categories: {}, items: {} };
+  const { rows: [existingRow] } = await db.query("SELECT value FROM app_settings WHERE key = 'menu_images'");
+  const existing = existingRow?.value && typeof existingRow.value === 'object' ? existingRow.value : {};
+  const next = {
+    categories: {},
+    items: body.items === undefined ? { ...(existing.items ?? {}) } : {}
+  };
   if (body.hero !== undefined) {
     if (!isValidImageUrl(body.hero)) fail(400, 'Invalid hero image URL.');
     if (body.hero.trim()) next.hero = body.hero.trim();
+  } else if (existing.hero) {
+    next.hero = existing.hero;
   }
   if (body.defaultItem !== undefined) {
     if (!isValidImageUrl(body.defaultItem)) fail(400, 'Invalid default image URL.');
     if (body.defaultItem.trim()) next.defaultItem = body.defaultItem.trim();
+  } else if (existing.defaultItem) {
+    next.defaultItem = existing.defaultItem;
   }
   if (body.categories && typeof body.categories === 'object') {
     const validCategories = await getActiveTaxonomySet('menu_category');
@@ -4260,6 +4269,8 @@ app.put('/api/admin/images', requireRole('admin'), async (req, res) => {
       if (!isValidImageUrl(url)) fail(400, `Invalid image for category ${cat}.`);
       if (url.trim()) next.categories[cat] = url.trim();
     }
+  } else if (existing.categories && typeof existing.categories === 'object') {
+    next.categories = { ...existing.categories };
   }
   if (body.items && typeof body.items === 'object') {
     for (const [key, url] of Object.entries(body.items)) {

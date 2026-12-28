@@ -1233,9 +1233,13 @@ function AdminConsole({
       await apiFetch<{ images: MenuImages }>('/api/admin/images', {
         method: 'PUT',
         token,
-        body: imagesDraft
+        body: {
+          hero: imagesDraft.hero ?? '',
+          defaultItem: imagesDraft.defaultItem ?? '',
+          categories: imagesDraft.categories ?? {}
+        }
       });
-      setNotice('Saved customer storefront & dish pictures.');
+      setNotice('Saved storefront banners & category cover pictures.');
       await loadOverview();
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Could not save pictures.');

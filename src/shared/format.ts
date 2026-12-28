@@ -41,7 +41,6 @@ export function resolveItemImage(
   return (
     images.items?.[String(variant.id)]
     ?? (variant.item_key ? images.items?.[variant.item_key] : undefined)
-    ?? images.categories?.[variant.category]
     ?? images.defaultItem
   );
 }

@@ -4,7 +4,7 @@ import { randomUUID } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { after, before, describe, test } from 'node:test';
 import { io } from 'socket.io-client';
-import { formatDate, formatDateTime, matchesDateFilter, timing } from '../src/shared/format.ts';
+import { formatDate, formatDateTime, matchesDateFilter, resolveItemImage, timing } from '../src/shared/format.ts';
 
 const TEST_PORT = 3111;
 const API_BASE = `http://127.0.0.1:${TEST_PORT}`;
@@ -802,6 +802,27 @@ describe('DineCraft Approved QR & Dining Session Acceptance Tests', () => {
     assert.equal(updatedAddon.section, 'cheese');
     assert.equal(updatedAddon.price, 4950);
     assert.deepEqual(updatedAddon.craft_bases, ['burger', 'pizza', 'plate']);
+
+    // Updating a Category cover photo (without sending items) preserves individual dish photos and never bleeds into dishes
+    const drinkBeforeCfg = (await api('/api/customer-config')).data;
+    const drinkCoverRes = await api('/api/admin/images', {
+      method: 'PUT', token: adminToken,
+      body: {
+        categories: { ...drinkBeforeCfg.images.categories, Drinks: '/dish-focaccia.jpg' }
+      }
+    });
+    assert.equal(drinkCoverRes.status, 200);
+    const drinkAfterCfg = (await api('/api/customer-config')).data;
+    assert.equal(drinkAfterCfg.images.categories.Drinks, '/dish-focaccia.jpg');
+    assert.equal(drinkAfterCfg.images.items['pepperoni-pizza'], drinkBeforeCfg.images.items['pepperoni-pizza']);
+    assert.equal(
+      resolveItemImage(drinkAfterCfg.images, { id: 999999, category: 'Drinks', item_key: 'coca-cola-classic' }),
+      '/section-drinks.jpg'
+    );
+    assert.equal(
+      resolveItemImage(drinkAfterCfg.images, { id: 999999, category: 'Drinks', item_key: 'unmapped-new-drink' }),
+      drinkAfterCfg.images.defaultItem
+    );
   });
 
   test('AT-15: Dynamic Main Menu categories, Craft styles, and Ingredient sections CRUD + soft-archive', async () => {
