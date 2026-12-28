@@ -19,6 +19,27 @@ const ROLE_LABELS: Record<StaffRole, string> = {
   administration: 'Administration'
 };
 
+const ROLE_LABELS_TR: Record<StaffRole, string> = {
+  kitchen: 'Mutfak',
+  cashier: 'Kasa',
+  admin: 'Yönetici',
+  administration: 'Yönetim'
+};
+
+const ROLE_TR_LOWER: Record<StaffRole, string> = {
+  kitchen: 'mutfak',
+  cashier: 'kasa',
+  admin: 'yönetici',
+  administration: 'yönetim'
+};
+
+const ROLE_TR_UPPER: Record<StaffRole, string> = {
+  kitchen: 'MUTFAK',
+  cashier: 'KASA',
+  admin: 'YÖNETİCİ',
+  administration: 'YÖNETİM'
+};
+
 export function StaffLayout({ requiredRole, title, subtitle, onNavigate, children }: Props) {
   const [lang, setLang] = useLang();
   const [token, setToken] = useState<string>(() => getStoredStaffToken());
@@ -139,7 +160,7 @@ export function StaffLayout({ requiredRole, title, subtitle, onNavigate, childre
           >
             {lang === 'en' ? 'EN | TR' : 'TR | EN'}
           </button>
-          <span>{ROLE_LABELS[requiredRole]}</span>
+          <span>{lang === 'tr' ? ROLE_LABELS_TR[requiredRole] : ROLE_LABELS[requiredRole]}</span>
           {user && (
             <>
               <span>· {user.name}</span>
@@ -168,7 +189,7 @@ export function StaffLayout({ requiredRole, title, subtitle, onNavigate, childre
             <div className="catalog-head">
               <div>
                 <p className="eyebrow">ACCOUNT SECURITY</p>
-                <h3>Change my passcode ({user.username})</h3>
+                <h3>{lang === 'tr' ? `Şifremi değiştir (${user.username})` : `Change my passcode (${user.username})`}</h3>
               </div>
               <button type="button" className="ghost-btn" onClick={() => setShowChangePw(false)}>
                 Close
@@ -205,7 +226,7 @@ export function StaffLayout({ requiredRole, title, subtitle, onNavigate, childre
       <main className="staff-main">
         <section className="hero staff-hero">
           <div>
-            <p className="eyebrow">DINECRAFT {requiredRole.toUpperCase()}</p>
+            <p className="eyebrow">{lang === 'tr' ? `DINECRAFT ${ROLE_TR_UPPER[requiredRole]}` : `DINECRAFT ${requiredRole.toUpperCase()}`}</p>
             <h1>{title}</h1>
             {subtitle && <p className="hero-copy">{subtitle}</p>}
           </div>
@@ -220,13 +241,20 @@ export function StaffLayout({ requiredRole, title, subtitle, onNavigate, childre
         ) : (
           <article className="access-card">
             <p className="eyebrow">ROLE-PROTECTED CONSOLE</p>
-            <h2>Sign in with {roleArticle} {requiredRole} account</h2>
+            <h2>{lang === 'tr' ? `Bir ${ROLE_TR_LOWER[requiredRole]} hesabı ile giriş yapın` : `Sign in with ${roleArticle} ${requiredRole} account`}</h2>
             {user && user.role !== requiredRole && (
               <div className="error-banner" role="alert">
-                <span>
-                  Signed in as <strong>{user.name}</strong> (role: <code>{user.role}</code>), which cannot access{' '}
-                  <code>/{requiredRole}</code>.
-                </span>
+                {lang === 'tr' ? (
+                  <span>
+                    <strong>{user.name}</strong> ({ROLE_TR_LOWER[user.role]}) olarak giriş yapıldı;{' '}
+                    <code>/{requiredRole}</code> sayfasına erişemez.
+                  </span>
+                ) : (
+                  <span>
+                    Signed in as <strong>{user.name}</strong> (role: <code>{user.role}</code>), which cannot access{' '}
+                    <code>/{requiredRole}</code>.
+                  </span>
+                )}
                 <button type="button" className="retry-btn" onClick={signOut}>
                   Switch account
                 </button>

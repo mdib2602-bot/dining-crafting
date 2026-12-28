@@ -2096,10 +2096,15 @@ describe('DineCraft Approved QR & Dining Session Acceptance Tests', () => {
     assert.ok(/domates/i.test(localMargheritaDesc) && /fesleğen/i.test(localMargheritaDesc));
     assert.ok(!/\b(tomato|sweet basil|fresh|buffalo|and)\b/i.test(localMargheritaDesc));
 
-    // 6. UI-03 regression: correct a/an article for vowel-initial staff roles
+    // 6. UI-03 & UI-04 regression: correct a/an article and clean Turkish staff sign-in headings/eyebrows
     assert.equal(translateTextToTr('Sign in with an admin account'), 'Bir yönetici hesabı ile giriş yapın');
     assert.equal(translateTextToTr('Sign in with an administration account'), 'Bir yönetim hesabı ile giriş yapın');
+    assert.equal(translateTextToTr('Main Menu Admin'), 'Ana Menü Yönetimi');
+    assert.equal(translateTextToTr('Craft Menu Admin'), 'Özel Tabak Yönetimi');
+    assert.equal(translateTextToTr('DINECRAFT ADMIN'), 'DINECRAFT YÖNETİCİ');
     const staffLayoutSrc = await (await import('node:fs/promises')).readFile(new URL('../src/features/staff/StaffLayout.tsx', import.meta.url), 'utf8');
     assert.ok(!staffLayoutSrc.includes('Sign in with a {requiredRole}'), 'StaffLayout must use dynamic a/an article');
+    assert.ok(!staffLayoutSrc.includes('Sign in with {roleArticle} {requiredRole} account'), 'StaffLayout sign-in heading must not split JSX text nodes');
+    assert.ok(!staffLayoutSrc.includes('DINECRAFT {requiredRole.toUpperCase()}'), 'StaffLayout eyebrow must not split JSX text nodes');
   });
 });

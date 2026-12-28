@@ -48,6 +48,10 @@ const PHRASE_MAP_RAW: [string, string][] = [
   ['Signing in...', 'Giriş yapılıyor...'],
   ['Switch account', 'Hesap değiştir'],
   ['ROLE-PROTECTED CONSOLE', 'ROL KORUMALI KONSOL'],
+  ['DINECRAFT KITCHEN', 'DINECRAFT MUTFAK'],
+  ['DINECRAFT CASHIER', 'DINECRAFT KASA'],
+  ['DINECRAFT ADMIN', 'DINECRAFT YÖNETİCİ'],
+  ['DINECRAFT ADMINISTRATION', 'DINECRAFT YÖNETİM'],
   ['ACCOUNT SECURITY', 'HESAP GÜVENLİĞİ'],
   ['Current passcode', 'Mevcut şifre'],
   ['New passcode (6+ chars)', 'Yeni şifre (6+ karakter)'],
@@ -369,6 +373,8 @@ const PHRASE_MAP_RAW: [string, string][] = [
   ['Amount', 'Tutar'],
 
   // Admin Console
+  ['Main Menu Admin', 'Ana Menü Yönetimi'],
+  ['Craft Menu Admin', 'Özel Tabak Yönetimi'],
   ['Main Menu', 'Ana Menü'],
   ['Craft Menu', 'Özel Tabak Menüsü'],
   ['Top Dishes & Pictures', 'Öne Çıkanlar & Görseller'],
