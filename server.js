@@ -1,6 +1,7 @@
 import express from 'express';
 import { createServer } from 'node:http';
 import { createHmac, randomBytes, scryptSync, timingSafeEqual } from 'node:crypto';
+import { execFileSync } from 'node:child_process';
 import { existsSync, readFileSync } from 'node:fs';
 import { networkInterfaces } from 'node:os';
 import { join } from 'node:path';
@@ -6189,8 +6190,29 @@ app.put('/api/recipes/addon/:id', requireRole(...RECIPE_ROLES), async (req, res)
   res.sendStatus(204);
 });
 
+function resolveAppCommit() {
+  const envCommit = (process.env.RENDER_GIT_COMMIT || process.env.GIT_COMMIT || process.env.SOURCE_VERSION || '').trim();
+  if (envCommit) return envCommit;
+  try {
+    return execFileSync('git', ['rev-parse', 'HEAD'], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] }).trim();
+  } catch {
+    return 'unknown';
+  }
+}
+
+const APP_COMMIT_FULL = resolveAppCommit();
+const APP_COMMIT_SHORT = APP_COMMIT_FULL !== 'unknown' ? APP_COMMIT_FULL.slice(0, 7) : 'unknown';
+const APP_BRANCH = (process.env.RENDER_GIT_BRANCH || 'main').trim() || 'main';
+const SERVER_STARTED_AT = new Date().toISOString();
+
 app.get('/api/health', (_, res) => {
-  res.json({ ok: true });
+  res.json({
+    ok: true,
+    commit: APP_COMMIT_SHORT,
+    commitFull: APP_COMMIT_FULL,
+    branch: APP_BRANCH,
+    startedAt: SERVER_STARTED_AT
+  });
 });
 
 const distDir = fileURLToPath(new URL('./dist', import.meta.url));

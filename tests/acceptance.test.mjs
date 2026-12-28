@@ -1744,6 +1744,11 @@ describe('DineCraft Approved QR & Dining Session Acceptance Tests', () => {
     assert.equal(health.headers.get('x-content-type-options'), 'nosniff');
     assert.equal(health.headers.get('x-frame-options'), 'SAMEORIGIN');
     assert.equal(health.headers.get('referrer-policy'), 'strict-origin-when-cross-origin');
+    const healthJson = await health.json();
+    assert.equal(healthJson.ok, true);
+    assert.ok(typeof healthJson.commit === 'string' && healthJson.commit.length >= 7, 'health must expose commit');
+    assert.ok(typeof healthJson.branch === 'string' && healthJson.branch.length > 0, 'health must expose branch');
+    assert.ok(typeof healthJson.startedAt === 'string' && !Number.isNaN(Date.parse(healthJson.startedAt)), 'health must expose startedAt');
 
     const gzipMenu = await fetch(`${API_BASE}/api/menu`, {
       headers: { 'Accept-Encoding': 'gzip' }
@@ -2163,6 +2168,12 @@ describe('DineCraft Approved QR & Dining Session Acceptance Tests', () => {
     assert.equal(compRes.data.hourly_rate_minor, 40000);
     assert.equal(compRes.data.bonus_minor, 150000);
 
+    // Reload /api/administration/pnl and confirm saved compensation persists
+    const reloadedComp = (await api('/api/administration/pnl', { token: dirToken })).data
+      .payroll.sections.find(s => s.key === 'kitchen').members.find(m => m.username === 'assistchef');
+    assert.equal(reloadedComp.hourlyRateMinor, 40000);
+    assert.equal(reloadedComp.bonusMinor, 150000);
+
     // 3. Clock in & check live QR open shift wage toggle (includeOpenShifts)
     const attQr = (await api('/api/administration/attendance-qr', { token: dirToken })).data;
     const scanIn = await api(`/api/attendance-qr/${attQr.token}/scan`, {
@@ -2175,8 +2186,41 @@ describe('DineCraft Approved QR & Dining Session Acceptance Tests', () => {
     const acOff = openOff.payroll.sections.find(s => s.key === 'kitchen').members.find(m => m.username === 'assistchef');
     assert.equal(acOff.isClockedIn, true);
     assert.equal(acOff.bonusAppliedMinor, 150000);
+    assert.equal(openOff.pnlSettings.includeOpenShifts, false);
 
-    // Clock out cleanly
+    // Enable includeOpenShifts and verify persisted flag & live shift tracking
+    const openToggleOn = await api('/api/administration/pnl-settings', {
+      method: 'PUT',
+      token: dirToken,
+      body: {
+        deductKdv: true,
+        includeWaste: true,
+        includePayroll: true,
+        includeOperatingExpenses: true,
+        prorateMonthly: true,
+        includeOpenShifts: true
+      }
+    });
+    assert.equal(openToggleOn.status, 200);
+    const openOn = (await api('/api/administration/pnl', { token: dirToken })).data;
+    assert.equal(openOn.pnlSettings.includeOpenShifts, true);
+    const acOn = openOn.payroll.sections.find(s => s.key === 'kitchen').members.find(m => m.username === 'assistchef');
+    assert.equal(acOn.isClockedIn, true);
+    assert.ok(typeof acOn.liveOpenWageMinor === 'number' && acOn.liveOpenWageMinor >= 0);
+
+    // Restore includeOpenShifts to false and clock out cleanly
+    await api('/api/administration/pnl-settings', {
+      method: 'PUT',
+      token: dirToken,
+      body: {
+        deductKdv: true,
+        includeWaste: true,
+        includePayroll: true,
+        includeOperatingExpenses: true,
+        prorateMonthly: true,
+        includeOpenShifts: false
+      }
+    });
     const scanOut = await api(`/api/attendance-qr/${attQr.token}/scan`, {
       method: 'POST',
       body: { username: 'assistchef', passcode: 'kitchen123' }
@@ -2184,7 +2228,7 @@ describe('DineCraft Approved QR & Dining Session Acceptance Tests', () => {
     assert.equal(scanOut.status, 200);
     assert.equal(scanOut.data.action, 'clock_out');
 
-    // 4. Operating Expenses CRUD + toggle includeInPnl
+    // 4. Operating Expenses CRUD (create, edit, exclude, re-include, delete) + net P&L impact
     const addExp = await api('/api/administration/expenses', {
       method: 'POST',
       token: dirToken,
@@ -2202,6 +2246,18 @@ describe('DineCraft Approved QR & Dining Session Acceptance Tests', () => {
     const pnlWithExp = (await api('/api/administration/pnl', { token: dirToken })).data;
     assert.ok(pnlWithExp.operatingExpenses.some(e => e.id === expId && e.appliedMinor === 500000));
 
+    // Edit expense amount & category
+    const editExp = await api(`/api/administration/expenses/${expId}`, {
+      method: 'PATCH',
+      token: dirToken,
+      body: { category: 'maintenance', amountMinor: 750000 }
+    });
+    assert.equal(editExp.status, 200);
+    const pnlEditedExp = (await api('/api/administration/pnl', { token: dirToken })).data;
+    assert.ok(pnlEditedExp.operatingExpenses.some(e => e.id === expId && e.category === 'maintenance' && e.appliedMinor === 750000));
+    assert.equal(pnlEditedExp.profitAndLoss.netProfitMinor, pnlWithExp.profitAndLoss.netProfitMinor - 250000);
+
+    // Exclude from P&L
     const toggleOffExp = await api(`/api/administration/expenses/${expId}`, {
       method: 'PATCH',
       token: dirToken,
@@ -2211,7 +2267,20 @@ describe('DineCraft Approved QR & Dining Session Acceptance Tests', () => {
     const pnlWithoutThisExp = (await api('/api/administration/pnl', { token: dirToken })).data;
     assert.equal(
       pnlWithoutThisExp.profitAndLoss.operatingExpensesMinor,
-      pnlWithExp.profitAndLoss.operatingExpensesMinor - 500000
+      pnlEditedExp.profitAndLoss.operatingExpensesMinor - 750000
+    );
+
+    // Re-include in P&L
+    const toggleOnExp = await api(`/api/administration/expenses/${expId}`, {
+      method: 'PATCH',
+      token: dirToken,
+      body: { includeInPnl: true }
+    });
+    assert.equal(toggleOnExp.status, 200);
+    const pnlReincluded = (await api('/api/administration/pnl', { token: dirToken })).data;
+    assert.equal(
+      pnlReincluded.profitAndLoss.operatingExpensesMinor,
+      pnlEditedExp.profitAndLoss.operatingExpensesMinor
     );
 
     const delExp = await api(`/api/administration/expenses/${expId}`, {
@@ -2220,7 +2289,7 @@ describe('DineCraft Approved QR & Dining Session Acceptance Tests', () => {
     });
     assert.equal(delExp.status, 204);
 
-    // 5. Flexible P&L settings toggle (exclude payroll & operating expenses -> netProfit matches grossProfit)
+    // 5. Flexible P&L settings toggle (exclude payroll & operating expenses -> persisted in both /pnl and /overview)
     const setOff = await api('/api/administration/pnl-settings', {
       method: 'PUT',
       token: dirToken,
@@ -2238,6 +2307,9 @@ describe('DineCraft Approved QR & Dining Session Acceptance Tests', () => {
     assert.equal(pnlMinimal.profitAndLoss.appliedPayrollMinor, 0);
     assert.equal(pnlMinimal.profitAndLoss.appliedOperatingExpensesMinor, 0);
     assert.equal(pnlMinimal.profitAndLoss.netProfitMinor, pnlMinimal.profitAndLoss.grossProfitMinor);
+    const ovMinimal = (await api('/api/administration/overview', { token: dirToken })).data;
+    assert.equal(ovMinimal.pnlSettings.includePayroll, false);
+    assert.equal(ovMinimal.pnlSettings.includeOperatingExpenses, false);
 
     // Restore default P&L settings
     await api('/api/administration/pnl-settings', {
