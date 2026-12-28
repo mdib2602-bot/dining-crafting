@@ -2106,5 +2106,30 @@ describe('DineCraft Approved QR & Dining Session Acceptance Tests', () => {
     assert.ok(!staffLayoutSrc.includes('Sign in with a {requiredRole}'), 'StaffLayout must use dynamic a/an article');
     assert.ok(!staffLayoutSrc.includes('Sign in with {roleArticle} {requiredRole} account'), 'StaffLayout sign-in heading must not split JSX text nodes');
     assert.ok(!staffLayoutSrc.includes('DINECRAFT {requiredRole.toUpperCase()}'), 'StaffLayout eyebrow must not split JSX text nodes');
+
+    // 7. UI-05 regression: toggling EN -> TR -> EN -> TR -> EN never reverts React-localized headings to Turkish
+    const { applyTrToTextNode, restoreEnTextNode } = await import('../src/shared/trBridgeState.ts');
+    const headingNode = { nodeValue: 'Sign in with an admin account' };
+    // User switches to TR: React updates heading first, then LanguageBridge runs
+    headingNode.nodeValue = 'Bir yönetici hesabı ile giriş yapın';
+    applyTrToTextNode(headingNode, translateTextToTr);
+    assert.equal(headingNode.nodeValue, 'Bir yönetici hesabı ile giriş yapın');
+    // User switches back to EN: React updates heading first, then LanguageBridge restores only bridge-written nodes
+    headingNode.nodeValue = 'Sign in with an admin account';
+    restoreEnTextNode(headingNode);
+    assert.equal(headingNode.nodeValue, 'Sign in with an admin account');
+    // Second full toggle cycle
+    headingNode.nodeValue = 'Bir yönetici hesabı ile giriş yapın';
+    applyTrToTextNode(headingNode, translateTextToTr);
+    headingNode.nodeValue = 'Sign in with an admin account';
+    restoreEnTextNode(headingNode);
+    assert.equal(headingNode.nodeValue, 'Sign in with an admin account');
+
+    // Bridge-translated text node still translates to TR and restores cleanly to EN
+    const bridgeNode = { nodeValue: 'Unlock console' };
+    applyTrToTextNode(bridgeNode, translateTextToTr);
+    assert.equal(bridgeNode.nodeValue, 'Konsolu aç');
+    restoreEnTextNode(bridgeNode);
+    assert.equal(bridgeNode.nodeValue, 'Unlock console');
   });
 });

@@ -7,9 +7,10 @@ import {
   translateDishDescTr,
   translateDishNameTr
 } from './culinaryTr';
+import { applyTrToTextNode, restoreEnTextNode, type TextLike } from './trBridgeState';
 import type { DietaryTag, MenuVariant } from './types';
 
-export { localizeAddonName, localizeCategoryBlurb, localizeCategoryLabel, localizeSize };
+export { applyTrToTextNode, localizeAddonName, localizeCategoryBlurb, localizeCategoryLabel, localizeSize, restoreEnTextNode, type TextLike };
 
 export type Lang = 'en' | 'tr';
 
@@ -168,10 +169,10 @@ export function localizeVariantDesc(v: Pick<MenuVariant, 'description' | 'descri
 }
 
 const SKIP_TAGS = new Set(['CODE', 'PRE', 'SCRIPT', 'STYLE', 'TEXTAREA']);
-const origTextMap = new WeakMap<Text, string>();
-const writtenTrMap = new WeakMap<Text, string>();
 const origPlaceholderMap = new WeakMap<HTMLElement, string>();
+const writtenPlaceholderMap = new WeakMap<HTMLElement, string>();
 const origTitleMap = new WeakMap<HTMLElement, string>();
+const writtenTitleMap = new WeakMap<HTMLElement, string>();
 
 export function LanguageBridge() {
   const [lang] = useLang();
@@ -185,18 +186,25 @@ export function LanguageBridge() {
       const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
       let node = walker.nextNode();
       while (node) {
-        const textNode = node as Text;
-        const orig = origTextMap.get(textNode);
-        if (orig !== undefined && textNode.nodeValue !== orig) {
-          textNode.nodeValue = orig;
-        }
+        restoreEnTextNode(node as Text);
         node = walker.nextNode();
       }
       root.querySelectorAll<HTMLElement>('[placeholder],[title]').forEach(el => {
         const op = origPlaceholderMap.get(el);
-        if (op !== undefined) el.setAttribute('placeholder', op);
+        const wp = writtenPlaceholderMap.get(el);
+        if (op !== undefined && wp !== undefined && el.getAttribute('placeholder') === wp) {
+          el.setAttribute('placeholder', op);
+        }
+        origPlaceholderMap.delete(el);
+        writtenPlaceholderMap.delete(el);
+
         const ot = origTitleMap.get(el);
-        if (ot !== undefined) el.setAttribute('title', ot);
+        const wt = writtenTitleMap.get(el);
+        if (ot !== undefined && wt !== undefined && el.getAttribute('title') === wt) {
+          el.setAttribute('title', ot);
+        }
+        origTitleMap.delete(el);
+        writtenTitleMap.delete(el);
       });
       return;
     }
@@ -216,16 +224,7 @@ export function LanguageBridge() {
           const textNode = node as Text;
           const parentTag = textNode.parentElement?.tagName;
           if (!parentTag || !SKIP_TAGS.has(parentTag)) {
-            const cur = textNode.nodeValue ?? '';
-            const lastWritten = writtenTrMap.get(textNode);
-            if (cur !== lastWritten) {
-              origTextMap.set(textNode, cur);
-              const next = translateTextToTr(cur);
-              if (next !== cur) {
-                writtenTrMap.set(textNode, next);
-                textNode.nodeValue = next;
-              }
-            }
+            applyTrToTextNode(textNode, translateTextToTr);
           }
           node = walker.nextNode();
         }
@@ -233,17 +232,33 @@ export function LanguageBridge() {
           container.querySelectorAll<HTMLElement>('[placeholder],[title]').forEach(el => {
             const ph = el.getAttribute('placeholder');
             if (ph) {
-              const origPh = origPlaceholderMap.get(el) ?? ph;
-              if (!origPlaceholderMap.has(el)) origPlaceholderMap.set(el, ph);
-              const trPh = translateTextToTr(origPh);
-              if (trPh !== ph) el.setAttribute('placeholder', trPh);
+              const lastPh = writtenPlaceholderMap.get(el);
+              if (ph !== lastPh) {
+                const trPh = translateTextToTr(ph);
+                if (trPh !== ph) {
+                  origPlaceholderMap.set(el, ph);
+                  writtenPlaceholderMap.set(el, trPh);
+                  el.setAttribute('placeholder', trPh);
+                } else {
+                  origPlaceholderMap.delete(el);
+                  writtenPlaceholderMap.delete(el);
+                }
+              }
             }
             const ttl = el.getAttribute('title');
             if (ttl) {
-              const origTtl = origTitleMap.get(el) ?? ttl;
-              if (!origTitleMap.has(el)) origTitleMap.set(el, ttl);
-              const trTtl = translateTextToTr(origTtl);
-              if (trTtl !== ttl) el.setAttribute('title', trTtl);
+              const lastTtl = writtenTitleMap.get(el);
+              if (ttl !== lastTtl) {
+                const trTtl = translateTextToTr(ttl);
+                if (trTtl !== ttl) {
+                  origTitleMap.set(el, ttl);
+                  writtenTitleMap.set(el, trTtl);
+                  el.setAttribute('title', trTtl);
+                } else {
+                  origTitleMap.delete(el);
+                  writtenTitleMap.delete(el);
+                }
+              }
             }
           });
         }
