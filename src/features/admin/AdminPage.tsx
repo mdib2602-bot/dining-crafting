@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
-import type { ChangeEvent, FormEvent } from 'react';
+import type { ChangeEvent, FormEvent, ReactNode } from 'react';
 import QRCode from 'qrcode';
 import { io } from 'socket.io-client';
 import { apiFetch } from '../../shared/api';
@@ -273,6 +273,9 @@ function TaxonomyManager({
   archivedItems,
   menuCategoryKeys = [],
   busy,
+  getCount,
+  countLabel = 'items',
+  renderQuickActions,
   onCreate,
   onUpdate,
   onMove,
@@ -286,6 +289,9 @@ function TaxonomyManager({
   archivedItems: CategoryConfig[];
   menuCategoryKeys?: string[];
   busy: boolean;
+  getCount?: (row: CategoryConfig) => number;
+  countLabel?: string;
+  renderQuickActions?: (row: CategoryConfig) => ReactNode;
   onCreate: (payload: { kind: TaxonomyKind; label: string; blurb: string; defaultRole: MealRole; defaultCategory: string }) => Promise<CategoryConfig | null>;
   onUpdate: (id: number, payload: { label: string; blurb: string; defaultRole: MealRole; defaultCategory: string; active: boolean }) => Promise<boolean>;
   onMove: (id: number, label: string, direction: 'up' | 'down') => Promise<void>;
@@ -366,34 +372,25 @@ function TaxonomyManager({
           placeholder={addPlaceholder}
           onChange={e => setNewLabel(e.target.value)}
         />
-        {kind === 'menu_category' && (
-          <>
-            <input
-              value={newBlurb}
-              maxLength={60}
-              placeholder="Short blurb (optional)"
-              onChange={e => setNewBlurb(e.target.value)}
-            />
-            <select aria-label="Default menu section" value={newRole} onChange={e => setNewRole(e.target.value as MealRole)}>
-              {SECTION_ORDER.map(sec => (
-                <option key={sec.role} value={sec.role}>
-                  {sec.label}
-                </option>
-              ))}
-            </select>
-          </>
+        {(kind === 'menu_category' || kind === 'craft_base') && (
+          <input
+            value={newBlurb}
+            maxLength={60}
+            placeholder="Short description (optional)"
+            onChange={e => setNewBlurb(e.target.value)}
+          />
         )}
-        {kind === 'craft_base' && menuCategoryKeys.length > 0 && (
-          <select aria-label="Default menu category" value={newDefaultCat} onChange={e => setNewDefaultCat(e.target.value)}>
-            {menuCategoryKeys.map(cat => (
-              <option key={cat} value={cat}>
-                {cat}
+        {kind === 'menu_category' && (
+          <select aria-label="Default menu section" value={newRole} onChange={e => setNewRole(e.target.value as MealRole)}>
+            {SECTION_ORDER.map(sec => (
+              <option key={sec.role} value={sec.role}>
+                {sec.label}
               </option>
             ))}
           </select>
         )}
         <button type="submit" disabled={busy}>
-          Add
+          + Add
         </button>
       </form>
 
@@ -404,17 +401,18 @@ function TaxonomyManager({
               <th>Name</th>
               {kind === 'menu_category' && (
                 <>
-                  <th>Blurb</th>
+                  <th>Description</th>
                   <th>Default Section</th>
                 </>
               )}
-              {kind === 'craft_base' && <th>Menu Category</th>}
+              {kind === 'craft_base' && <th>Description</th>}
               <th>Action</th>
             </tr>
           </thead>
           <tbody>
             {items.map((row, idx) => {
               const isEditing = editingRow?.id === row.id;
+              const rowCount = getCount ? getCount(row) : null;
               return (
                 <tr key={row.id}>
                   <td>
@@ -427,7 +425,14 @@ function TaxonomyManager({
                         onChange={e => setEditingRow({ ...editingRow, label: e.target.value })}
                       />
                     ) : (
-                      row.label
+                      <>
+                        <strong>{row.label}</strong>
+                        {rowCount !== null && (
+                          <div className="muted small">
+                            {rowCount} {rowCount === 1 ? countLabel.replace(/s$/, '') : countLabel}
+                          </div>
+                        )}
+                      </>
                     )}
                   </td>
                   {kind === 'menu_category' && (
@@ -464,18 +469,27 @@ function TaxonomyManager({
                   {kind === 'craft_base' && (
                     <td>
                       {isEditing ? (
-                        <select
-                          value={editingRow.default_category}
-                          onChange={e => setEditingRow({ ...editingRow, default_category: e.target.value })}
-                        >
-                          {menuCategoryKeys.map(cat => (
-                            <option key={cat} value={cat}>
-                              {cat}
-                            </option>
-                          ))}
-                        </select>
+                        <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
+                          <input
+                            value={editingRow.blurb}
+                            maxLength={60}
+                            placeholder="Short description"
+                            onChange={e => setEditingRow({ ...editingRow, blurb: e.target.value })}
+                          />
+                          <select
+                            aria-label="Kitchen group"
+                            value={editingRow.default_category}
+                            onChange={e => setEditingRow({ ...editingRow, default_category: e.target.value })}
+                          >
+                            {menuCategoryKeys.map(cat => (
+                              <option key={cat} value={cat}>
+                                {cat}
+                              </option>
+                            ))}
+                          </select>
+                        </div>
                       ) : (
-                        row.default_category
+                        row.blurb || '—'
                       )}
                     </td>
                   )}
@@ -492,13 +506,14 @@ function TaxonomyManager({
                         </>
                       ) : (
                         <>
+                          {renderQuickActions && renderQuickActions(row)}
                           <button
                             type="button"
                             className="ghost-btn"
                             disabled={idx === 0 || busy}
                             onClick={() => void onMove(row.id, row.label, 'up')}
                           >
-                            Move Up
+                            Up
                           </button>
                           <button
                             type="button"
@@ -506,7 +521,7 @@ function TaxonomyManager({
                             disabled={idx === items.length - 1 || busy}
                             onClick={() => void onMove(row.id, row.label, 'down')}
                           >
-                            Move Down
+                            Down
                           </button>
                           <button type="button" className="ghost-btn" disabled={busy} onClick={() => setEditingRow({ ...row })}>
                             Edit
@@ -774,8 +789,13 @@ function AdminConsole({
   const [newDescTr, setNewDescTr] = useState('');
   const [socketConnected, setSocketConnected] = useState(false);
 
-  // Craft section forms (separate Craft tab)
-  const [craftSectionTab, setCraftSectionTab] = useState<'bases' | 'ingredients'>('bases');
+  // Main menu & Craft section tabs (independent-but-connected workflows)
+  const [menuSectionTab, setMenuSectionTab] = useState<'categories' | 'add' | 'catalog'>('catalog');
+  const [showMainAdvanced, setShowMainAdvanced] = useState(false);
+  const [craftSectionTab, setCraftSectionTab] = useState<'styles' | 'bases' | 'steps' | 'ingredients'>('styles');
+  const [craftStyleFilter, setCraftStyleFilter] = useState<string>('all');
+  const [showCraftAdvanced, setShowCraftAdvanced] = useState(false);
+  const [showAddonAdvanced, setShowAddonAdvanced] = useState(false);
   const [craftStyle, setCraftStyle] = useState<CraftBaseType>('wrap-sandwich');
   const [craftName, setCraftName] = useState('');
   const [craftSize, setCraftSize] = useState('Regular');
@@ -1683,43 +1703,95 @@ function AdminConsole({
         </article>
       ) : tab === 'menu' ? (
         <div className="stack">
-          <TaxonomyManager
-            kind="menu_category"
-            eyebrow="MAIN MENU CATEGORIES"
-            title="Categories"
-            items={menuCategoryItems}
-            archivedItems={(data.archivedCategories ?? []).filter(c => c.kind === 'menu_category')}
-            busy={busy}
-            onCreate={createCategory}
-            onUpdate={updateCategory}
-            onMove={moveCategory}
-            onDelete={softDeleteCategory}
-            onRestore={restoreCategory}
-          />
+          <div className="catalog-filters" role="tablist" aria-label="Main menu sections" style={{ marginBottom: 0 }}>
+            <button
+              type="button"
+              aria-pressed={menuSectionTab === 'categories'}
+              onClick={() => setMenuSectionTab('categories')}
+            >
+              1. Categories ({menuCategoryItems.length})
+            </button>
+            <button
+              type="button"
+              aria-pressed={menuSectionTab === 'add'}
+              onClick={() => setMenuSectionTab('add')}
+            >
+              2. + Add New Dish
+            </button>
+            <button
+              type="button"
+              aria-pressed={menuSectionTab === 'catalog'}
+              onClick={() => setMenuSectionTab('catalog')}
+            >
+              3. Menu Dishes ({regularMenu.length})
+            </button>
+          </div>
 
+          {menuSectionTab === 'categories' && (
+            <TaxonomyManager
+              kind="menu_category"
+              eyebrow="MAIN MENU · SECTION 1"
+              title="Categories"
+              items={menuCategoryItems}
+              archivedItems={(data.archivedCategories ?? []).filter(c => c.kind === 'menu_category')}
+              busy={busy}
+              getCount={row => regularMenu.filter(m => m.category === row.key).length}
+              countLabel="dishes"
+              renderQuickActions={row => (
+                <>
+                  <button
+                    type="button"
+                    className="ghost-btn"
+                    onClick={() => {
+                      setNewCategory(row.key as Category);
+                      setNewMealRole(row.default_role);
+                      setMenuSectionTab('add');
+                    }}
+                  >
+                    + Add dish
+                  </button>
+                  <button
+                    type="button"
+                    className="ghost-btn"
+                    onClick={() => {
+                      setCatalogCategory(row.key);
+                      setCatalogSection('all');
+                      setMenuSectionTab('catalog');
+                    }}
+                  >
+                    View dishes
+                  </button>
+                </>
+              )}
+              onCreate={createCategory}
+              onUpdate={updateCategory}
+              onMove={moveCategory}
+              onDelete={softDeleteCategory}
+              onRestore={restoreCategory}
+            />
+          )}
+
+          {menuSectionTab === 'add' && (
           <article className="panel-card">
-            <p className="eyebrow">ADD MAIN MENU ITEM</p>
-            <h2>New dish or portion size</h2>
+            <div className="catalog-head">
+              <div>
+                <p className="eyebrow">MAIN MENU · SECTION 2</p>
+                <h2>Add New Dish</h2>
+              </div>
+              <button
+                type="button"
+                className="ghost-btn"
+                onClick={() => {
+                  setCatalogCategory(newCategory);
+                  setMenuSectionTab('catalog');
+                }}
+              >
+                View {newCategory} dishes →
+              </button>
+            </div>
             <form className="form-sections" onSubmit={e => void createMenuItem(e)}>
               <div className="form-section">
-                <div className="form-section-head">
-                  <span className="form-section-step">1</span>
-                  <div>
-                    <h3>Dish, Category &amp; Price</h3>
-                  </div>
-                </div>
                 <div className="form-grid">
-                  <label>
-                    Dish name
-                    <input
-                      value={newName}
-                      minLength={2}
-                      maxLength={80}
-                      required
-                      onChange={e => setNewName(e.target.value)}
-                      placeholder="Truffle Mushroom Pizza"
-                    />
-                  </label>
                   <InlineCategorySelect
                     label="Category"
                     value={newCategory}
@@ -1736,13 +1808,15 @@ function AdminConsole({
                     onDelete={softDeleteCategory}
                   />
                   <label>
-                    Menu section
-                    <select value={newMealRole} onChange={e => setNewMealRole(e.target.value as MealRole)}>
-                      <option value="main">Main Dishes</option>
-                      <option value="extra">Appetizers &amp; Extras</option>
-                      <option value="side">Sides</option>
-                      <option value="drink">Drinks</option>
-                    </select>
+                    Dish name
+                    <input
+                      value={newName}
+                      minLength={2}
+                      maxLength={80}
+                      required
+                      onChange={e => setNewName(e.target.value)}
+                      placeholder="Truffle Mushroom Pizza"
+                    />
                   </label>
                   <label>
                     Portion / Size
@@ -1787,81 +1861,105 @@ function AdminConsole({
                 </div>
               </div>
 
-              <div className="form-section">
-                <div className="form-section-head">
-                  <span className="form-section-step">2</span>
-                  <div>
-                    <h3>Nutrition Profile</h3>
-                  </div>
-                </div>
-                <div className="form-grid">
-                  <label>
-                    Calories (kcal)
-                    <input type="number" min="0" max="10000" value={newCal} required onChange={e => setNewCal(e.target.value)} />
-                  </label>
-                  <label>
-                    Protein (g)
-                    <input type="number" min="0" max="500" value={newProt} required onChange={e => setNewProt(e.target.value)} />
-                  </label>
-                  <label>
-                    Fiber (g)
-                    <input type="number" min="0" max="200" value={newFiber} required onChange={e => setNewFiber(e.target.value)} />
-                  </label>
-                  <label>
-                    Turkish name (TR, optional)
-                    <input maxLength={80} placeholder="e.g. Trüflü Mantarlı Pizza" value={newNameTr} onChange={e => setNewNameTr(e.target.value)} />
-                  </label>
-                  <label className="span-2">
-                    Turkish description (TR, optional)
-                    <input maxLength={240} placeholder="Türkçe kısa açıklama..." value={newDescTr} onChange={e => setNewDescTr(e.target.value)} />
-                  </label>
-                </div>
-                <div style={{ marginTop: 10 }}>
-                  <p className="muted small" style={{ marginBottom: 6 }}>Dietary &amp; Allergen tags</p>
-                  <div style={{ display: 'flex', flexWrap: 'wrap', gap: 8 }}>
-                    {ALL_DIETARY_TAGS.map(tag => {
-                      const checked = newDietaryTags.includes(tag);
-                      return (
-                        <label key={tag} className="check-pill">
-                          <input
-                            type="checkbox"
-                            checked={checked}
-                            onChange={() =>
-                              setNewDietaryTags(prev =>
-                                checked ? prev.filter(t => t !== tag) : [...prev, tag]
-                              )
-                            }
-                          />
-                          <span>{DIETARY_LABELS[tag].en}</span>
-                        </label>
-                      );
-                    })}
-                  </div>
-                </div>
+              <div>
+                <button
+                  type="button"
+                  className="ghost-btn"
+                  aria-expanded={showMainAdvanced}
+                  onClick={() => setShowMainAdvanced(prev => !prev)}
+                >
+                  {showMainAdvanced
+                    ? 'Hide optional details'
+                    : 'Optional: Nutrition, Dietary tags, Turkish text & Prep settings'}
+                </button>
               </div>
 
-              <div className="form-section">
-                <div className="form-section-head">
-                  <span className="form-section-step">3</span>
-                  <div>
-                    <h3>Kitchen Prep &amp; Opening Stock</h3>
+              {showMainAdvanced && (
+                <>
+                  <div className="form-section">
+                    <div className="form-section-head">
+                      <div>
+                        <h3>Section, Nutrition &amp; Turkish Localization</h3>
+                      </div>
+                    </div>
+                    <div className="form-grid">
+                      <label>
+                        Menu section
+                        <select value={newMealRole} onChange={e => setNewMealRole(e.target.value as MealRole)}>
+                          <option value="main">Main Dishes</option>
+                          <option value="extra">Appetizers &amp; Extras</option>
+                          <option value="side">Sides</option>
+                          <option value="drink">Drinks</option>
+                        </select>
+                      </label>
+                      <label>
+                        Calories (kcal)
+                        <input type="number" min="0" max="10000" value={newCal} required onChange={e => setNewCal(e.target.value)} />
+                      </label>
+                      <label>
+                        Protein (g)
+                        <input type="number" min="0" max="500" value={newProt} required onChange={e => setNewProt(e.target.value)} />
+                      </label>
+                      <label>
+                        Fiber (g)
+                        <input type="number" min="0" max="200" value={newFiber} required onChange={e => setNewFiber(e.target.value)} />
+                      </label>
+                      <label>
+                        Turkish name (TR, optional)
+                        <input maxLength={80} placeholder="e.g. Trüflü Mantarlı Pizza" value={newNameTr} onChange={e => setNewNameTr(e.target.value)} />
+                      </label>
+                      <label className="span-2">
+                        Turkish description (TR, optional)
+                        <input maxLength={240} placeholder="Türkçe kısa açıklama..." value={newDescTr} onChange={e => setNewDescTr(e.target.value)} />
+                      </label>
+                    </div>
+                    <div style={{ marginTop: 10 }}>
+                      <p className="muted small" style={{ marginBottom: 6 }}>Dietary &amp; Allergen tags</p>
+                      <div style={{ display: 'flex', flexWrap: 'wrap', gap: 8 }}>
+                        {ALL_DIETARY_TAGS.map(tag => {
+                          const checked = newDietaryTags.includes(tag);
+                          return (
+                            <label key={tag} className="check-pill">
+                              <input
+                                type="checkbox"
+                                checked={checked}
+                                onChange={() =>
+                                  setNewDietaryTags(prev =>
+                                    checked ? prev.filter(t => t !== tag) : [...prev, tag]
+                                  )
+                                }
+                              />
+                              <span>{DIETARY_LABELS[tag].en}</span>
+                            </label>
+                          );
+                        })}
+                      </div>
+                    </div>
                   </div>
-                </div>
-                <div className="form-grid">
-                  <label>
-                    Duration time (minutes)
-                    <input type="number" min="1" max="180" value={newMinutes} required onChange={e => setNewMinutes(e.target.value)} />
-                  </label>
-                  <label>
-                    Batch capacity
-                    <input type="number" min="1" max="100" value={newCapacity} required onChange={e => setNewCapacity(e.target.value)} />
-                  </label>
-                  <label>
-                    Initial kitchen stock
-                    <input type="number" min="0" max="10000" value={newStock} required onChange={e => setNewStock(e.target.value)} />
-                  </label>
-                </div>
-              </div>
+
+                  <div className="form-section">
+                    <div className="form-section-head">
+                      <div>
+                        <h3>Kitchen Prep &amp; Opening Stock</h3>
+                      </div>
+                    </div>
+                    <div className="form-grid">
+                      <label>
+                        Duration time (minutes)
+                        <input type="number" min="1" max="180" value={newMinutes} required onChange={e => setNewMinutes(e.target.value)} />
+                      </label>
+                      <label>
+                        Batch capacity
+                        <input type="number" min="1" max="100" value={newCapacity} required onChange={e => setNewCapacity(e.target.value)} />
+                      </label>
+                      <label>
+                        Initial kitchen stock
+                        <input type="number" min="0" max="10000" value={newStock} required onChange={e => setNewStock(e.target.value)} />
+                      </label>
+                    </div>
+                  </div>
+                </>
+              )}
 
               <div className="form-footer">
                 <label className="small" style={{ display: 'inline-flex', alignItems: 'center', gap: 8, cursor: 'pointer' }}>
@@ -1869,13 +1967,14 @@ function AdminConsole({
                   <span>Add to Top Dishes</span>
                 </label>
                 <button type="submit" disabled={busy}>
-                  Add menu variant
+                  Add dish
                 </button>
               </div>
             </form>
           </article>
+          )}
 
-          {editing && (
+          {menuSectionTab === 'catalog' && editing && (
             <article className="panel-card alert-panel">
               <p className="eyebrow">EDITING VARIANT #{editing.id}</p>
               <h2>
@@ -2078,10 +2177,12 @@ function AdminConsole({
             </article>
           )}
 
+          {menuSectionTab === 'catalog' && (
+          <>
           <article className="panel-card">
             <div className="catalog-head">
               <div>
-                <p className="eyebrow">MENU CATALOG BY CATEGORY &amp; SECTION</p>
+                <p className="eyebrow">MAIN MENU · SECTION 3</p>
                 <h2>Menu dishes ({regularMenu.length} variants)</h2>
               </div>
               <div className="form-inline" style={{ flexWrap: 'wrap', gap: 8 }}>
@@ -2102,6 +2203,17 @@ function AdminConsole({
                     ))}
                   </select>
                 </label>
+                <button
+                  type="button"
+                  onClick={() => {
+                    if (catalogCategory !== 'all') {
+                      setNewCategory(catalogCategory as Category);
+                    }
+                    setMenuSectionTab('add');
+                  }}
+                >
+                  + Add Dish
+                </button>
                 <button
                   type="button"
                   className="ghost-btn"
@@ -2201,7 +2313,21 @@ function AdminConsole({
                   <section key={cat} className="catalog-category-block">
                     <header className="catalog-category-head">
                       <h3>{cat}</h3>
-                      <span className="muted small">{catItems.length} variant{catItems.length === 1 ? '' : 's'}</span>
+                      <div className="inline-actions" style={{ gap: 8 }}>
+                        <span className="muted small">{catItems.length} variant{catItems.length === 1 ? '' : 's'}</span>
+                        <button
+                          type="button"
+                          className="ghost-btn"
+                          style={{ padding: '4px 10px', fontSize: '0.8rem' }}
+                          onClick={() => {
+                            setNewCategory(cat as Category);
+                            setNewMealRole(defaultSlotForCategory[cat] ?? 'main');
+                            setMenuSectionTab('add');
+                          }}
+                        >
+                          + Add
+                        </button>
+                      </div>
                     </header>
 
                     {sectionsPresent.map(sec => (
@@ -2398,28 +2524,129 @@ function AdminConsole({
               )}
             </article>
           )}
+          </>
+          )}
         </div>
       ) : tab === 'craft' ? (
         <div className="stack">
           <div className="catalog-filters" role="tablist" aria-label="Craft menu sections" style={{ marginBottom: 0 }}>
             <button
               type="button"
+              aria-pressed={craftSectionTab === 'styles'}
+              onClick={() => setCraftSectionTab('styles')}
+            >
+              1. Craft Styles ({craftStyleItems.length})
+            </button>
+            <button
+              type="button"
               aria-pressed={craftSectionTab === 'bases'}
               onClick={() => setCraftSectionTab('bases')}
             >
-              Step 1 · Craft Bases ({craftBases.length})
+              2. Craft Bases ({craftBases.length})
+            </button>
+            <button
+              type="button"
+              aria-pressed={craftSectionTab === 'steps'}
+              onClick={() => setCraftSectionTab('steps')}
+            >
+              3. Builder Steps ({addonSectionItems.length})
             </button>
             <button
               type="button"
               aria-pressed={craftSectionTab === 'ingredients'}
               onClick={() => setCraftSectionTab('ingredients')}
             >
-              Steps 2+ · Proteins &amp; Ingredients ({data.addons?.length ?? 0})
+              4. Ingredients ({data.addons?.length ?? 0})
             </button>
           </div>
 
-          {craftSectionTab === 'bases' ? (
+          {craftSectionTab === 'styles' && (
+            <TaxonomyManager
+              kind="craft_base"
+              eyebrow="CRAFT MENU · SECTION 1"
+              title="Craft Styles"
+              items={craftStyleItems}
+              archivedItems={(data.archivedCategories ?? []).filter(c => c.kind === 'craft_base')}
+              menuCategoryKeys={categoryOrder}
+              busy={busy}
+              getCount={row => craftBases.filter(m => matchesCraftStyle(row.key, m)).length}
+              countLabel="bases"
+              renderQuickActions={row => (
+                <>
+                  <button
+                    type="button"
+                    className="ghost-btn"
+                    onClick={() => {
+                      setCraftStyle(row.key as CraftBaseType);
+                      setCraftStyleFilter(row.key);
+                      setCraftSectionTab('bases');
+                    }}
+                  >
+                    + Add base
+                  </button>
+                  <button
+                    type="button"
+                    className="ghost-btn"
+                    onClick={() => {
+                      setCraftStyleFilter(row.key);
+                      setCraftStyle(row.key as CraftBaseType);
+                      setCraftSectionTab('bases');
+                    }}
+                  >
+                    View bases
+                  </button>
+                  <button
+                    type="button"
+                    className="ghost-btn"
+                    onClick={() => {
+                      setAddonBaseFilter(row.key as CraftBaseType);
+                      setAddonCraftBases([row.key as CraftBaseType]);
+                      setCraftSectionTab('ingredients');
+                    }}
+                  >
+                    Ingredients
+                  </button>
+                </>
+              )}
+              onCreate={createCategory}
+              onUpdate={updateCategory}
+              onMove={moveCategory}
+              onDelete={softDeleteCategory}
+              onRestore={restoreCategory}
+            />
+          )}
+
+          {craftSectionTab === 'bases' && (
             <>
+              <article className="panel-card">
+                <p className="eyebrow">FILTER &amp; QUICK-SELECT CRAFT STYLE</p>
+                <div className="catalog-filters" style={{ marginBottom: 0 }}>
+                  <button
+                    type="button"
+                    aria-pressed={craftStyleFilter === 'all'}
+                    onClick={() => setCraftStyleFilter('all')}
+                  >
+                    All Styles ({craftBases.length})
+                  </button>
+                  {craftStyleItems.map(st => {
+                    const cnt = craftBases.filter(m => matchesCraftStyle(st.key, m)).length;
+                    return (
+                      <button
+                        key={st.key}
+                        type="button"
+                        aria-pressed={craftStyleFilter === st.key}
+                        onClick={() => {
+                          setCraftStyleFilter(st.key);
+                          setCraftStyle(st.key as CraftBaseType);
+                        }}
+                      >
+                        {st.label} ({cnt})
+                      </button>
+                    );
+                  })}
+                </div>
+              </article>
+
               {editing && (
             <article className="panel-card alert-panel">
               <p className="eyebrow">EDITING CRAFT BASE #{editing.id}</p>
@@ -2540,42 +2767,29 @@ function AdminConsole({
             </article>
           )}
 
-          <TaxonomyManager
-            kind="craft_base"
-            eyebrow="CRAFT BASE STYLES"
-            title="Craft Styles"
-            items={craftStyleItems}
-            archivedItems={(data.archivedCategories ?? []).filter(c => c.kind === 'craft_base')}
-            menuCategoryKeys={categoryOrder}
-            busy={busy}
-            onCreate={createCategory}
-            onUpdate={updateCategory}
-            onMove={moveCategory}
-            onDelete={softDeleteCategory}
-            onRestore={restoreCategory}
-          />
-
           <article className="panel-card">
-            <p className="eyebrow">CRAFT SECTION · STEP 1 BASES</p>
-            <h2>Add Craft Base</h2>
+            <p className="eyebrow">CRAFT MENU · SECTION 2</p>
+            <h2>
+              Add Craft Base
+              {craftStyleFilter !== 'all'
+                ? ` — ${craftStyleItems.find(s => s.key === craftStyleFilter)?.label ?? craftStyleFilter}`
+                : ''}
+            </h2>
             <form className="form-sections" onSubmit={e => void createCraftBase(e)}>
               <div className="form-section">
-                <div className="form-section-head">
-                  <span className="form-section-step">1</span>
-                  <div>
-                    <h3>Craft Style, Name &amp; Price</h3>
-                  </div>
-                </div>
                 <div className="form-grid">
                   <InlineCategorySelect
-                    label="Craft style section"
+                    label="Craft style"
                     value={craftStyle}
                     items={craftStyleItems}
                     kind="craft_base"
                     defaultCategoryForCreate={categoryOrder[0] ?? 'Sandwiches'}
                     placeholder="Shawarma, Plates, Bowls..."
                     busy={busy}
-                    onSelect={next => setCraftStyle(next as CraftBaseType)}
+                    onSelect={next => {
+                      setCraftStyle(next as CraftBaseType);
+                      if (craftStyleFilter !== 'all') setCraftStyleFilter(next);
+                    }}
                     onCreate={createCategory}
                     onDelete={softDeleteCategory}
                   />
@@ -2616,7 +2830,7 @@ function AdminConsole({
                     />
                   </label>
                   <label className="span-2">
-                    Base photo
+                    Base photo (optional)
                     <PhotoField
                       value={craftImageUrl}
                       fallbackUrl={imagesDraft.categories?.[craftStyleItems.find(s => s.key === craftStyle)?.default_category ?? 'Sandwiches']}
@@ -2627,40 +2841,52 @@ function AdminConsole({
                 </div>
               </div>
 
-              <div className="form-section">
-                <div className="form-section-head">
-                  <span className="form-section-step">2</span>
-                  <div>
-                    <h3>Base Nutrition &amp; Prep</h3>
+              <div>
+                <button
+                  type="button"
+                  className="ghost-btn"
+                  aria-expanded={showCraftAdvanced}
+                  onClick={() => setShowCraftAdvanced(prev => !prev)}
+                >
+                  {showCraftAdvanced ? 'Hide optional details' : 'Optional: Nutrition, Prep time & Stock'}
+                </button>
+              </div>
+
+              {showCraftAdvanced && (
+                <div className="form-section">
+                  <div className="form-section-head">
+                    <div>
+                      <h3>Base Nutrition &amp; Prep</h3>
+                    </div>
+                  </div>
+                  <div className="form-grid">
+                    <label>
+                      Calories (kcal)
+                      <input type="number" min="0" max="10000" value={craftCal} required onChange={e => setCraftCal(e.target.value)} />
+                    </label>
+                    <label>
+                      Protein (g)
+                      <input type="number" min="0" max="500" value={craftProt} required onChange={e => setCraftProt(e.target.value)} />
+                    </label>
+                    <label>
+                      Fiber (g)
+                      <input type="number" min="0" max="200" value={craftFiber} required onChange={e => setCraftFiber(e.target.value)} />
+                    </label>
+                    <label>
+                      Duration time (minutes)
+                      <input type="number" min="1" max="180" value={craftMinutes} required onChange={e => setCraftMinutes(e.target.value)} />
+                    </label>
+                    <label>
+                      Batch capacity
+                      <input type="number" min="1" max="100" value={craftCapacity} required onChange={e => setCraftCapacity(e.target.value)} />
+                    </label>
+                    <label>
+                      Initial stock
+                      <input type="number" min="0" max="10000" value={craftStock} required onChange={e => setCraftStock(e.target.value)} />
+                    </label>
                   </div>
                 </div>
-                <div className="form-grid">
-                  <label>
-                    Calories (kcal)
-                    <input type="number" min="0" max="10000" value={craftCal} required onChange={e => setCraftCal(e.target.value)} />
-                  </label>
-                  <label>
-                    Protein (g)
-                    <input type="number" min="0" max="500" value={craftProt} required onChange={e => setCraftProt(e.target.value)} />
-                  </label>
-                  <label>
-                    Fiber (g)
-                    <input type="number" min="0" max="200" value={craftFiber} required onChange={e => setCraftFiber(e.target.value)} />
-                  </label>
-                  <label>
-                    Duration time (minutes)
-                    <input type="number" min="1" max="180" value={craftMinutes} required onChange={e => setCraftMinutes(e.target.value)} />
-                  </label>
-                  <label>
-                    Batch capacity
-                    <input type="number" min="1" max="100" value={craftCapacity} required onChange={e => setCraftCapacity(e.target.value)} />
-                  </label>
-                  <label>
-                    Initial stock
-                    <input type="number" min="0" max="10000" value={craftStock} required onChange={e => setCraftStock(e.target.value)} />
-                  </label>
-                </div>
-              </div>
+              )}
 
               <div className="form-footer">
                 <label className="small" style={{ display: 'inline-flex', alignItems: 'center', gap: 8, cursor: 'pointer' }}>
@@ -2732,18 +2958,31 @@ function AdminConsole({
               </form>
             )}
             <div className="catalog-category-list">
-              {craftStyleItems.map(styleOpt => {
-                const q = craftSearch.trim().toLowerCase();
-                const items = craftBases.filter(
-                  m =>
-                    matchesCraftStyle(styleOpt.key, m) &&
-                    (!q ||
-                      m.name.toLowerCase().includes(q) ||
-                      m.size.toLowerCase().includes(q) ||
-                      styleOpt.label.toLowerCase().includes(q))
-                );
-                if (items.length === 0) return null;
-                return (
+              {(() => {
+                const visibleStyles = craftStyleItems.filter(s => craftStyleFilter === 'all' || s.key === craftStyleFilter);
+                const rendered = visibleStyles.map(styleOpt => {
+                  const q = craftSearch.trim().toLowerCase();
+                  const items = craftBases.filter(
+                    m =>
+                      matchesCraftStyle(styleOpt.key, m) &&
+                      (!q ||
+                        m.name.toLowerCase().includes(q) ||
+                        m.size.toLowerCase().includes(q) ||
+                        styleOpt.label.toLowerCase().includes(q))
+                  );
+                  if (items.length === 0) return null;
+                  return { styleOpt, items };
+                }).filter((x): x is { styleOpt: CategoryConfig; items: MenuVariant[] } => Boolean(x));
+
+                if (rendered.length === 0) {
+                  return (
+                    <p className="muted" style={{ padding: '12px 4px' }}>
+                      No bases added to this style yet — add one in the form above!
+                    </p>
+                  );
+                }
+                return rendered.map(({ styleOpt, items }) => {
+                  return (
                   <section key={styleOpt.key} className="catalog-category-block">
                     <header className="catalog-category-head">
                       <h3>{styleOpt.label}</h3>
@@ -2902,7 +3141,8 @@ function AdminConsole({
                     </div>
                   </section>
                 );
-              })}
+                });
+              })()}
             </div>
           </article>
 
@@ -2952,25 +3192,44 @@ function AdminConsole({
             </article>
           )}
             </>
-          ) : (
-            <>
-              <TaxonomyManager
-                kind="addon_section"
-                eyebrow="CRAFT BUILDER STEPS (REORDER WITH UP / DOWN)"
-                title="Ingredient Steps (Step 2, Step 3, ...)"
-                items={addonSectionItems}
-                archivedItems={(data.archivedCategories ?? []).filter(c => c.kind === 'addon_section')}
-                busy={busy}
-                onCreate={createCategory}
-                onUpdate={updateCategory}
-                onMove={moveCategory}
-                onDelete={softDeleteCategory}
-                onRestore={restoreCategory}
-              />
+          )}
 
+          {craftSectionTab === 'steps' && (
+            <TaxonomyManager
+              kind="addon_section"
+              eyebrow="CRAFT MENU · SECTION 3"
+              title="Builder Steps (Step 2, Step 3, ...)"
+              items={addonSectionItems}
+              archivedItems={(data.archivedCategories ?? []).filter(c => c.kind === 'addon_section')}
+              busy={busy}
+              getCount={row => (data.addons ?? []).filter(a => (a.section ?? 'extra') === row.key).length}
+              countLabel="ingredients"
+              renderQuickActions={row => (
+                <button
+                  type="button"
+                  className="ghost-btn"
+                  onClick={() => {
+                    setAddonSection(row.key as AddonSection);
+                    setAddonStepFilter(row.key as AddonSection);
+                    setCraftSectionTab('ingredients');
+                  }}
+                >
+                  + Add ingredient
+                </button>
+              )}
+              onCreate={createCategory}
+              onUpdate={updateCategory}
+              onMove={moveCategory}
+              onDelete={softDeleteCategory}
+              onRestore={restoreCategory}
+            />
+          )}
+
+          {craftSectionTab === 'ingredients' && (
+            <>
               <article className="panel-card">
-                <p className="eyebrow">CRAFT BASE &amp; BUILDER STEP FILTER</p>
-                <h2>Select Craft Base &amp; Step</h2>
+                <p className="eyebrow">CRAFT MENU · SECTION 4</p>
+                <h2>Select Craft Style &amp; Builder Step</h2>
                 <div className="catalog-filters" style={{ marginBottom: 12 }}>
                   {craftStyleItems.map(opt => {
                     const count = (data.addons ?? []).filter(
@@ -3086,25 +3345,9 @@ function AdminConsole({
                   onChange={e => setAddonPriceTry(e.target.value)}
                 />
               </label>
-              <label>
-                Calories (kcal)
-                <input type="number" min="0" max="5000" value={addonCal} required onChange={e => setAddonCal(e.target.value)} />
-              </label>
-              <label>
-                Protein (g)
-                <input type="number" min="0" max="300" value={addonProt} required onChange={e => setAddonProt(e.target.value)} />
-              </label>
-              <label>
-                Fiber (g)
-                <input type="number" min="0" max="100" value={addonFiber} required onChange={e => setAddonFiber(e.target.value)} />
-              </label>
-              <label>
-                Duration time (min)
-                <input type="number" min="0" max="60" value={addonMinutes} required onChange={e => setAddonMinutes(e.target.value)} />
-              </label>
               <div className="span-2">
                 <div className="small" style={{ fontWeight: 700, marginBottom: 6 }}>
-                  Craft Base(s)
+                  Applies to Craft Style(s)
                 </div>
                 <div className="catalog-filters" style={{ marginBottom: 0 }}>
                   <button
@@ -3112,7 +3355,7 @@ function AdminConsole({
                     aria-pressed={addonCraftBases.length === 0}
                     onClick={() => setAddonCraftBases([])}
                   >
-                    All Craft Bases
+                    All Craft Styles
                   </button>
                   {craftStyleItems.map(opt => {
                     const checked = addonCraftBases.includes(opt.key);
@@ -3133,6 +3376,36 @@ function AdminConsole({
                   })}
                 </div>
               </div>
+              <div className="span-2">
+                <button
+                  type="button"
+                  className="ghost-btn"
+                  aria-expanded={showAddonAdvanced}
+                  onClick={() => setShowAddonAdvanced(prev => !prev)}
+                >
+                  {showAddonAdvanced ? 'Hide nutrition & prep time' : 'Optional: Nutrition & Prep time'}
+                </button>
+              </div>
+              {showAddonAdvanced && (
+                <>
+                  <label>
+                    Calories (kcal)
+                    <input type="number" min="0" max="5000" value={addonCal} required onChange={e => setAddonCal(e.target.value)} />
+                  </label>
+                  <label>
+                    Protein (g)
+                    <input type="number" min="0" max="300" value={addonProt} required onChange={e => setAddonProt(e.target.value)} />
+                  </label>
+                  <label>
+                    Fiber (g)
+                    <input type="number" min="0" max="100" value={addonFiber} required onChange={e => setAddonFiber(e.target.value)} />
+                  </label>
+                  <label>
+                    Duration time (min)
+                    <input type="number" min="0" max="60" value={addonMinutes} required onChange={e => setAddonMinutes(e.target.value)} />
+                  </label>
+                </>
+              )}
               <button type="submit" disabled={busy}>
                 Add Craft ingredient
               </button>
