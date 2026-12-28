@@ -776,6 +776,7 @@ export type RecipeDish = {
   category: string;
   name: string;
   size: string;
+  price?: number;
   craft_base: string | null;
   active: boolean;
 };
@@ -784,6 +785,7 @@ export type RecipeAddon = {
   id: number;
   name: string;
   section: string;
+  price?: number;
   active: boolean;
   servingGrams: number;
 };
@@ -796,6 +798,7 @@ export type RecipeSupply = {
   unit: string;
   storage_quantity: number;
   reorder_level: number;
+  unit_cost_minor?: number;
 };
 
 export type RecipeLine = {
@@ -814,6 +817,9 @@ export type RecipeOverview = {
   addons: RecipeAddon[];
   supplies: RecipeSupply[];
   lines: RecipeLine[];
+  categories?: { key: string; label: string }[];
+  craftStyles?: { key: string; label: string }[];
+  addonSections?: { key: string; label: string }[];
 };
 
 export type SessionBillItem = {

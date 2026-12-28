@@ -6314,21 +6314,21 @@ async function deductRecipeSupplies(client, orderId, staffUsername) {
 
 app.get('/api/recipes', requireRole(...RECIPE_ROLES), async (_, res) => {
   res.set('Cache-Control', 'no-store');
-  const [dishRes, addonRes, supplyRes, lineRes] = await Promise.all([
+  const [dishRes, addonRes, supplyRes, lineRes, taxRes] = await Promise.all([
     db.query(
-      `SELECT id, item_key, category, name, size, craft_base, active
+      `SELECT id, item_key, category, name, size, price, craft_base, active
        FROM menu_variants
        WHERE deleted_at IS NULL
-       ORDER BY (craft_base IS NOT NULL), category, name, id`
+       ORDER BY (craft_base IS NOT NULL), category, sort_order, name, id`
     ),
     db.query(
-      `SELECT id, name, section, active
+      `SELECT id, name, section, price, active
        FROM menu_addons
        WHERE deleted_at IS NULL
        ORDER BY section, sort_order, id`
     ),
     db.query(
-      `SELECT id, name, sku, product_type, unit, storage_quantity, reorder_level
+      `SELECT id, name, sku, product_type, unit, storage_quantity, reorder_level, unit_cost_minor
        FROM inventory_items
        WHERE variant_id IS NULL AND deleted_at IS NULL
        ORDER BY product_type, name, id`
@@ -6338,11 +6338,20 @@ app.get('/api/recipes', requireRole(...RECIPE_ROLES), async (_, res) => {
        FROM recipe_lines r
        JOIN inventory_items i ON i.id = r.inventory_item_id
        ORDER BY r.id`
+    ),
+    db.query(
+      `SELECT kind, key, label
+       FROM menu_categories
+       WHERE deleted_at IS NULL AND kind IN ('menu_category', 'craft_base', 'addon_section')
+       ORDER BY sort_order, id`
     )
   ]);
+  const categories = taxRes.rows.filter(r => r.kind === 'menu_category').map(r => ({ key: r.key, label: r.label }));
+  const craftStyles = taxRes.rows.filter(r => r.kind === 'craft_base').map(r => ({ key: r.key, label: r.label }));
+  const addonSections = taxRes.rows.filter(r => r.kind === 'addon_section').map(r => ({ key: r.key, label: r.label }));
   res.json({
-    dishes: dishRes.rows,
-    addons: addonRes.rows.map(a => ({ ...a, servingGrams: addonServingGrams(a) })),
+    dishes: dishRes.rows.map(d => ({ ...d, price: Number(d.price ?? 0) })),
+    addons: addonRes.rows.map(a => ({ ...a, price: Number(a.price ?? 0), servingGrams: addonServingGrams(a) })),
     supplies: supplyRes.rows.map(s => ({
       id: String(s.id),
       name: s.name,
@@ -6350,7 +6359,8 @@ app.get('/api/recipes', requireRole(...RECIPE_ROLES), async (_, res) => {
       product_type: s.product_type,
       unit: s.unit,
       storage_quantity: Number(s.storage_quantity),
-      reorder_level: Number(s.reorder_level)
+      reorder_level: Number(s.reorder_level),
+      unit_cost_minor: Number(s.unit_cost_minor ?? 0)
     })),
     lines: lineRes.rows.map(r => ({
       id: String(r.id),
@@ -6361,7 +6371,10 @@ app.get('/api/recipes', requireRole(...RECIPE_ROLES), async (_, res) => {
       unit: r.unit,
       quantity: Number(r.quantity),
       archived: Boolean(r.deleted_at)
-    }))
+    })),
+    categories,
+    craftStyles,
+    addonSections
   });
 });
 
