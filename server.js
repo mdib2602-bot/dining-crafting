@@ -3634,6 +3634,8 @@ app.post('/api/admin/categories', requireRole('admin'), async (req, res) => {
   const created = await createTaxonomyEntry(req.body);
   emitMenuChanged();
   emitStaff('admin');
+  emitStaff('administration');
+  emitStaff('cashier');
   res.status(201).json(created);
 });
 
@@ -3642,6 +3644,8 @@ app.patch('/api/admin/categories/:id', requireRole('admin'), async (req, res) =>
   await updateTaxonomyEntry(Number(req.params.id), req.body);
   emitMenuChanged();
   emitStaff('admin');
+  emitStaff('administration');
+  emitStaff('cashier');
   res.sendStatus(204);
 });
 
@@ -3671,6 +3675,8 @@ app.post('/api/admin/categories/:id/move', requireRole('admin'), async (req, res
   await moveTaxonomyEntry(Number(req.params.id), req.body?.direction);
   emitMenuChanged();
   emitStaff('admin');
+  emitStaff('administration');
+  emitStaff('cashier');
   res.sendStatus(204);
 });
 
@@ -3679,6 +3685,8 @@ app.delete('/api/admin/categories/:id', requireRole('admin'), async (req, res) =
   await deleteTaxonomyEntry(Number(req.params.id));
   emitMenuChanged();
   emitStaff('admin');
+  emitStaff('administration');
+  emitStaff('cashier');
   res.sendStatus(204);
 });
 
@@ -3691,6 +3699,8 @@ app.post('/api/admin/categories/:id/restore', requireRole('admin'), async (req, 
   if (!rowCount) fail(404, 'Archived category not found.');
   emitMenuChanged();
   emitStaff('admin');
+  emitStaff('administration');
+  emitStaff('cashier');
   res.sendStatus(204);
 });
 
@@ -3750,6 +3760,7 @@ app.post('/api/admin/menu/bulk-price', requireRole('admin'), async (req, res) =>
   emitMenuChanged();
   emitStaff('admin');
   emitStaff('administration');
+  emitStaff('cashier');
   res.json({ updatedCount: targets.length });
 });
 
@@ -3841,6 +3852,7 @@ app.post('/api/admin/menu', requireRole('admin'), async (req, res) => {
   emitStaff('admin');
   emitStaff('kitchen');
   emitStaff('administration');
+  emitStaff('cashier');
   res.status(201).json({ ok: true });
 });
 
@@ -3945,6 +3957,8 @@ app.patch('/api/admin/menu/:id', requireRole('admin'), async (req, res) => {
   emitMenuChanged();
   emitStaff('admin');
   emitStaff('kitchen');
+  emitStaff('administration');
+  emitStaff('cashier');
   res.sendStatus(204);
 });
 
@@ -3979,6 +3993,9 @@ app.post('/api/admin/menu/:id/move', requireRole('admin'), async (req, res) => {
 
   emitMenuChanged();
   emitStaff('admin');
+  emitStaff('kitchen');
+  emitStaff('cashier');
+  emitStaff('administration');
   res.sendStatus(204);
 });
 
@@ -4003,6 +4020,9 @@ app.delete('/api/admin/menu/:id', requireRole('admin'), async (req, res) => {
   }
   emitMenuChanged();
   emitStaff('admin');
+  emitStaff('kitchen');
+  emitStaff('cashier');
+  emitStaff('administration');
   res.sendStatus(204);
 });
 
@@ -4015,6 +4035,9 @@ app.post('/api/admin/menu/:id/restore', requireRole('admin'), async (req, res) =
   if (!rowCount) fail(404, 'Archived menu item not found.');
   emitMenuChanged();
   emitStaff('admin');
+  emitStaff('kitchen');
+  emitStaff('cashier');
+  emitStaff('administration');
   res.sendStatus(204);
 });
 
@@ -4077,6 +4100,7 @@ app.post('/api/admin/addons', requireRole('admin'), async (req, res) => {
   emitMenuChanged();
   emitStaff('admin');
   emitStaff('kitchen');
+  emitStaff('administration');
   res.status(201).json({ ok: true });
 });
 
@@ -4131,6 +4155,7 @@ app.patch('/api/admin/addons/:id', requireRole('admin'), async (req, res) => {
   emitMenuChanged();
   emitStaff('admin');
   emitStaff('kitchen');
+  emitStaff('administration');
   res.sendStatus(204);
 });
 
@@ -4159,6 +4184,8 @@ app.post('/api/admin/addons/:id/move', requireRole('admin'), async (req, res) =>
 
   emitMenuChanged();
   emitStaff('admin');
+  emitStaff('kitchen');
+  emitStaff('administration');
   res.sendStatus(204);
 });
 
@@ -4171,6 +4198,8 @@ app.delete('/api/admin/addons/:id', requireRole('admin'), async (req, res) => {
   if (!rowCount) fail(404, 'Ingredient not found.');
   emitMenuChanged();
   emitStaff('admin');
+  emitStaff('kitchen');
+  emitStaff('administration');
   res.sendStatus(204);
 });
 
@@ -4183,6 +4212,8 @@ app.post('/api/admin/addons/:id/restore', requireRole('admin'), async (req, res)
   if (!rowCount) fail(404, 'Archived ingredient not found.');
   emitMenuChanged();
   emitStaff('admin');
+  emitStaff('kitchen');
+  emitStaff('administration');
   res.sendStatus(204);
 });
 
@@ -4329,6 +4360,7 @@ app.post('/api/admin/tables', requireRole('admin'), async (req, res) => {
   }
   emitStaff('admin');
   emitStaff('cashier');
+  emitStaff('administration');
   res.status(201).json({ ok: true });
 });
 
@@ -4368,9 +4400,9 @@ app.patch('/api/admin/tables/:id', requireRole('admin'), async (req, res) => {
   if (typeof active !== 'boolean' || cleanLabel.length < 2 || cleanLabel.length > 40) {
     fail(400, 'Invalid table update (label must be 2-40 characters).');
   }
-  await transaction(async client => {
+  const updated = await transaction(async client => {
     const { rows: [table] } = await client.query(
-      'SELECT id FROM dining_tables WHERE id = $1 FOR UPDATE',
+      'SELECT id, qr_slug, current_qr_token FROM dining_tables WHERE id = $1 FOR UPDATE',
       [req.params.id]
     );
     if (!table) fail(404, 'Table not found.');
@@ -4385,9 +4417,13 @@ app.patch('/api/admin/tables/:id', requireRole('admin'), async (req, res) => {
       'UPDATE dining_tables SET label = $2, active = $3 WHERE id = $1',
       [table.id, cleanLabel, active]
     );
+    return { qrSlug: table.qr_slug, qrToken: table.current_qr_token };
   });
+  emitIpad(updated.qrSlug);
+  emitTable(updated.qrToken);
   emitStaff('admin');
   emitStaff('cashier');
+  emitStaff('administration');
   res.sendStatus(204);
 });
 
@@ -5761,6 +5797,7 @@ app.patch('/api/staff/sessions/:id/billing', requireRole('administration', 'cash
 app.post('/api/administration/product-types', requireRole('administration'), async (req, res) => {
   const created = await createTaxonomyEntry({ ...(req.body ?? {}), kind: 'product_type' });
   emitStaff('administration');
+  emitStaff('kitchen');
   res.status(201).json(created);
 });
 
@@ -5768,6 +5805,7 @@ app.patch('/api/administration/product-types/:id', requireRole('administration')
   if (!/^\d+$/.test(req.params.id)) fail(400, 'Invalid product type id.');
   await updateTaxonomyEntry(Number(req.params.id), req.body);
   emitStaff('administration');
+  emitStaff('kitchen');
   res.sendStatus(204);
 });
 
@@ -5775,6 +5813,7 @@ app.post('/api/administration/product-types/:id/move', requireRole('administrati
   if (!/^\d+$/.test(req.params.id)) fail(400, 'Invalid product type id.');
   await moveTaxonomyEntry(Number(req.params.id), req.body?.direction);
   emitStaff('administration');
+  emitStaff('kitchen');
   res.sendStatus(204);
 });
 
@@ -5782,6 +5821,7 @@ app.delete('/api/administration/product-types/:id', requireRole('administration'
   if (!/^\d+$/.test(req.params.id)) fail(400, 'Invalid product type id.');
   await deleteTaxonomyEntry(Number(req.params.id));
   emitStaff('administration');
+  emitStaff('kitchen');
   res.sendStatus(204);
 });
 
@@ -5793,6 +5833,7 @@ app.post('/api/administration/product-types/:id/restore', requireRole('administr
   );
   if (!rowCount) fail(404, 'Archived product type not found.');
   emitStaff('administration');
+  emitStaff('kitchen');
   res.sendStatus(204);
 });
 

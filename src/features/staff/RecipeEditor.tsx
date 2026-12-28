@@ -97,7 +97,7 @@ function computeCostMinor(
 
 const keyOf = (kind: 'variant' | 'addon', id: number) => `${kind === 'variant' ? 'v' : 'a'}:${id}`;
 
-export function RecipeEditor({ token }: { token: string }) {
+export function RecipeEditor({ token, refreshTick = 0 }: { token: string; refreshTick?: number }) {
   const [data, setData] = useState<RecipeOverview | null>(null);
   const [section, setSection] = useState<RecipeSection>('main');
   const [subFilter, setSubFilter] = useState<string>('');
@@ -121,7 +121,7 @@ export function RecipeEditor({ token }: { token: string }) {
 
   useEffect(() => {
     void load();
-  }, [load]);
+  }, [load, refreshTick]);
 
   const supplyMap = useMemo(() => new Map((data?.supplies ?? []).map(s => [s.id, s])), [data]);
 

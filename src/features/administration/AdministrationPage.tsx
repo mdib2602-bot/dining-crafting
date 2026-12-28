@@ -74,6 +74,8 @@ function AdministrationConsole({ token }: { token: string }) {
   const [invReorder, setInvReorder] = useState('5');
   const [invUnitCostTry, setInvUnitCostTry] = useState('0');
   const [editingInv, setEditingInv] = useState<InventoryItem | null>(null);
+  const [editingInvCostTry, setEditingInvCostTry] = useState('0');
+  const [recipeRefreshTick, setRecipeRefreshTick] = useState(0);
   const [confirmDeleteInvId, setConfirmDeleteInvId] = useState<string | null>(null);
 
   // Movement inputs per inventory row
@@ -154,6 +156,7 @@ function AdministrationConsole({ token }: { token: string }) {
     try {
       const overview = await apiFetch<AdministrationOverview>('/api/administration/overview', { token });
       setData(overview);
+      setRecipeRefreshTick(t => t + 1);
       setAttStaffId(prev => prev || (overview.staff[0]?.id ?? ''));
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Failed to load administration data.');
@@ -213,6 +216,11 @@ function AdministrationConsole({ token }: { token: string }) {
   async function saveInventoryEdit(e: FormEvent) {
     e.preventDefault();
     if (!editingInv) return;
+    const costNum = Number(editingInvCostTry);
+    if (!Number.isFinite(costNum) || costNum < 0) {
+      setError('Enter a valid non-negative unit cost in TRY.');
+      return;
+    }
     setBusy(true);
     setError('');
     setNotice('');
@@ -225,7 +233,7 @@ function AdministrationConsole({ token }: { token: string }) {
           productType: editingInv.product_type,
           unit: editingInv.unit,
           reorderLevel: editingInv.reorder_level,
-          unitCostMinor: Math.max(0, Math.round(Number(editingInv.unit_cost_minor ?? 0)))
+          unitCostMinor: Math.round(costNum * 100)
         }
       });
       setNotice(`Updated "${editingInv.name}".`);
@@ -1259,6 +1267,9 @@ function AdministrationConsole({ token }: { token: string }) {
                   value={editingInv.unit}
                   onChange={e => setEditingInv({ ...editingInv, unit: e.target.value })}
                 >
+                  {!DEFAULT_UNITS.includes(editingInv.unit) && (
+                    <option value={editingInv.unit}>{editingInv.unit}</option>
+                  )}
                   {DEFAULT_UNITS.map(u => (
                     <option key={u} value={u}>
                       {u}
@@ -1278,13 +1289,8 @@ function AdministrationConsole({ token }: { token: string }) {
                     step="0.01"
                     min="0"
                     style={{ width: 110 }}
-                    value={((editingInv.unit_cost_minor ?? 0) / 100).toFixed(2)}
-                    onChange={e =>
-                      setEditingInv({
-                        ...editingInv,
-                        unit_cost_minor: Math.max(0, Math.round((Number(e.target.value) || 0) * 100))
-                      })
-                    }
+                    value={editingInvCostTry}
+                    onChange={e => setEditingInvCostTry(e.target.value)}
                   />
                 </label>
                 <button type="submit" disabled={busy}>
@@ -1422,7 +1428,15 @@ function AdministrationConsole({ token }: { token: string }) {
                         </td>
                         <td>
                           <div className="inline-actions">
-                            <button type="button" className="ghost-btn" disabled={busy} onClick={() => setEditingInv({ ...item })}>
+                            <button
+                              type="button"
+                              className="ghost-btn"
+                              disabled={busy}
+                              onClick={() => {
+                                setEditingInv({ ...item });
+                                setEditingInvCostTry(((item.unit_cost_minor ?? 0) / 100).toFixed(2));
+                              }}
+                            >
                               Edit
                             </button>
                             {confirmDeleteInvId === item.id ? (
@@ -1550,7 +1564,7 @@ function AdministrationConsole({ token }: { token: string }) {
           </article>
         </div>
       ) : tab === 'recipes' ? (
-        <RecipeEditor token={token} />
+        <RecipeEditor token={token} refreshTick={recipeRefreshTick} />
       ) : tab === 'consumption' ? (
         (() => {
           const hasConsFilter = Boolean(consRange.fromIso || consRange.toIso);

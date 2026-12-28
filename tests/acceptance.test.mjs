@@ -2645,4 +2645,199 @@ describe('DineCraft Approved QR & Dining Session Acceptance Tests', () => {
     });
     assert.equal(att2.status, 409);
   });
+
+  test('AT-39: Admin & Administration edits propagate live across Customer, Kitchen, Cashier, iPad, and Administration views', async () => {
+    const adminToken = await login('admin', 'admin123');
+    const dirToken = await login('director', 'director123');
+    const kitchenToken = await login('kitchen', 'kitchen123');
+    const cashierToken = await login('cashier', 'cashier123');
+
+    const adminOv = (await api('/api/admin/overview', { token: adminToken })).data;
+    const origDish = adminOv.menu.find(m => !m.craft_base && m.active);
+    assert.ok(origDish, 'Expected an active main menu dish');
+    const origTable = adminOv.tables.find(t => t.active);
+    assert.ok(origTable, 'Expected an active dining table');
+
+    const customerSock = await connectSocket();
+    const ipadSock = await connectSocket();
+    const kitchenSock = await connectSocket();
+    const cashierSock = await connectSocket();
+    const administSock = await connectSocket();
+
+    try {
+      await emitAck(customerSock, 'subscribe:table', origTable.current_qr_token);
+      await emitAck(ipadSock, 'subscribe:ipad', origTable.qr_slug);
+      assert.equal((await emitAck(kitchenSock, 'subscribe:staff', { token: kitchenToken, role: 'kitchen' })).ok, true);
+      assert.equal((await emitAck(cashierSock, 'subscribe:staff', { token: cashierToken, role: 'cashier' })).ok, true);
+      assert.equal((await emitAck(administSock, 'subscribe:staff', { token: dirToken, role: 'administration' })).ok, true);
+
+      // 1. Admin edits a dish -> Customer, Kitchen, Cashier, and Administration all notified + updated
+      const editedDishName = `${origDish.name} AT39`;
+      const editedDishPrice = origDish.price + 2500;
+      const dishEvents = Promise.all([
+        waitForEvent(customerSock, 'menu:changed'),
+        waitForEvent(kitchenSock, 'kitchen:changed'),
+        waitForEvent(cashierSock, 'cashier:changed'),
+        waitForEvent(administSock, 'administration:changed')
+      ]);
+      const patchDish = await api(`/api/admin/menu/${origDish.id}`, {
+        method: 'PATCH',
+        token: adminToken,
+        body: {
+          category: origDish.category,
+          mealRole: origDish.meal_role,
+          name: editedDishName,
+          description: origDish.description,
+          size: origDish.size,
+          price: editedDishPrice,
+          calories: origDish.calories,
+          proteinG: origDish.protein_g,
+          fiberG: origDish.fiber_g,
+          minutes: origDish.minutes,
+          capacity: origDish.capacity,
+          active: origDish.active
+        }
+      });
+      assert.equal(patchDish.status, 204);
+      await dishEvents;
+
+      const custMenu = (await api('/api/menu')).data;
+      const custDish = custMenu.find(m => m.id === origDish.id);
+      assert.equal(custDish?.name, editedDishName);
+      assert.equal(custDish?.price, editedDishPrice);
+
+      const kitAvail = (await api('/api/staff/availability', { token: kitchenToken })).data;
+      assert.equal(kitAvail.variants.find(v => v.id === origDish.id)?.name, editedDishName);
+
+      const recAfterDish = (await api('/api/recipes', { token: dirToken })).data;
+      const recDish = recAfterDish.dishes.find(d => d.id === origDish.id);
+      assert.equal(recDish?.name, editedDishName);
+      assert.equal(recDish?.price, editedDishPrice);
+
+      // Restore dish
+      const restoreDish = await api(`/api/admin/menu/${origDish.id}`, {
+        method: 'PATCH',
+        token: adminToken,
+        body: {
+          category: origDish.category,
+          mealRole: origDish.meal_role,
+          name: origDish.name,
+          description: origDish.description,
+          size: origDish.size,
+          price: origDish.price,
+          calories: origDish.calories,
+          proteinG: origDish.protein_g,
+          fiberG: origDish.fiber_g,
+          minutes: origDish.minutes,
+          capacity: origDish.capacity,
+          active: origDish.active
+        }
+      });
+      assert.equal(restoreDish.status, 204);
+
+      // 2. Admin renames a table -> iPad, Customer, Cashier, and Administration all notified + updated
+      const editedTableLabel = `${origTable.label} AT39`;
+      const tableEvents = Promise.all([
+        waitForEvent(ipadSock, 'ipad:changed'),
+        waitForEvent(customerSock, 'table:changed'),
+        waitForEvent(cashierSock, 'cashier:changed'),
+        waitForEvent(administSock, 'administration:changed')
+      ]);
+      const patchTable = await api(`/api/admin/tables/${origTable.id}`, {
+        method: 'PATCH',
+        token: adminToken,
+        body: { label: editedTableLabel, active: origTable.active }
+      });
+      assert.equal(patchTable.status, 204);
+      await tableEvents;
+
+      assert.equal((await api(`/api/ipad/${origTable.qr_slug}`)).data.label, editedTableLabel);
+      assert.equal((await api(`/api/table/${origTable.current_qr_token}`)).data.label, editedTableLabel);
+      const cashTables = (await api('/api/cashier/tables', { token: cashierToken })).data;
+      assert.equal(cashTables.find(t => t.qrSlug === origTable.qr_slug)?.label, editedTableLabel);
+
+      // Restore table label
+      const restoreTable = await api(`/api/admin/tables/${origTable.id}`, {
+        method: 'PATCH',
+        token: adminToken,
+        body: { label: origTable.label, active: origTable.active }
+      });
+      assert.equal(restoreTable.status, 204);
+
+      // 3. Administration edits Product Type & Raw Supply -> Kitchen & Recipes notified + updated
+      const ptAdd = await api('/api/administration/product-types', {
+        method: 'POST',
+        token: dirToken,
+        body: { label: 'AT39 Spices' }
+      });
+      assert.equal(ptAdd.status, 201);
+      const ptId = ptAdd.data.id;
+
+      const supAdd = await api('/api/administration/inventory', {
+        method: 'POST',
+        token: dirToken,
+        body: {
+          name: 'AT39 Sumac',
+          productType: 'AT39 Spices',
+          unit: 'oz',
+          storageQuantity: 25,
+          reorderLevel: 5,
+          unitCostMinor: 1200
+        }
+      });
+      assert.equal(supAdd.status, 201);
+      const createdSup = (await api('/api/administration/overview', { token: dirToken })).data.inventory.find(
+        s => s.name === 'AT39 Sumac'
+      );
+      assert.ok(createdSup, 'Created supply not found');
+
+      const ptKitchenEvt = waitForEvent(kitchenSock, 'kitchen:changed');
+      const ptPatch = await api(`/api/administration/product-types/${ptId}`, {
+        method: 'PATCH',
+        token: dirToken,
+        body: { label: 'AT39 Fine Spices', blurb: '', defaultRole: 'main', defaultCategory: 'AT39 Fine Spices', active: true }
+      });
+      assert.equal(ptPatch.status, 204);
+      await ptKitchenEvt;
+
+      const supKitchenEvt = waitForEvent(kitchenSock, 'kitchen:changed');
+      const supPatch = await api(`/api/administration/inventory/${createdSup.id}`, {
+        method: 'PATCH',
+        token: dirToken,
+        body: {
+          name: 'AT39 Organic Sumac',
+          productType: 'AT39 Fine Spices',
+          unit: 'oz',
+          reorderLevel: 8,
+          unitCostMinor: 1750
+        }
+      });
+      assert.equal(supPatch.status, 204);
+      await supKitchenEvt;
+
+      const kitSup = (await api('/api/kitchen/supplies', { token: kitchenToken })).data.supplies.find(
+        s => String(s.id) === String(createdSup.id)
+      );
+      assert.equal(kitSup?.name, 'AT39 Organic Sumac');
+      assert.equal(kitSup?.product_type, 'AT39 Fine Spices');
+      assert.equal(kitSup?.unit, 'oz');
+
+      const recAfterSup = (await api('/api/recipes', { token: dirToken })).data.supplies.find(
+        s => String(s.id) === String(createdSup.id)
+      );
+      assert.equal(recAfterSup?.name, 'AT39 Organic Sumac');
+      assert.equal(recAfterSup?.product_type, 'AT39 Fine Spices');
+      assert.equal(recAfterSup?.unit_cost_minor, 1750);
+
+      // Clean up temporary supply & product type
+      assert.equal((await api(`/api/administration/inventory/${createdSup.id}`, { method: 'DELETE', token: dirToken })).status, 204);
+      assert.equal((await api(`/api/administration/product-types/${ptId}`, { method: 'DELETE', token: dirToken })).status, 204);
+    } finally {
+      customerSock.disconnect();
+      ipadSock.disconnect();
+      kitchenSock.disconnect();
+      cashierSock.disconnect();
+      administSock.disconnect();
+    }
+  });
 });
