@@ -857,6 +857,7 @@ async function setItemImageOverride(itemKey, variantId, rawUrl) {
     if (itemKey) nextItems[itemKey] = cleanUrl;
     if (variantId) nextItems[String(variantId)] = cleanUrl;
   } else {
+    if (itemKey) delete nextItems[itemKey];
     if (variantId) delete nextItems[String(variantId)];
   }
   const next = { ...current, items: nextItems };
@@ -3916,8 +3917,8 @@ app.patch('/api/admin/menu/:id', requireRole('admin'), async (req, res) => {
   );
   if (!updated) fail(404, 'Menu item not found.');
 
-  if (typeof imageUrl === 'string' && imageUrl.trim()) {
-    await setItemImageOverride(updated.item_key, updated.id, imageUrl.trim());
+  if (typeof imageUrl === 'string') {
+    await setItemImageOverride(updated.item_key, updated.id, imageUrl);
   }
   if (typeof pinToTopDishes === 'boolean') {
     await pinDishInTopDishes(updated.item_key, pinToTopDishes);

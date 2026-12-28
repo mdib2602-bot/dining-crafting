@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { ChangeEvent, FormEvent, ReactNode } from 'react';
 import QRCode from 'qrcode';
 import { io } from 'socket.io-client';
@@ -559,148 +559,6 @@ function TaxonomyManager({
   );
 }
 
-function InlineCategorySelect({
-  label,
-  value,
-  items,
-  kind,
-  defaultRoleForCreate = 'main',
-  defaultCategoryForCreate = 'Sandwiches',
-  placeholder,
-  busy,
-  onSelect,
-  onCreate,
-  onDelete
-}: {
-  label: string;
-  value: string;
-  items: CategoryConfig[];
-  kind: TaxonomyKind;
-  defaultRoleForCreate?: MealRole;
-  defaultCategoryForCreate?: string;
-  placeholder: string;
-  busy: boolean;
-  onSelect: (nextKey: string, item?: CategoryConfig) => void;
-  onCreate: (payload: { kind: TaxonomyKind; label: string; blurb: string; defaultRole: MealRole; defaultCategory: string }) => Promise<CategoryConfig | null>;
-  onDelete: (id: number, label: string) => Promise<void>;
-}) {
-  const [adding, setAdding] = useState(false);
-  const [confirmRemove, setConfirmRemove] = useState(false);
-  const [draftName, setDraftName] = useState('');
-  const selectedItem = items.find(i => i.key === value);
-
-  async function submitNew() {
-    const clean = draftName.trim();
-    if (clean.length < 2) return;
-    const created = await onCreate({
-      kind,
-      label: clean,
-      blurb: '',
-      defaultRole: defaultRoleForCreate,
-      defaultCategory: defaultCategoryForCreate
-    });
-    if (created) {
-      setDraftName('');
-      setAdding(false);
-      onSelect(created.key, created);
-    }
-  }
-
-  return (
-    <div className="field-stack">
-      <span>{label}</span>
-      <div className="inline-select-row">
-        <select
-          aria-label={label}
-          value={value}
-          onChange={e => {
-            setConfirmRemove(false);
-            const nextKey = e.target.value;
-            onSelect(nextKey, items.find(i => i.key === nextKey));
-          }}
-        >
-          {items.map(item => (
-            <option key={item.key} value={item.key}>
-              {item.label}
-            </option>
-          ))}
-        </select>
-        <button
-          type="button"
-          className="ghost-btn"
-          disabled={busy}
-          onClick={() => {
-            setConfirmRemove(false);
-            setAdding(prev => !prev);
-          }}
-        >
-          {adding ? 'Close' : '+ Add'}
-        </button>
-        <button
-          type="button"
-          className="danger-btn"
-          disabled={busy || items.length <= 1 || !selectedItem || selectedItem.id < 0}
-          onClick={() => {
-            setAdding(false);
-            setConfirmRemove(prev => !prev);
-          }}
-        >
-          Remove
-        </button>
-      </div>
-      {adding && (
-        <div className="inline-select-add">
-          <input
-            value={draftName}
-            minLength={2}
-            maxLength={40}
-            placeholder={placeholder}
-            onChange={e => setDraftName(e.target.value)}
-            onKeyDown={e => {
-              if (e.key === 'Enter') {
-                e.preventDefault();
-                void submitNew();
-              }
-            }}
-          />
-          <button type="button" disabled={busy || draftName.trim().length < 2} onClick={() => void submitNew()}>
-            Save
-          </button>
-          <button
-            type="button"
-            className="ghost-btn"
-            disabled={busy}
-            onClick={() => {
-              setAdding(false);
-              setDraftName('');
-            }}
-          >
-            Cancel
-          </button>
-        </div>
-      )}
-      {confirmRemove && selectedItem && (
-        <div className="inline-select-add">
-          <button
-            type="button"
-            className="danger-btn"
-            disabled={busy}
-            onClick={() => {
-              setConfirmRemove(false);
-              void onDelete(selectedItem.id, selectedItem.label);
-            }}
-          >
-            Confirm remove {selectedItem.label}
-          </button>
-          <button type="button" className="ghost-btn" disabled={busy} onClick={() => setConfirmRemove(false)}>
-            Cancel
-          </button>
-        </div>
-      )}
-    </div>
-  );
-}
-
 function AdminConsole({
   token,
   currentUser,
@@ -730,7 +588,15 @@ function AdminConsole({
     onNavigate(routeMap[next]);
   }
   const [data, setData] = useState<AdminOverview | null>(null);
-  const [editing, setEditing] = useState<(MenuVariant & { imageUrl?: string }) | null>(null);
+  const [editing, setEditing] = useState<(MenuVariant & { imageUrl?: string; priceTry?: string }) | null>(null);
+  const editMenuRef = useRef<HTMLElement | null>(null);
+  const editAddonRef = useRef<HTMLElement | null>(null);
+
+  useEffect(() => {
+    if (editing) {
+      editMenuRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+    }
+  }, [editing?.id]);
   const [error, setError] = useState('');
   const [notice, setNotice] = useState('');
   const [busy, setBusy] = useState(false);
@@ -749,7 +615,6 @@ function AdminConsole({
   const [newCapacity, setNewCapacity] = useState('2');
   const [newStock, setNewStock] = useState('30');
   const [newImageUrl, setNewImageUrl] = useState('');
-  const [newPinTop, setNewPinTop] = useState(false);
   const [newDietaryTags, setNewDietaryTags] = useState<DietaryTag[]>([]);
   const [catalogDietary, setCatalogDietary] = useState<'all' | DietaryTag>('all');
   const [newNameTr, setNewNameTr] = useState('');
@@ -775,7 +640,6 @@ function AdminConsole({
   const [craftCapacity, setCraftCapacity] = useState('5');
   const [craftStock, setCraftStock] = useState('30');
   const [craftImageUrl, setCraftImageUrl] = useState('');
-  const [craftPinTop, setCraftPinTop] = useState(false);
 
   const [addonName, setAddonName] = useState('');
   const [addonSection, setAddonSection] = useState<AddonSection>('protein');
@@ -787,7 +651,13 @@ function AdminConsole({
   const [addonBaseFilter, setAddonBaseFilter] = useState<CraftBaseType | 'all'>('wrap-sandwich');
   const [addonStepFilter, setAddonStepFilter] = useState<AddonSection | 'all'>('all');
   const [addonCraftBases, setAddonCraftBases] = useState<CraftBaseType[]>(['wrap-sandwich']);
-  const [editingAddon, setEditingAddon] = useState<MenuAddon | null>(null);
+  const [editingAddon, setEditingAddon] = useState<(MenuAddon & { priceTry?: string }) | null>(null);
+
+  useEffect(() => {
+    if (editingAddon) {
+      editAddonRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+    }
+  }, [editingAddon?.id]);
   const [confirmDeleteMenuId, setConfirmDeleteMenuId] = useState<number | null>(null);
   const [confirmDeleteAddonId, setConfirmDeleteAddonId] = useState<number | null>(null);
   const [showArchivedMenu, setShowArchivedMenu] = useState(false);
@@ -885,7 +755,6 @@ function AdminConsole({
           capacity: Number(newCapacity),
           stock: Number(newStock),
           imageUrl: newImageUrl.trim() || undefined,
-          pinToTopDishes: newPinTop,
           dietaryTags: newDietaryTags,
           nameTr: newNameTr.trim(),
           descriptionTr: newDescTr.trim()
@@ -895,7 +764,6 @@ function AdminConsole({
       setNewName('');
       setNewDesc('');
       setNewImageUrl('');
-      setNewPinTop(false);
       setNewDietaryTags([]);
       setNewNameTr('');
       setNewDescTr('');
@@ -910,6 +778,11 @@ function AdminConsole({
   async function saveMenuEdit(e: FormEvent) {
     e.preventDefault();
     if (!editing) return;
+    const priceNum = Number(editing.priceTry ?? (editing.price / 100).toFixed(2));
+    if (!Number.isFinite(priceNum) || priceNum < 0) {
+      setError('Enter a valid non-negative price in TRY.');
+      return;
+    }
     setBusy(true);
     setError('');
     setNotice('');
@@ -924,14 +797,14 @@ function AdminConsole({
           name: editing.name,
           description: editing.description,
           size: editing.size,
-          price: editing.price,
-          calories: editing.calories,
-          proteinG: editing.protein_g,
-          fiberG: editing.fiber_g,
-          minutes: editing.minutes,
-          capacity: editing.capacity,
+          price: Math.round(priceNum * 100),
+          calories: Math.round(Number(editing.calories)),
+          proteinG: Math.round(Number(editing.protein_g)),
+          fiberG: Math.round(Number(editing.fiber_g)),
+          minutes: Math.round(Number(editing.minutes)),
+          capacity: Math.round(Number(editing.capacity)),
           active: editing.active ?? true,
-          imageUrl: editing.imageUrl?.trim() || undefined,
+          imageUrl: editing.imageUrl !== undefined ? editing.imageUrl.trim() : undefined,
           dietaryTags: editing.dietary_tags ?? [],
           nameTr: editing.name_tr ?? '',
           descriptionTr: editing.description_tr ?? ''
@@ -971,15 +844,13 @@ function AdminConsole({
           minutes: Number(craftMinutes),
           capacity: Number(craftCapacity),
           stock: Number(craftStock),
-          imageUrl: craftImageUrl.trim() || undefined,
-          pinToTopDishes: craftPinTop
+          imageUrl: craftImageUrl.trim() || undefined
         }
       });
       setNotice(`Added Craft base "${craftName.trim()}" (${styleMeta?.label ?? craftStyle}).`);
       setCraftName('');
       setCraftDesc('');
       setCraftImageUrl('');
-      setCraftPinTop(false);
       await loadOverview();
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Could not add Craft base.');
@@ -1023,6 +894,11 @@ function AdminConsole({
   async function saveAddonEdit(e: FormEvent) {
     e.preventDefault();
     if (!editingAddon) return;
+    const priceNum = Number(editingAddon.priceTry ?? (editingAddon.price / 100).toFixed(2));
+    if (!Number.isFinite(priceNum) || priceNum < 0) {
+      setError('Enter a valid non-negative price in TRY.');
+      return;
+    }
     setBusy(true);
     setError('');
     setNotice('');
@@ -1033,11 +909,11 @@ function AdminConsole({
         body: {
           name: editingAddon.name,
           section: editingAddon.section ?? 'extra',
-          price: editingAddon.price,
-          calories: editingAddon.calories,
-          proteinG: editingAddon.protein_g,
-          fiberG: editingAddon.fiber_g,
-          minutes: editingAddon.minutes ?? 0,
+          price: Math.round(priceNum * 100),
+          calories: Math.round(Number(editingAddon.calories)),
+          proteinG: Math.round(Number(editingAddon.protein_g)),
+          fiberG: Math.round(Number(editingAddon.fiber_g)),
+          minutes: Math.round(Number(editingAddon.minutes ?? 0)),
           craftBases: editingAddon.craft_bases ?? [],
           active: editingAddon.active ?? true
         }
@@ -1759,21 +1635,24 @@ function AdminConsole({
             <form className="form-sections" onSubmit={e => void createMenuItem(e)}>
               <div className="form-section">
                 <div className="form-grid">
-                  <InlineCategorySelect
-                    label="Category"
-                    value={newCategory}
-                    items={menuCategoryItems}
-                    kind="menu_category"
-                    defaultRoleForCreate={newMealRole}
-                    placeholder="Plates, Shawarma, Desserts..."
-                    busy={busy}
-                    onSelect={(cat, item) => {
-                      setNewCategory(cat as Category);
-                      setNewMealRole(item?.default_role ?? defaultSlotForCategory[cat] ?? 'main');
-                    }}
-                    onCreate={createCategory}
-                    onDelete={softDeleteCategory}
-                  />
+                  <label>
+                    Category
+                    <select
+                      value={newCategory}
+                      onChange={e => {
+                        const nextCat = e.target.value;
+                        const item = menuCategoryItems.find(i => i.key === nextCat);
+                        setNewCategory(nextCat as Category);
+                        setNewMealRole(item?.default_role ?? defaultSlotForCategory[nextCat] ?? 'main');
+                      }}
+                    >
+                      {menuCategoryItems.map(item => (
+                        <option key={item.key} value={item.key}>
+                          {item.label}
+                        </option>
+                      ))}
+                    </select>
+                  </label>
                   <label>
                     Dish name
                     <input
@@ -1928,11 +1807,7 @@ function AdminConsole({
                 </>
               )}
 
-              <div className="form-footer">
-                <label className="small" style={{ display: 'inline-flex', alignItems: 'center', gap: 8, cursor: 'pointer' }}>
-                  <input type="checkbox" checked={newPinTop} onChange={e => setNewPinTop(e.target.checked)} />
-                  <span>Add to Top Dishes</span>
-                </label>
+              <div className="form-footer" style={{ justifyContent: 'flex-end' }}>
                 <button type="submit" disabled={busy}>
                   Add dish
                 </button>
@@ -1942,7 +1817,7 @@ function AdminConsole({
           )}
 
           {menuSectionTab === 'catalog' && editing && (
-            <article className="panel-card alert-panel">
+            <article ref={editMenuRef} className="panel-card alert-panel">
               <p className="eyebrow">EDITING VARIANT #{editing.id}</p>
               <h2>
                 {editing.name} ({editing.size})
@@ -1984,15 +1859,24 @@ function AdminConsole({
                       <input value={editing.size} maxLength={30} required onChange={e => setEditing({ ...editing, size: e.target.value })} />
                     </label>
                     <label>
-                      Price (minor kuruş)
+                      Price (TRY)
                       <input
                         type="number"
+                        step="0.01"
                         min="0"
-                        value={editing.price}
+                        max="100000"
+                        value={editing.priceTry ?? (editing.price / 100).toFixed(2)}
                         required
-                        onChange={e => setEditing({ ...editing, price: Number(e.target.value) })}
+                        onChange={e => {
+                          const val = e.target.value;
+                          const num = Number(val);
+                          setEditing({
+                            ...editing,
+                            priceTry: val,
+                            price: Number.isFinite(num) && num >= 0 ? Math.round(num * 100) : editing.price
+                          });
+                        }}
                       />
-                      <span className="field-hint">{money(editing.price)}</span>
                     </label>
                     <label>
                       Visibility
@@ -2005,10 +1889,18 @@ function AdminConsole({
                       </select>
                     </label>
                     <label className="span-2">
+                      Short description
+                      <input
+                        value={editing.description ?? ''}
+                        maxLength={240}
+                        placeholder="Short menu description shown to guests"
+                        onChange={e => setEditing({ ...editing, description: e.target.value })}
+                      />
+                    </label>
+                    <label className="span-2">
                       Dish photo
                       <PhotoField
-                        value={editing.imageUrl ?? resolveItemImage(data.images ?? {}, editing) ?? ''}
-                        fallbackUrl={imagesDraft.categories?.[editing.category] ?? imagesDraft.defaultItem}
+                        value={editing.imageUrl ?? ''}
                         onChange={url => setEditing({ ...editing, imageUrl: url })}
                         onError={setError}
                       />
@@ -2398,7 +2290,16 @@ function AdminConsole({
                                         type="button"
                                         className="ghost-btn"
                                         disabled={busy}
-                                        onClick={() => setEditing({ ...item, imageUrl: resolveItemImage(data.images ?? {}, item) ?? '' })}
+                                        onClick={() =>
+                                          setEditing({
+                                            ...item,
+                                            imageUrl:
+                                              data.images?.items?.[item.item_key]
+                                              ?? data.images?.items?.[String(item.id)]
+                                              ?? '',
+                                            priceTry: (item.price / 100).toFixed(2)
+                                          })
+                                        }
                                       >
                                         Edit
                                       </button>
@@ -2615,7 +2516,7 @@ function AdminConsole({
               </article>
 
               {editing && (
-            <article className="panel-card alert-panel">
+            <article ref={editMenuRef} className="panel-card alert-panel">
               <p className="eyebrow">EDITING CRAFT BASE #{editing.id}</p>
               <h2>
                 {editing.name} ({editing.size})
@@ -2659,15 +2560,24 @@ function AdminConsole({
                       <input value={editing.size} maxLength={30} required onChange={e => setEditing({ ...editing, size: e.target.value })} />
                     </label>
                     <label>
-                      Price (minor kuruş)
+                      Price (TRY)
                       <input
                         type="number"
+                        step="0.01"
                         min="0"
-                        value={editing.price}
+                        max="100000"
+                        value={editing.priceTry ?? (editing.price / 100).toFixed(2)}
                         required
-                        onChange={e => setEditing({ ...editing, price: Number(e.target.value) })}
+                        onChange={e => {
+                          const val = e.target.value;
+                          const num = Number(val);
+                          setEditing({
+                            ...editing,
+                            priceTry: val,
+                            price: Number.isFinite(num) && num >= 0 ? Math.round(num * 100) : editing.price
+                          });
+                        }}
                       />
-                      <span className="field-hint">{money(editing.price)}</span>
                     </label>
                     <label>
                       Visibility
@@ -2680,10 +2590,18 @@ function AdminConsole({
                       </select>
                     </label>
                     <label className="span-2">
+                      Description
+                      <input
+                        value={editing.description ?? ''}
+                        maxLength={240}
+                        placeholder="Base description shown inside Craft Your Meal"
+                        onChange={e => setEditing({ ...editing, description: e.target.value })}
+                      />
+                    </label>
+                    <label className="span-2">
                       Base photo
                       <PhotoField
-                        value={editing.imageUrl ?? resolveItemImage(data.images ?? {}, editing) ?? ''}
-                        fallbackUrl={imagesDraft.categories?.[editing.category] ?? imagesDraft.defaultItem}
+                        value={editing.imageUrl ?? ''}
                         onChange={url => setEditing({ ...editing, imageUrl: url })}
                         onError={setError}
                       />
@@ -2719,6 +2637,24 @@ function AdminConsole({
                       Batch capacity
                       <input type="number" min="1" max="100" value={editing.capacity} required onChange={e => setEditing({ ...editing, capacity: Number(e.target.value) })} />
                     </label>
+                    <label>
+                      Turkish name (TR, optional)
+                      <input
+                        maxLength={80}
+                        placeholder="Türkçe taban adı..."
+                        value={editing.name_tr ?? ''}
+                        onChange={e => setEditing({ ...editing, name_tr: e.target.value })}
+                      />
+                    </label>
+                    <label className="span-2">
+                      Turkish description (TR, optional)
+                      <input
+                        maxLength={240}
+                        placeholder="Türkçe açıklama..."
+                        value={editing.description_tr ?? ''}
+                        onChange={e => setEditing({ ...editing, description_tr: e.target.value })}
+                      />
+                    </label>
                   </div>
                 </div>
 
@@ -2745,21 +2681,23 @@ function AdminConsole({
             <form className="form-sections" onSubmit={e => void createCraftBase(e)}>
               <div className="form-section">
                 <div className="form-grid">
-                  <InlineCategorySelect
-                    label="Craft style"
-                    value={craftStyle}
-                    items={craftStyleItems}
-                    kind="craft_base"
-                    defaultCategoryForCreate={categoryOrder[0] ?? 'Sandwiches'}
-                    placeholder="Shawarma, Plates, Bowls..."
-                    busy={busy}
-                    onSelect={next => {
-                      setCraftStyle(next as CraftBaseType);
-                      if (craftStyleFilter !== 'all') setCraftStyleFilter(next);
-                    }}
-                    onCreate={createCategory}
-                    onDelete={softDeleteCategory}
-                  />
+                  <label>
+                    Craft style
+                    <select
+                      value={craftStyle}
+                      onChange={e => {
+                        const next = e.target.value;
+                        setCraftStyle(next as CraftBaseType);
+                        if (craftStyleFilter !== 'all') setCraftStyleFilter(next);
+                      }}
+                    >
+                      {craftStyleItems.map(item => (
+                        <option key={item.key} value={item.key}>
+                          {item.label}
+                        </option>
+                      ))}
+                    </select>
+                  </label>
                   <label>
                     Base name
                     <input
@@ -2855,11 +2793,7 @@ function AdminConsole({
                 </div>
               )}
 
-              <div className="form-footer">
-                <label className="small" style={{ display: 'inline-flex', alignItems: 'center', gap: 8, cursor: 'pointer' }}>
-                  <input type="checkbox" checked={craftPinTop} onChange={e => setCraftPinTop(e.target.checked)} />
-                  <span>Add to Top Dishes</span>
-                </label>
+              <div className="form-footer" style={{ justifyContent: 'flex-end' }}>
                 <button type="submit" disabled={busy}>
                   Add Craft base
                 </button>
@@ -3025,14 +2959,17 @@ function AdminConsole({
                                       type="button"
                                       className="ghost-btn"
                                       disabled={busy}
-                                      onClick={() => {
+                                      onClick={() =>
                                         setEditing({
                                           ...item,
                                           craft_base: item.craft_base ?? styleOpt.key,
-                                          imageUrl: resolveItemImage(data.images ?? {}, item) ?? ''
-                                        });
-                                        window.scrollTo({ top: 0, behavior: 'smooth' });
-                                      }}
+                                          imageUrl:
+                                            data.images?.items?.[item.item_key]
+                                            ?? data.images?.items?.[String(item.id)]
+                                            ?? '',
+                                          priceTry: (item.price / 100).toFixed(2)
+                                        })
+                                      }
                                     >
                                       Edit
                                     </button>
@@ -3289,17 +3226,19 @@ function AdminConsole({
                   onChange={e => setAddonName(e.target.value)}
                 />
               </label>
-              <InlineCategorySelect
-                label="Craft builder step"
-                value={addonSection}
-                items={addonSectionItems}
-                kind="addon_section"
-                placeholder="Breads, Toppings, Spices..."
-                busy={busy}
-                onSelect={next => setAddonSection(next as AddonSection)}
-                onCreate={createCategory}
-                onDelete={softDeleteCategory}
-              />
+              <label>
+                Craft builder step
+                <select
+                  value={addonSection}
+                  onChange={e => setAddonSection(e.target.value as AddonSection)}
+                >
+                  {addonSectionItems.map((item, idx) => (
+                    <option key={item.key} value={item.key}>
+                      Step {idx + 2} · {item.label}
+                    </option>
+                  ))}
+                </select>
+              </label>
               <label>
                 Price per serving (TRY)
                 <input
@@ -3382,7 +3321,7 @@ function AdminConsole({
               })()}
 
           {editingAddon && (
-            <article className="panel-card alert-panel">
+            <article ref={editAddonRef} className="panel-card alert-panel">
               <p className="eyebrow">
                 EDITING CRAFT INGREDIENT #{editingAddon.id} ·{' '}
                 {(() => {
@@ -3417,15 +3356,24 @@ function AdminConsole({
                   </select>
                 </label>
                 <label>
-                  Price (minor kuruş)
+                  Price (TRY)
                   <input
                     type="number"
+                    step="0.01"
                     min="0"
-                    value={editingAddon.price}
+                    max="100000"
+                    value={editingAddon.priceTry ?? (editingAddon.price / 100).toFixed(2)}
                     required
-                    onChange={e => setEditingAddon({ ...editingAddon, price: Number(e.target.value) })}
+                    onChange={e => {
+                      const val = e.target.value;
+                      const num = Number(val);
+                      setEditingAddon({
+                        ...editingAddon,
+                        priceTry: val,
+                        price: Number.isFinite(num) && num >= 0 ? Math.round(num * 100) : editingAddon.price
+                      });
+                    }}
                   />
-                  <span className="field-hint">{money(editingAddon.price)}</span>
                 </label>
                 <label>
                   Calories (kcal)
@@ -3624,7 +3572,17 @@ function AdminConsole({
                                       >
                                         Move Down
                                       </button>
-                                      <button type="button" className="ghost-btn" disabled={busy} onClick={() => setEditingAddon({ ...addon })}>
+                                      <button
+                                        type="button"
+                                        className="ghost-btn"
+                                        disabled={busy}
+                                        onClick={() =>
+                                          setEditingAddon({
+                                            ...addon,
+                                            priceTry: (addon.price / 100).toFixed(2)
+                                          })
+                                        }
+                                      >
                                         Edit
                                       </button>
                                       {confirmDeleteAddonId === addon.id ? (
@@ -3903,54 +3861,9 @@ function AdminConsole({
               ))}
             </div>
 
-            <div className="form-section" style={{ marginTop: 18 }}>
-              <div className="form-section-head">
-                <span className="form-section-step">★</span>
-                <div>
-                  <h3>Individual Dish Pictures</h3>
-                </div>
-              </div>
-              <div className="picture-grid">
-                {dishCatalogGroups.map(dish => {
-                  const firstId = String(dish.variants[0].id);
-                  const currentVal =
-                    imagesDraft.items?.[dish.itemKey]
-                    ?? imagesDraft.items?.[firstId]
-                    ?? '';
-                  const fallback = imagesDraft.categories?.[dish.category] ?? imagesDraft.defaultItem ?? '/hero-craft.jpg';
-                  return (
-                    <div key={dish.itemKey} className="picture-card">
-                      <h4>
-                        {dish.name} <span className="muted small">({dish.category})</span>
-                      </h4>
-                      <PhotoField
-                        value={currentVal}
-                        fallbackUrl={fallback}
-                        showFallbackPreview
-                        onChange={url =>
-                          setImagesDraft(prev => {
-                            const nextItems = { ...(prev.items ?? {}) };
-                            if (url) {
-                              nextItems[dish.itemKey] = url;
-                              dish.variants.forEach(v => {
-                                nextItems[String(v.id)] = url;
-                              });
-                            } else {
-                              delete nextItems[dish.itemKey];
-                              dish.variants.forEach(v => {
-                                delete nextItems[String(v.id)];
-                              });
-                            }
-                            return { ...prev, items: nextItems };
-                          })
-                        }
-                        onError={setError}
-                      />
-                    </div>
-                  );
-                })}
-              </div>
-            </div>
+            <p className="muted small" style={{ marginTop: 14 }}>
+              Individual dish &amp; craft base photos are edited directly inside <strong>Main Menu</strong> and <strong>Craft Menu</strong>.
+            </p>
 
             <div className="form-footer" style={{ marginTop: 16 }}>
               <button type="button" disabled={busy} onClick={() => void saveAllImages()}>

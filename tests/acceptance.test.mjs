@@ -733,6 +733,75 @@ describe('DineCraft Approved QR & Dining Session Acceptance Tests', () => {
     const syncedRes = await api('/api/admin/top-dishes/sync-ordered', { method: 'POST', token: adminToken });
     assert.equal(syncedRes.status, 200);
     assert.ok(syncedRes.data.topDishKeys.length >= desiredTop.length);
+
+    // Edit menu variant (name, description, price, photo) & clear custom photo override cleanly
+    const menuListAfter = (await api('/api/menu')).data;
+    const pepVariant = menuListAfter.find(v => v.item_key === 'pepperoni-pizza');
+    assert.ok(pepVariant);
+    const editPepRes = await api(`/api/admin/menu/${pepVariant.id}`, {
+      method: 'PATCH', token: adminToken,
+      body: {
+        category: pepVariant.category,
+        mealRole: pepVariant.meal_role,
+        name: 'Herb Pepperoni Royale',
+        description: 'Updated wood-fired pepperoni description',
+        size: pepVariant.size,
+        price: 71500,
+        calories: pepVariant.calories,
+        proteinG: pepVariant.protein_g,
+        fiberG: pepVariant.fiber_g,
+        minutes: pepVariant.minutes,
+        capacity: pepVariant.capacity,
+        active: true,
+        imageUrl: '/dish-brisket.jpg'
+      }
+    });
+    assert.equal(editPepRes.status, 204);
+    const cfgAfterEdit = (await api('/api/customer-config')).data;
+    assert.equal(cfgAfterEdit.images.items['pepperoni-pizza'], '/dish-brisket.jpg');
+    const clearImgRes = await api(`/api/admin/menu/${pepVariant.id}`, {
+      method: 'PATCH', token: adminToken,
+      body: {
+        category: pepVariant.category,
+        mealRole: pepVariant.meal_role,
+        name: 'Herb Pepperoni Royale',
+        description: 'Updated wood-fired pepperoni description',
+        size: pepVariant.size,
+        price: 71500,
+        calories: pepVariant.calories,
+        proteinG: pepVariant.protein_g,
+        fiberG: pepVariant.fiber_g,
+        minutes: pepVariant.minutes,
+        capacity: pepVariant.capacity,
+        active: true,
+        imageUrl: ''
+      }
+    });
+    assert.equal(clearImgRes.status, 204);
+    const cfgAfterClear = (await api('/api/customer-config')).data;
+    assert.notEqual(cfgAfterClear.images.items['pepperoni-pizza'], '/dish-brisket.jpg');
+
+    // Edit craft ingredient (name, section, price, craftBases)
+    const editAddonRes = await api(`/api/admin/addons/${newAddon.id}`, {
+      method: 'PATCH', token: adminToken,
+      body: {
+        name: 'Charred Halloumi Strips',
+        section: 'cheese',
+        price: 4950,
+        calories: 155,
+        proteinG: 15,
+        fiberG: 0,
+        minutes: 2,
+        craftBases: ['burger', 'pizza', 'plate'],
+        active: true
+      }
+    });
+    assert.equal(editAddonRes.status, 204);
+    const updatedAddon = (await api('/api/addons')).data.find(a => a.id === newAddon.id);
+    assert.equal(updatedAddon.name, 'Charred Halloumi Strips');
+    assert.equal(updatedAddon.section, 'cheese');
+    assert.equal(updatedAddon.price, 4950);
+    assert.deepEqual(updatedAddon.craft_bases, ['burger', 'pizza', 'plate']);
   });
 
   test('AT-15: Dynamic Main Menu categories, Craft styles, and Ingredient sections CRUD + soft-archive', async () => {
