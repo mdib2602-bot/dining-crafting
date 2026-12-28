@@ -191,7 +191,7 @@ function ChefKdsBoard({ token, onNavigate }: { token: string; onNavigate: (path:
           justifyContent: 'space-between',
           flexWrap: 'wrap',
           gap: 12,
-          padding: '12px 20px',
+          padding: 'clamp(10px, 3vw, 20px)',
           background: '#110f0d',
           borderBottom: '1px solid rgba(212, 175, 99, 0.25)',
           position: 'sticky',
@@ -283,7 +283,7 @@ function ChefKdsBoard({ token, onNavigate }: { token: string; onNavigate: (path:
           justifyContent: 'space-between',
           flexWrap: 'wrap',
           gap: 10,
-          padding: '10px 20px',
+          padding: 'clamp(10px, 3vw, 20px)',
           background: '#161310',
           borderBottom: '1px solid rgba(255,255,255,0.08)'
         }}
@@ -328,7 +328,7 @@ function ChefKdsBoard({ token, onNavigate }: { token: string; onNavigate: (path:
       )}
 
       {/* Main Orders-Only KDS Wall Grid */}
-      <main style={{ flex: 1, padding: 20 }}>
+      <main style={{ flex: 1, padding: 'clamp(10px, 3vw, 20px)' }}>
         {visibleOrders.length === 0 ? (
           <div
             style={{
@@ -355,7 +355,7 @@ function ChefKdsBoard({ token, onNavigate }: { token: string; onNavigate: (path:
           <div
             style={{
               display: 'grid',
-              gridTemplateColumns: 'repeat(auto-fill, minmax(330px, 1fr))',
+              gridTemplateColumns: 'repeat(auto-fill, minmax(min(100%, 290px), 1fr))',
               gap: 16,
               alignItems: 'stretch'
             }}

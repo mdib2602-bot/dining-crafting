@@ -2266,4 +2266,136 @@ th {
   height: 16px;
 }
 
+/* ---------- Comprehensive Phone Sizing (All Staff Views) ---------- */
+body,
+.staff-shell {
+  max-width: 100%;
+  overflow-x: clip;
+}
+
+@media (max-width: 640px) {
+  .staff-header {
+    flex-wrap: wrap;
+    gap: 8px;
+    padding: max(10px, env(safe-area-inset-top)) 12px 10px;
+  }
+
+  .staff-user-pill {
+    flex-wrap: wrap;
+    gap: 6px;
+    padding: 6px 10px;
+    font-size: 12px;
+    width: 100%;
+    justify-content: space-between;
+  }
+
+  .staff-main {
+    padding: 0 10px;
+    margin: 12px auto 32px;
+    max-width: 100%;
+  }
+
+  .staff-hero {
+    padding: 16px 14px;
+    border-radius: 16px;
+  }
+
+  .staff-hero h1 {
+    font-size: clamp(1.35rem, 6vw, 1.9rem);
+  }
+
+  .panel-card,
+  .access-card,
+  .status-card {
+    padding: 14px;
+    border-radius: 16px;
+  }
+
+  .catalog-head {
+    flex-direction: column;
+    align-items: stretch;
+    gap: 10px;
+  }
+
+  .subnav {
+    flex-wrap: nowrap;
+    overflow-x: auto;
+    -webkit-overflow-scrolling: touch;
+    gap: 6px;
+    padding-bottom: 4px;
+  }
+
+  .subnav button {
+    flex-shrink: 0;
+    white-space: nowrap;
+    min-height: 40px;
+    padding: 8px 12px;
+    font-size: 13px;
+  }
+
+  .table-wrap {
+    width: 100%;
+    overflow-x: auto;
+    -webkit-overflow-scrolling: touch;
+  }
+
+  .table-wrap th,
+  .table-wrap td {
+    padding: 8px 9px;
+    font-size: 12.5px;
+  }
+
+  .kpi-row {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 10px;
+  }
+
+  .kpi-card {
+    padding: 12px;
+  }
+
+  .form-inline > input,
+  .form-inline > select,
+  .form-inline > button,
+  .form-inline .range-field,
+  .form-inline .range-field input {
+    width: 100% !important;
+    max-width: 100%;
+  }
+
+  .form-inline input[type="checkbox"],
+  .check-pill input[type="checkbox"],
+  input[type="checkbox"] {
+    width: 18px !important;
+    height: 18px !important;
+    min-height: 18px !important;
+    flex: 0 0 auto;
+  }
+
+  .check-pill {
+    width: 100%;
+    justify-content: flex-start;
+    min-height: 42px;
+  }
+
+  .easy-date-bar {
+    gap: 6px;
+  }
+
+  .qr-svg-wrap {
+    max-width: 100%;
+    overflow: hidden;
+  }
+
+  .qr-svg-wrap svg {
+    max-width: 100%;
+    height: auto;
+  }
+}
+
+@media (max-width: 380px) {
+  .kpi-row {
+    grid-template-columns: 1fr;
+  }
+}
 }

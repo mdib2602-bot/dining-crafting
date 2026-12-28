@@ -102,7 +102,7 @@ export function SessionBillModal({ bill, loading, error, onRefundPayment, onVoid
         display: 'flex',
         alignItems: 'center',
         justifyContent: 'center',
-        padding: 18
+        padding: 'clamp(8px, 3vw, 18px)'
       }}
     >
       <div

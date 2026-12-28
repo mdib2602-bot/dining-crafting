@@ -955,7 +955,7 @@ function AdministrationConsole({ token }: { token: string }) {
               }}
             >
               <input
-                style={{ flex: '1 1 260px', minWidth: 240 }}
+                style={{ flex: '1 1 200px', minWidth: 0, width: '100%', maxWidth: '100%' }}
                 placeholder="Add category (e.g. Seafood, Spices, Packaging...)"
                 value={newTypeName}
                 minLength={2}
@@ -2808,7 +2808,7 @@ function AdministrationConsole({ token }: { token: string }) {
               </div>
               <div style={{ display: 'flex', gap: 22, alignItems: 'center', flexWrap: 'wrap', marginTop: 14 }}>
                 {attQrSvg && <div className="qr-svg-wrap" dangerouslySetInnerHTML={{ __html: attQrSvg }} />}
-                <div className="stack" style={{ minWidth: 240 }}>
+                <div className="stack" style={{ minWidth: 0, width: '100%', maxWidth: '100%', flex: '1 1 260px' }}>
                   <p className="muted small">
                     Post this QR at the staff entrance. Employees scan it with their phone camera and enter their username &amp; passcode to clock in or out automatically.
                   </p>
