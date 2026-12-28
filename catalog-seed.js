@@ -559,7 +559,7 @@ export async function ensureSupplyCostsSeeded(db) {
 
 export async function ensureDietaryTagsSeeded(db) {
   const { rowCount } = await db.query(
-    "SELECT 1 FROM app_settings WHERE key = 'seeded_dietary_v2'"
+    "SELECT 1 FROM app_settings WHERE key = 'seeded_dietary_v3'"
   );
   if (rowCount > 0) return;
 
@@ -574,17 +574,24 @@ export async function ensureDietaryTagsSeeded(db) {
     byKey.get(key).push(row);
   }
 
+  const hasMeatRe = /\b(chicken|beef|lamb|shawarma|brisket|ribeye|tenderloin|kofte|adana|urfa|doner|sujuk|sucuk|pepperoni|sausage|steak|pastrami|pastirma|duck|turkey|kebab|sis|iskender|beyti|shrimp|salmon|seabass|sea bass|tuna|prawn|prawns|calamari|octopus|fish|meat|bresaola|bacon|short rib|ragu)\b/;
+  const hasDairyRe = /\b(cheese|mozzarella|cheddar|parmesan|burrata|halloumi|feta|ricotta|cream|creamy|butter|buttermilk|yogurt|labneh|kaymak|milk|tiramisu|cheesecake|brulee|custard|kunefe|fondant|gelato|pizza|pide|alfredo|carbonara|mascarpone|kashar|gorgonzola|gruyere|pecorino|grana|provolone)\b/;
+  const hasNutsRe = /\b(pistachio|pistachios|walnut|walnuts|almond|almonds|hazelnut|hazelnuts|pine nut|pine nuts|pesto|baklava|nut|nuts)\b/;
+  const hasSpicyRe = /\b(spicy|diavola|harissa|adana|chili|chilli|jalapeno|arrabbiata|buffalo sauce|buffalo wing|hot sauce|isot|urfa|fiery)\b/;
+  const hasGlutenRe = /\b(pizza|pide|flatbread|pasta|tagliatelle|pappardelle|rigatoni|linguine|trofie|noodle|noodles|udon|wrap|sandwich|burger|club|bun|bread|toast|toastie|focaccia|ciabatta|sourdough|brioche|lavash|lahmacun|pita|kadayif|phyllo|baklava|crouton|croutons|dough|tiramisu|savoiardi|farro|bulgur|cake|fondant|cheesecake|calamari|dusted|breaded|battered|chicken tender|chicken tenders|pretzel|pinsa|durum)\b/;
+  const nonVeganRe = /\b(egg|eggs|brioche|honey|gelato|custard)\b/;
+
   for (const group of byKey.values()) {
     const combinedText = group
       .map(r => `${r.name ?? ''} ${r.description ?? ''} ${r.category ?? ''}`)
       .join(' ')
       .toLowerCase();
     const isDrink = group.some(r => r.category === 'Drinks');
-    const hasMeat = /chicken|beef|lamb|shawarma|brisket|ribeye|tenderloin|kofte|adana|urfa|doner|sujuk|sucuk|pepperoni|sausage|steak|burger|smash|pastrami|duck|turkey|kebab|sis|iskender|beyti|shrimp|salmon|seabass|sea bass|tuna|prawn|calamari|octopus|fish|meat|bresaola|pastirma/.test(combinedText);
-    const hasDairy = /cheese|mozzarella|cheddar|parmesan|burrata|halloumi|feta|ricotta|cream|butter|yogurt|labneh|kaymak|milk|tiramisu|cheesecake|brulee|kunefe|baklava|fondant|pizza|pide|alfredo|carbonara|mascarpone|kashar|gorgonzola|gruyere|pecorino|grana|provolone/.test(combinedText);
-    const hasNuts = /pistachio|walnut|almond|hazelnut|pine nut|pesto|baklava|nut/.test(combinedText);
-    const hasSpicy = /spicy|diavola|harissa|adana|chili|chilli|jalapeno|arrabbiata|peppercorn|buffalo sauce|buffalo wing|hot sauce|isot|urfa|fiery/.test(combinedText);
-    const hasGluten = /pizza|pide|flatbread|pasta|tagliatelle|pappardelle|rigatoni|linguine|trofie|noodle|udon|wrap|sandwich|burger|bun|bread|toast|focaccia|ciabatta|sourdough|brioche|lavash|lahmacun|pita|kadayif|phyllo|baklava|crouton|dough|crust|crispy|tender|tiramisu|savoiardi|farro|bulgur/.test(combinedText);
+    const hasMeat = hasMeatRe.test(combinedText);
+    const hasDairy = hasDairyRe.test(combinedText);
+    const hasNuts = hasNutsRe.test(combinedText);
+    const hasSpicy = hasSpicyRe.test(combinedText);
+    const hasGluten = hasGlutenRe.test(combinedText);
 
     const tags = new Set();
     if (isDrink) {
@@ -596,7 +603,7 @@ export async function ensureDietaryTagsSeeded(db) {
       if (!hasGluten) tags.add('gluten_free');
     } else {
       tags.add('vegetarian');
-      if (!hasDairy && !/egg|brioche|honey/.test(combinedText)) {
+      if (!hasDairy && !nonVeganRe.test(combinedText)) {
         tags.add('vegan');
       }
       if (!hasGluten) tags.add('gluten_free');
@@ -612,7 +619,7 @@ export async function ensureDietaryTagsSeeded(db) {
   }
 
   await db.query(
-    "INSERT INTO app_settings(key, value) VALUES ('seeded_dietary_v2', 'true'::jsonb) ON CONFLICT (key) DO NOTHING"
+    "INSERT INTO app_settings(key, value) VALUES ('seeded_dietary_v3', 'true'::jsonb) ON CONFLICT (key) DO NOTHING"
   );
 }
 
